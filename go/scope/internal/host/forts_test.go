@@ -88,6 +88,19 @@ func (a *app) shell(fort string) (c *websocket.Conn, status int) {
 	return c, 0
 }
 
+// live opens /ws/shell for a fort and waits until it hears of every change: the server
+// subscribes it after the handshake, and only then sends the first state, which ends with
+// the badges. Something that happens before that would reach the bell but not the shell.
+func (a *app) live(fort string) *websocket.Conn {
+	a.t.Helper()
+	c, status := a.shell(fort)
+	if c == nil {
+		a.t.Fatalf("no shell: %d", status)
+	}
+	a.hear(c, "service_badges")
+	return c
+}
+
 // hear reads up to a frame of a kind, and fails on one that has any of never.
 func (a *app) hear(c *websocket.Conn, kind string, never ...string) string {
 	a.t.Helper()
@@ -294,10 +307,7 @@ func TestFortsShareNothing(t *testing.T) {
 	two.SignIn("x") // sessions of both have distinct names
 	a.signIn(two, key)
 
-	first, _ := a.shell("default")
-	if first == nil {
-		t.Fatal("no shell")
-	}
+	first := a.live("default")
 	a.notify(one, `{"title":"From one","id":"7"}`)
 	a.hear(first, "notification")
 	if _, status := a.shell(key); status != http.StatusConflict {
@@ -317,10 +327,7 @@ func TestFortsShareNothing(t *testing.T) {
 	if _, status := a.shell("default"); status != http.StatusConflict {
 		t.Errorf("a late page of the earlier fort: %d", status)
 	}
-	second, _ := a.shell(key)
-	if second == nil {
-		t.Fatal("no shell")
-	}
+	second := a.live(key)
 	// The same message id, at another fort.
 	a.notify(two, `{"title":"From two","id":"7"}`)
 	a.hear(second, "notification", "From one")

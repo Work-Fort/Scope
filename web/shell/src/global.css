@@ -25,6 +25,48 @@
     -moz-osx-font-smoothing: grayscale;
   }
 
+  /* Thin scrollbars on a clear track, where desktop web views draw wide ones on a
+     solid track. The colour inherits, the width does not. */
+  :root {
+    --shell-scrollbar-thumb: color-mix(in srgb, var(--void-color-text-muted) 45%, transparent);
+    scrollbar-color: var(--shell-scrollbar-thumb) transparent;
+  }
+
+  * {
+    scrollbar-width: thin;
+  }
+
+  /* Chromium (WebView2) and WebKitGTK: the standard properties leave Chromium's
+     arrows, and turn these pseudo-elements off when set. Not on Apple's systems
+     (the only ones with that font) or touch screens: there this would replace
+     scrollbars that hide themselves with ones that always take up room. */
+  @supports selector(::-webkit-scrollbar) and (not (font: -apple-system-body)) {
+    @media (pointer: fine) {
+      :root {
+        scrollbar-color: auto;
+      }
+
+      * {
+        scrollbar-width: auto;
+      }
+
+      ::-webkit-scrollbar {
+        width: 8px;
+        height: 8px;
+      }
+
+      ::-webkit-scrollbar-track,
+      ::-webkit-scrollbar-corner {
+        background: transparent;
+      }
+
+      ::-webkit-scrollbar-thumb {
+        border-radius: 4px;
+        background: var(--shell-scrollbar-thumb);
+      }
+    }
+  }
+
   /* Else the browser's own monospace font. */
   code {
     font-family: var(--void-font-mono);
@@ -118,42 +160,10 @@ void-nav-bar {
   gap: var(--void-gap-inside);
   overflow-y: auto;
   scrollbar-gutter: stable;
-  scrollbar-width: thin;
-  scrollbar-color: var(--void-color-border-control) transparent;
   /* Out to the dialog's edge, so that no focus ring is cut off, and the scroll
      bar is in that space, beside the groups. */
   margin-inline: calc(-1 * var(--void-container-padding));
   padding-inline-start: var(--void-container-padding);
-}
-
-/* Chromium draws arrows on a thin scroll bar. Only its own parts can leave them
-   out, and those count only without the standard properties. Touch screens keep
-   the system's bar, which lies over the content. */
-@media (pointer: fine) {
-  @supports selector(::-webkit-scrollbar) {
-    .settings-panel {
-      scrollbar-width: auto;
-      scrollbar-color: auto;
-    }
-
-    .settings-panel::-webkit-scrollbar {
-      inline-size: 10px;
-    }
-
-    .settings-panel::-webkit-scrollbar-button {
-      display: none;
-    }
-
-    .settings-panel::-webkit-scrollbar-track {
-      background: transparent;
-    }
-
-    .settings-panel::-webkit-scrollbar-thumb {
-      border: 2px solid transparent;
-      border-radius: 5px;
-      background: var(--void-color-border-control) content-box;
-    }
-  }
 }
 
 /* Groups keep their height: the panel scrolls. They are as wide as the tab
@@ -1452,6 +1462,23 @@ void-nav-bar {
   overflow-y: auto;
   flex: 1;
   min-height: 0;
+}
+/* The warning's icon and text. Goes when Voidable's warning alert has an icon of its own (#workfort-design#473). */
+.service-status__warning {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+.service-status__warning-icon {
+  flex: none;
+  margin-top: calc((1lh - 20px) / 2); /* centred on the title's line */
+  color: var(--void-color-caution);
+}
+.service-status__warning-text {
+  display: flex;
+  flex-direction: column;
+  gap: var(--void-space-1); /* as between the alert's own parts */
+  min-width: 0;
 }
 .service-status__note {
   margin: 0;

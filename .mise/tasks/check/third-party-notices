@@ -172,7 +172,7 @@ async function npmPackages(go) {
     found.set(`${name} ${version}`, new Set(files));
   }
   // Else this looks in the wrong places.
-  for (const name of ['solid-js', '@voidable/highlight', '@shikijs/engine-javascript', '@fontsource-variable/jetbrains-mono', 'vite']) {
+  for (const name of ['solid-js', '@voidable/highlight', '@shikijs/engine-javascript', '@fontsource-variable/inter', '@fontsource-variable/jetbrains-mono', 'vite']) {
     if (![...found.keys()].some((k) => k.startsWith(`${name} `))) throw new Error(`${name} isn't in the build`);
   }
   if (!grammars.has('shellscript')) throw new Error('no grammars in the build');

@@ -56,7 +56,6 @@ with the shell inside.
 
 - Reloading after a WebView crash on macOS and Windows.
 - Download progress in the Windows taskbar and the macOS Dock.
-- Plain-HTTP storage: downloads take signed HTTPS links only.
 
 ## Before it ships
 

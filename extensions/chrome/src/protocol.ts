@@ -35,6 +35,8 @@ export type Response = MessageShape<typeof BrowserBridgeResponseSchema>;
 export interface Policy {
   capabilities: BrowserCapability[];
   approvedOrigins: string[];
+  /** Every http and https website is approved. Files still go only to their own. */
+  allowAnyOrigin: boolean;
   /** Files by their opaque ID, with the origins that may get them. */
   files: Map<string, string[]>;
 }
@@ -125,6 +127,7 @@ const policy: Reader<Policy> = (v, name) => {
       [] as BrowserCapability[],
     ),
     approved_origins: optional(list(origin), []),
+    allow_any_origin: optional(flag, false),
     files: optional(
       list((f, n) => object(f, n, { file_id: id, origins: list(origin) })),
       [],
@@ -133,6 +136,7 @@ const policy: Reader<Policy> = (v, name) => {
   return {
     capabilities: p.capabilities,
     approvedOrigins: p.approved_origins,
+    allowAnyOrigin: p.allow_any_origin,
     files: new Map(p.files.map((f) => [f.file_id, f.origins])),
   };
 };

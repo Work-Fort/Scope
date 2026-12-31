@@ -45,7 +45,8 @@ A release is signed with `WORKFORT_KEYSTORE`, `WORKFORT_KEYSTORE_PASSWORD`, `WOR
 - **Push**, in Google Play builds only: [below](#push-in-google-play-builds).
 - **Updates**, in Google Play builds only: `StoreUpdate` in `src/play` has Google's In-App Updates, and does nothing in
   `src/selfhosted`. What it decides is in `StoreUpdateRules`.
-- **Files** are saved by Android's `DownloadManager`, straight from the storage's signed HTTPS link. For a link below
+- **Files** are saved by Android's `DownloadManager`, straight from the storage's signed link: HTTPS, or
+  plain HTTP if the fort itself is on plain HTTP. For a link below
   `/forts/{fort}/api/`, Go finds that address (`DownloadLink`) and reads none of the file. A file without one can't be saved.
 - **Certificates** that the user installed count in the WebView (`network_security_config.xml`) and in Go (`UserCaExporter`).
 - **Plain HTTP** is allowed to every host (`network_security_config.xml`), for forts without HTTPS: their addresses aren't
@@ -84,6 +85,10 @@ and `workfort/flow/v1/push_api.proto`.
   phone's current token, and neither refused the user in the last fetch. A fort without Flow needs only Sharkfin. If the
   open fort isn't covered, the service stays as in other builds. Android doesn't let it start in the background, so when
   coverage ends there, it starts the next time the app is opened.
+- **Direct notifications:** Settings > Notifications has a switch for users who want nothing to go through Google or the
+  relay (`directNotifications` in `NotificationPreferences`). While it is on, the service always runs as in other builds,
+  all grants are ended like those of a sign-out, no new ones are made, and wakes that still arrive are ignored. The relay
+  keeps this phone's enrollment, which can wake nothing without a grant. Turning it off makes new grants.
 - Not covered by any push: other services that have a notification stream, and the repeated reminders of critical
   notifications. Both work only while the service runs. The streams catch up when the app is opened.
 - `android_state` has the coverage of each fort in `status.pushCoverage`, and in `status.persistent` whether the service

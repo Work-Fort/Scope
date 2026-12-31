@@ -5,6 +5,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -36,13 +37,16 @@ import (
 type sharedTabs struct {
 	generations generations
 	lessee      func(localID string) string
+	// changed: what waits for the user may be another. It is called without a lock, also
+	// during an event of a bridge, so it must not wait for anything.
+	changed func()
 
 	mu   sync.Mutex
 	byID map[string]*sharedTab
 }
 
 func newSharedTabs(generationsPath string, lessee func(string) string) *sharedTabs {
-	return &sharedTabs{generations: generations{path: generationsPath}, lessee: lessee, byID: map[string]*sharedTab{}}
+	return &sharedTabs{generations: generations{path: generationsPath}, lessee: lessee, changed: func() {}, byID: map[string]*sharedTab{}}
 }
 
 // sharedTab is one share, from the user's click until its end.
@@ -59,12 +63,15 @@ type sharedTab struct {
 	policy  nativemessaging.Policy
 	files   map[string]tabFile
 	blocked *nativemessaging.Blocked
-	live    *tabStream
-	ended   bool
+	// at is the website that the tab showed when the extension last told, or "".
+	at    string
+	live  *tabStream
+	ended bool
 }
 
 // tabCapabilities are what sharing a tab allows an agent to whom the user lends it.
-// A file still needs an approval of its own, and so does every other website.
+// A file still needs an approval of its own, and so does every other website, unless the
+// user allows them all (ApproveAnyOrigin).
 var tabCapabilities = nativemessaging.Capabilities{
 	wire.BrowserCapabilitySnapshot, wire.BrowserCapabilityScreenshot, wire.BrowserCapabilityNavigate, wire.BrowserCapabilityClick,
 	wire.BrowserCapabilityType, wire.BrowserCapabilitySelect, wire.BrowserCapabilityScroll, wire.BrowserCapabilityUploadApproved, wire.BrowserCapabilityWait,
@@ -137,7 +144,7 @@ func (x *extension) stream(generation uint64) *tabStream {
 }
 
 func (x *extension) Shared(m nativemessaging.Share) {
-	t := &sharedTab{id: "tab_" + rand.Text(), shareID: m.ShareID, bridge: x.bridge, files: map[string]tabFile{},
+	t := &sharedTab{id: "tab_" + rand.Text(), shareID: m.ShareID, bridge: x.bridge, at: m.TargetOrigin, files: map[string]tabFile{},
 		policy: nativemessaging.Policy{Capabilities: slices.Clone(tabCapabilities), ApprovedOrigins: []string{m.TargetOrigin}}}
 	x.mu.Lock()
 	x.tab = t
@@ -149,33 +156,52 @@ func (x *extension) Shared(m nativemessaging.Share) {
 
 func (x *extension) SessionReady(_ string, generation uint64, origin string) {
 	if s := x.stream(generation); s != nil {
+		x.shared().isAt(origin)
 		s.ready <- origin // it comes once
 	}
 }
 
 func (x *extension) Response(generation uint64, r *wire.BrowserResponse) {
 	if s := x.stream(generation); s != nil {
+		if origin := cmp.Or(r.GetActionOk().GetTargetOrigin(), r.GetSnapshot().GetTargetOrigin()); origin != "" {
+			x.shared().isAt(origin)
+		}
 		s.answer(r)
 	}
+}
+
+func (t *sharedTab) isAt(origin string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.at = origin
 }
 
 func (x *extension) Blocked(b nativemessaging.Blocked) {
 	if t := x.shared(); t != nil {
 		t.mu.Lock()
-		t.blocked = &b
+		// It can cross with the user's approval of every website. Then nobody has to decide.
+		settled := t.policy.AllowAnyOrigin
+		if !settled {
+			t.blocked = &b
+		}
 		t.mu.Unlock()
+		if settled {
+			return
+		}
 		// Never the address: it is for the user only.
 		slog.Info("a shared tab waits for the user's decision", "tab", t.id, "kind", b.Kind)
+		x.tabs.changed()
 	}
 }
 
 func (x *extension) BlockGone(_, block string) {
 	if t := x.shared(); t != nil {
 		t.mu.Lock()
-		defer t.mu.Unlock()
 		if t.blocked != nil && t.blocked.BlockID == block {
 			t.blocked = nil
 		}
+		t.mu.Unlock()
+		x.tabs.changed()
 	}
 }
 
@@ -184,6 +210,7 @@ func (x *extension) SessionEnded(_ string, generation uint64, reason nativemessa
 		t.mu.Lock()
 		t.blocked = nil
 		t.mu.Unlock()
+		x.tabs.changed()
 	}
 	if s := x.stream(generation); s != nil {
 		// The extension has told the agent already, unless its connection was lost.
@@ -213,6 +240,7 @@ func (s *sharedTabs) over(t *sharedTab, code browserbridge.ErrorCode, why string
 	t.ended, t.blocked = true, nil
 	live := t.live
 	t.mu.Unlock()
+	s.changed()
 	if live == nil {
 		s.forget(t)
 		return
@@ -271,13 +299,15 @@ func (s *sharedTabs) Decide(id, block string, approved bool) error {
 	if err := t.bridge.Decide(t.shareID, block, approved); err != nil {
 		return err
 	}
+	defer s.changed()
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.blocked != nil && t.blocked.BlockID == block {
 		t.blocked = nil
 	}
-	if approved { // the extension has added it to this session itself
+	if approved { // the extension has added it to this session itself, and goes there
 		t.policy.ApprovedOrigins = with(t.policy.ApprovedOrigins, b.Origin)
+		t.at = b.Origin
 	}
 	return nil
 }
@@ -289,6 +319,18 @@ func (s *sharedTabs) ApproveOrigin(id, address string) error {
 		return err
 	}
 	return s.change(id, func(_ *sharedTab, p *nativemessaging.Policy) { p.ApprovedOrigins = with(p.ApprovedOrigins, origin) })
+}
+
+// ApproveAnyOrigin lets the tab go to every http and https website without asking, until
+// the share ends, and a popup opens in the same tab. What waits for the user goes on at
+// once. A file still goes only to the websites that it was approved for.
+func (s *sharedTabs) ApproveAnyOrigin(id string) error {
+	return s.change(id, func(t *sharedTab, p *nativemessaging.Policy) {
+		p.AllowAnyOrigin = true
+		if t.blocked != nil {
+			t.at, t.blocked = t.blocked.Origin, nil
+		}
+	})
 }
 
 // Allow replaces what kinds of action an agent may do.
@@ -331,6 +373,7 @@ func (s *sharedTabs) change(id string, f func(*sharedTab, *nativemessaging.Polic
 	f(t, &t.policy)
 	p := t.policy
 	t.mu.Unlock()
+	defer s.changed()
 	if err := t.bridge.SetPolicy(t.shareID, p); !errors.Is(err, nativemessaging.ErrNoSession) {
 		return err
 	}
@@ -437,6 +480,7 @@ const (
 // binary Protobuf for the agent, messages of the bridge for the extension.
 type tabStream struct {
 	generation uint64
+	agent      string // its name for the user, or ""
 	ready      chan string
 	// changed has room for one signal: out or closing is different.
 	changed chan struct{}
@@ -467,6 +511,7 @@ func (s *sharedTabs) stream(ctx context.Context, t *sharedTab, conn io.ReadWrite
 	if !utf8.ValidString(agent) || len(agent) > 200 {
 		agent = ""
 	}
+	st.agent = agent
 
 	t.deciding.Lock()
 	t.mu.Lock()
@@ -488,6 +533,7 @@ func (s *sharedTabs) stream(ctx context.Context, t *sharedTab, conn io.ReadWrite
 		t.live, t.blocked = nil, nil
 		ended := t.ended
 		t.mu.Unlock()
+		s.changed()
 		if ended {
 			s.forget(t)
 		}

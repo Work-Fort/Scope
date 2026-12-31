@@ -12,15 +12,16 @@ import org.json.JSONObject
 import java.util.concurrent.Executors
 
 /**
- * Saves files with the system's [DownloadManager], straight from the storage's signed HTTPS
- * link. No byte goes through Go or the page, and no token goes to the storage.
+ * Saves files with the system's [DownloadManager], straight from the storage's signed
+ * link: HTTPS, or plain HTTP for a fort that is on plain HTTP itself. No byte goes through Go
+ * or the page, and no token goes to the storage.
  */
 class Downloads(private val activity: MainActivity) {
     private val worker = Executors.newSingleThreadExecutor()
 
     /** [url] is a link of the page, on its own [origin] or elsewhere. */
     fun start(origin: String, url: String, disposition: String? = null, mimeType: String? = null) {
-        if (!PageRules.isOwn(origin, url)) return save(url, disposition, mimeType)
+        if (!PageRules.isOwn(origin, url)) return save(url, HostAuth.plainHttp, disposition, mimeType)
         val path = PageRules.pathOf(url) ?: return failed()
         worker.execute {
             val link = try {
@@ -29,21 +30,22 @@ class Downloads(private val activity: MainActivity) {
                 Log.w(TAG, "no link: ${e.javaClass.simpleName}")
                 null
             }
-            activity.runOnUiThread { if (link == null) failed() else save(link, disposition, mimeType) }
+            activity.runOnUiThread {
+                // Go gives a plain HTTP link only for a file of a fort on plain HTTP.
+                if (link == null) failed() else save(link, plainHttp = true, disposition, mimeType)
+            }
         }
     }
 
     fun close() = worker.shutdown()
 
-    private fun save(url: String, disposition: String?, mimeType: String?) {
-        val uri = Uri.parse(url)
-        // blob: and data: exist only inside the page.
-        if (!uri.scheme.equals("https", ignoreCase = true)) return failed()
+    private fun save(url: String, plainHttp: Boolean, disposition: String?, mimeType: String?) {
+        if (!PageRules.isSavable(url, plainHttp)) return failed()
         val type = mimeType?.takeIf { it.isNotBlank() }
         val asked = disposition?.takeIf { it.isNotBlank() } ?: PageRules.disposition(url)
         val name = PageRules.fileName(URLUtil.guessFileName(url, asked, type))
         try {
-            val request = DownloadManager.Request(uri)
+            val request = DownloadManager.Request(Uri.parse(url.trim()))
                 .setTitle(name)
                 .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
             if (type != null) request.setMimeType(type)

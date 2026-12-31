@@ -125,7 +125,7 @@ type transient string
 
 func (t transient) Error() string { return string(t) }
 
-var errInsecure = errors.New("redirect to an address without https")
+var errInsecure = errors.New("redirect to an address that isn't allowed")
 
 // describe says what went wrong on the network without the error's own text, which
 // may have the signed address or a server's name.
@@ -143,15 +143,17 @@ func describe(err error) string {
 	return "connection failed"
 }
 
-// newClient keeps no cookies and adds no credentials.
-func newClient(rt http.RoundTripper) *http.Client {
-	if rt == nil {
-		rt = http.DefaultTransport
-	}
+// allowed: whether a file may come from u. plainHTTP: also over plain http.
+func allowed(u *url.URL, plainHTTP bool) bool {
+	return (u.Scheme == "https" || plainHTTP && u.Scheme == "http") && u.Host != "" && u.User == nil
+}
+
+// newClient keeps no cookies and adds no credentials. Every redirect must be allowed, too.
+func newClient(rt http.RoundTripper, plainHTTP bool) *http.Client {
 	return &http.Client{Transport: rt, CheckRedirect: func(r *http.Request, via []*http.Request) error {
 		// Go names the page before, which is a signed address here.
 		r.Header.Del("Referer")
-		if r.URL.Scheme != "https" || r.URL.User != nil {
+		if !allowed(r.URL, plainHTTP) {
 			return errInsecure
 		}
 		if len(via) >= 10 {
@@ -163,12 +165,13 @@ func newClient(rt http.RoundTripper) *http.Client {
 
 // transfer saves one file into dir.
 type transfer struct {
-	client   *http.Client
-	link     func(ctx context.Context, path string) (string, error)
-	path     string // of the attachment, for link
-	filename string // when the server names none
-	dir      string
-	retry    Retry
+	transport http.RoundTripper // nil: http.DefaultTransport
+	link      func(ctx context.Context, path string) (string, error)
+	plainHTTP func(ctx context.Context, path string) bool // nil: never
+	path      string                                      // of the attachment, for link and plainHTTP
+	filename  string                                      // when the server names none
+	dir       string
+	retry     Retry
 
 	named    func(name string)
 	progress func(progress)
@@ -263,13 +266,14 @@ func (t *transfer) request(ctx context.Context) error {
 		}
 		return &saveError{kind: noLink, text: "no download link"}
 	}
+	plainHTTP := t.plainHTTP != nil && t.plainHTTP(ctx, t.path)
 	u, err := url.Parse(raw)
-	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil {
-		return &saveError{kind: noLink, text: "the download link isn't an https address"}
+	if err != nil || !allowed(u, plainHTTP) {
+		return &saveError{kind: noLink, text: "the download link isn't an allowed address"}
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, raw, nil)
 	if err != nil {
-		return &saveError{kind: noLink, text: "the download link isn't an https address"}
+		return &saveError{kind: noLink, text: "the download link isn't an allowed address"}
 	}
 	req.Header.Set("Accept-Encoding", "identity") // the bytes as stored, and their count
 	ranged := t.file != nil && t.offset > 0 && t.resumable
@@ -279,7 +283,7 @@ func (t *transfer) request(ctx context.Context) error {
 			req.Header.Set("If-Range", t.validator)
 		}
 	}
-	resp, err := t.client.Do(req)
+	resp, err := newClient(t.transport, plainHTTP).Do(req)
 	if errors.Is(err, errInsecure) {
 		return &saveError{kind: failed, text: errInsecure.Error()}
 	}

@@ -26,7 +26,11 @@ type Options struct {
 	// It has a goroutine of its own. While Attach still runs, there is no Session
 	// yet: ask Session.Blocked after it. Optional.
 	OnBlocked func(grantID string, b Blocked)
-	Log       *slog.Logger
+	// OnUnblocked tells that a decision may not be needed any more: it was made, the page
+	// went elsewhere, or the browser is closing. Session.Blocked says what waits now. It
+	// has a goroutine of its own. Optional.
+	OnUnblocked func(grantID string)
+	Log         *slog.Logger
 
 	// launch is Launcher.Launch, except in tests.
 	launch func(ctx context.Context) (*Browser, error)
@@ -61,6 +65,9 @@ func New(ctx context.Context, o Options) (*Manager, error) {
 	}
 	if o.OnBlocked == nil {
 		o.OnBlocked = func(string, Blocked) {}
+	}
+	if o.OnUnblocked == nil {
+		o.OnUnblocked = func(string) {}
 	}
 	if o.launch == nil {
 		o.launch = o.Launcher.Launch
@@ -161,6 +168,8 @@ func (m *Manager) open(ctx context.Context, grant Grant, address string) (*Sessi
 		popup:   func(o string) bool { return m.Grants.allowsPopup(grantID, o) },
 		file:    func(id, o string) (string, error) { return m.files.resolve(grantID, id, o) },
 		blocked: func(b Blocked) { go m.options.OnBlocked(grantID, b) },
+
+		unblocked: func() { go m.options.OnUnblocked(grantID) },
 	})
 	if err != nil {
 		return nil, nil, nil, errors.Join(err, browser.Close())

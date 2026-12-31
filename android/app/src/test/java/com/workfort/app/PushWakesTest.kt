@@ -210,6 +210,7 @@ class PushWakesTest {
     private var accounts = FortAccounts(disk)
     private var providerToken: String? = "provider-token-1"
     private val renewals = mutableListOf<String>()
+    private var direct = false
     private var renew: (FortAccount) -> String? = { null }
     private val flowOne = FakeFort("flow-one", relay, "/flow/v1")
     private val flowTwo = FakeFort("flow-two", relay, "/flow/v1")
@@ -237,6 +238,8 @@ class PushWakesTest {
     private fun phone(): PushWakes {
         val http = pushHttpClient()
         val host = object : PushWakes.Host {
+            override fun directOnly() = direct
+
             override fun providerToken() = this@PushWakesTest.providerToken
 
             override fun renewSession(account: FortAccount, refused: String): String? {
@@ -855,6 +858,101 @@ class PushWakesTest {
         assertEquals(emptyList<String>(), one.calls + relay.calls)
         disk.locked = false
         phone.reconcile()
+        assertEquals(listOf("default: one 11"), shown)
+    }
+
+    // ---- Direct notifications ----------------------------------------------------------------
+
+    @Test
+    fun `a user who wants no pushes ends every grant, and nothing is enrolled again`() {
+        allEnrolled()
+        val routes = listOf(first, second, flowFirst, flowSecond).map(::route)
+        direct = true
+        assertEquals("at once, before anybody was told", false to false, covers().getValue("default"))
+        phone.reconcile()
+        assertTrue(relay.grants.values.all { it.revoked })
+        for (fort in listOf(one, two, flowOne, flowTwo)) assertEquals(0, fort.registrations.size)
+        assertEquals(emptyList<PushCleanup>(), accounts.cleanups())
+        assertFalse(phone.disconnecting())
+        assertEquals("still signed in", 4, accounts.signedIn().size)
+
+        all.forEach { it.take() }
+        for (r in routes) assertEquals(Wake.DROPPED, wake(r))
+        providerToken = "provider-token-2"
+        now += PushWakes.CHECK_MS + 1
+        phone.reconcile(fetch = true)
+        restart()
+        phone.reconcile(fetch = true)
+        for (service in all) assertEquals(emptyList<String>(), service.take())
+        assertEquals(emptyList<Any>(), relay.pushes)
+    }
+
+    @Test
+    fun `a wake that is still under way is ignored before the grants have ended`() {
+        bothEnrolled()
+        one.post(11)
+        direct = true
+        assertEquals(listOf(Wake.DROPPED), deliver())
+        assertEquals(emptyList<String>(), one.take())
+        assertEquals(emptyList<String>(), shown)
+    }
+
+    @Test
+    fun `an opt-out without the relay stays pending until the relay knows`() {
+        bothEnrolled()
+        relay.revokeStatus = 503
+        direct = true
+        phone.reconcile()
+        assertTrue(phone.disconnecting())
+        assertEquals("the forts know already", 0, one.registrations.size + two.registrations.size)
+        restart()
+        assertTrue(phone.disconnecting())
+        relay.revokeStatus = 204
+        phone.reconcile()
+        assertFalse(phone.disconnecting())
+        assertTrue(relay.grants.values.all { it.revoked })
+    }
+
+    @Test
+    fun `an opt-out tells a Flow whose token has run out`() {
+        allEnrolled()
+        flowOne.sessions.clear()
+        renew = { "oidc-default-2".also { t -> flowOne.sessions += t } }
+        direct = true
+        phone.reconcile()
+        assertEquals(listOf("default flow oidc-default"), renewals)
+        assertEquals(0, flowOne.registrations.size)
+        assertFalse(phone.disconnecting())
+    }
+
+    @Test
+    fun `a challenge that comes after the opt-out isn't answered`() {
+        one.messages += 10L to true
+        signedIn(first to one)
+        relay.take()
+        direct = true
+        assertEquals(listOf(Wake.DROPPED), deliver())
+        phone.reconcile()
+        assertNull(accounts.proof())
+        assertNull(accounts.device())
+        assertEquals(emptyList<String>(), relay.take())
+    }
+
+    @Test
+    fun `turning pushes on again gives every fort and service a new grant`() {
+        allEnrolled()
+        val before = listOf(first, second, flowFirst, flowSecond).map(::route)
+        direct = true
+        phone.reconcile()
+        direct = false
+        phone.reconcile()
+        deliver()
+        val after = listOf(first, second, flowFirst, flowSecond).map(::route)
+        assertEquals(emptySet<String>(), before.toSet() intersect after.toSet())
+        assertEquals(mapOf("default" to (true to true), "two" to (true to true)), covers())
+        shown.clear()
+        one.post(11)
+        assertEquals(listOf(Wake.FETCHED), deliver())
         assertEquals(listOf("default: one 11"), shown)
     }
 

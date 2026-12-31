@@ -185,14 +185,15 @@ test('phones, serial ports and browsers have a frame each, beside a thin scroll 
     return {
       scrolls: panel.scrollHeight > panel.clientHeight,
       width: (panel as HTMLElement).offsetWidth - panel.clientWidth,
-      arrows: part('button').display,
+      // Either of these other than `auto` brings Chromium's arrows back.
+      standard: [getComputedStyle(panel).scrollbarWidth, getComputedStyle(panel).scrollbarColor],
       track: part('track').backgroundColor,
     };
   });
   expect(bar.scrolls).toBe(true);
   expect(bar.width).toBeLessThanOrEqual(12);
   // Not every browser tells how the parts of a scroll bar look.
-  if (browserName === 'chromium') expect(bar).toMatchObject({ width: 10, arrows: 'none', track: 'rgba(0, 0, 0, 0)' });
+  if (browserName === 'chromium') expect(bar).toMatchObject({ width: 8, standard: ['auto', 'auto'], track: 'rgba(0, 0, 0, 0)' });
 });
 
 for (const scheme of ['dark', 'light'] as const) {

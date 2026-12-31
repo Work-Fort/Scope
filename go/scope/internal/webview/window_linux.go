@@ -122,6 +122,10 @@ func (w *Window) setTitle(title string) {
 	C.gtk_window_set_title((*C.GtkWindow)(unsafe.Pointer(w.native.c.window)), c)
 }
 
+func (w *Window) resize(width, height int) {
+	C.gtk_window_resize((*C.GtkWindow)(unsafe.Pointer(w.native.c.window)), C.gint(width), C.gint(height))
+}
+
 func (w *Window) reload() { C.wf_reload(w.native.c.view) }
 
 // load is the reload after a crash, when there is no process to end.
