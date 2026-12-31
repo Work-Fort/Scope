@@ -15,7 +15,9 @@ const problemOf = (f: () => unknown): SharedUIProblem | 'none' => {
 
 describe('Proto’s cases', () => {
   it.each(cases.manifests.map((c) => [c.id, c] as const))('manifest: %s', (_, c) => {
-    expect(problemOf(() => readManifest(c.body))).toBe(c.valid ? 'none' : 'invalid');
+    // Proto also refuses a malformed Voidable version. Scope only warns of it, so that the fort can still be administered.
+    const accepted = c.valid || /^(ui|theme)-version-/.test(c.id);
+    expect(problemOf(() => readManifest(c.body))).toBe(accepted ? 'none' : 'invalid');
   });
   it.each(cases.negotiation.map((c) => [c.id, c] as const))('interface: %s', (_, c) => {
     expect(selectInterface(c.shell, c.bundle, c.minimum)).toBe(c.selected);
@@ -27,18 +29,19 @@ describe('Proto’s cases', () => {
 
 describe('a bundle and this Scope', () => {
   const host = (version: string, since: string | null) => ({ version, compatibleSince: since });
-  const check = (ui: string, theme: string, over = {}) => problemOf(() => checkCompatible(
+  const choose = (ui: string, theme: string, over = {}) => checkCompatible(
     readManifest(sharedUIManifest('', { ui, theme }, over)), 'access', { ui: host('0.74.0', '0.65.4'), theme: host('0.74.0', '0.65.4') },
-  ));
+  );
+  const check = (ui: string, theme: string, over = {}) => problemOf(() => choose(ui, theme, over));
 
-  it('checks each Voidable package on its own', () => {
-    expect(check('0.74.0', '0.65.4')).toBe('none');
-    for (const [version, problem] of [['0.75.0', 'scope-too-old'], ['0.65.3', 'fort-too-old'], ['0.0.0', 'invalid'], ['0.0.0-dev', 'invalid']]) {
-      expect(check(version, '0.74.0'), `ui ${version}`).toBe(problem);
-      expect(check('0.74.0', version), `theme ${version}`).toBe(problem);
+  it('SharedUILoadsWithWarningOnVoidableSkew: checks each Voidable package on its own, and only warns', () => {
+    expect(choose('0.74.0', '0.65.4')).toEqual({ exportPath: './access', skew: null });
+    for (const [version, skew] of [['0.75.0', 'scope-too-old'], ['0.65.3', 'fort-too-old'], ['0.0.0', 'unknown'], ['0.0.0-dev', 'unknown'], ['latest', 'unknown'], ['', 'unknown']] as const) {
+      expect(choose(version, '0.74.0'), `ui ${version}`).toEqual({ exportPath: './access', skew });
+      expect(choose('0.74.0', version), `theme ${version}`).toEqual({ exportPath: './access', skew });
     }
   });
-  it('never takes a Scope whose Voidable is no release, even for the same version', () => {
+  it('doesn’t know about a Scope whose Voidable is no release, even for the same version', () => {
     for (const v of ['0.0.0', '', 'latest']) expect(checkLibrary(v, host(v, v)), v).toBe('unknown');
     expect(checkLibrary('0.74.0', host('0.74.0', ''))).toBe('unknown');
   });
@@ -168,11 +171,37 @@ describe('loading', () => {
     forts.home = delivers(code('a'));
     expect((await sharedAccess('home')).from).toBe('delivered');
   });
+  it.each([
+    ['is newer than Scope’s Voidable', 'scope-too-old', { built_with_voidable_ui: '999.0.0' }],
+    ['is from before the last breaking change', 'fort-too-old', { built_with_voidable_theme: '0.1.0' }],
+    ['is made with no release', 'unknown', { built_with_voidable_ui: '0.0.0' }],
+    ['doesn’t say its version', 'unknown', { built_with_voidable_ui: undefined }],
+    ['has the same Voidable', null, {}],
+  ] as const)('SharedUILoadsWithWarningOnVoidableSkew: loads a bundle that %s', async (_, skew, over) => {
+    forts = { home: delivers(code('a'), over) };
+    const got = await sharedAccess('home');
+    expect([got.from, got.skew]).toEqual(['delivered', skew]);
+    expect(got.module).toBe([...modules.values()][0]);
+    expect(ran).toHaveLength(1);
+  });
+  it.each<[string, SharedUIProblem, Record<string, unknown>]>([
+    ['a newer interface', 'scope-too-old', { supported_shell_interface_versions: [2] }],
+    ['a newer interface, and Voidable skew too', 'scope-too-old', { supported_shell_interface_versions: [2], built_with_voidable_ui: '0.1.0' }],
+    ['no interface', 'invalid', { supported_shell_interface_versions: [] }],
+    ['a malformed entry_integrity', 'invalid', { entry_integrity: 'sha256-bad' }],
+    ['a malformed entry_integrity, and Voidable skew too', 'invalid', { entry_integrity: 'sha256-bad', built_with_voidable_ui: '0.0.0' }],
+  ])('SharedUIRefusesIncompatibleShellInterface: %s', async (_, want, over) => {
+    forts = { home: delivers(code('a'), over) };
+    expect(await problem()).toBe(want);
+    expect(files()).toEqual([]);
+    expect(ran).toEqual([]);
+  });
+  it('SharedUIRefusesIncompatibleShellInterface: bytes that don’t match entry_integrity, with Voidable skew too', async () => {
+    forts = { home: delivers(code('a'), { built_with_voidable_ui: '0.1.0' }, code('changed')) };
+    expect(await problem()).toBe('damaged');
+    expect(ran).toEqual([]);
+  });
   it.each<[string, SharedUIProblem, () => Fort]>([
-    ['is newer than Scope’s Voidable', 'scope-too-old', () => delivers(code('a'), { built_with_voidable_ui: '999.0.0' })],
-    ['is from before the last breaking change', 'fort-too-old', () => delivers(code('a'), { built_with_voidable_theme: '0.1.0' })],
-    ['doesn’t say its version', 'invalid', () => delivers(code('a'), { built_with_voidable_ui: undefined })],
-    ['needs a newer interface', 'scope-too-old', () => delivers(code('a'), { supported_shell_interface_versions: [2] })],
     ['names another host', 'invalid', () => delivers(code('a'), { asset_base_path: 'https://elsewhere.example/' })],
     ['isn’t JSON', 'invalid', () => ({ manifest: () => new Response('<html>') })],
     ['needs a sign-in', 'signed-out', () => ({ manifest: () => new Response('', { status: 401 }) })],
