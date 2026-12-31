@@ -131,6 +131,32 @@ test('a fort that does not answer can be asked again', async ({ page }) => {
   await expect(signIn(page)).toBeVisible();
 });
 
+for (const [device, viewport] of [['desktop', { width: 1280, height: 800 }], ['phone', { width: 360, height: 740 }]] as const) {
+  test(`asks before it goes to a provider on plain HTTP: ${device}`, async ({ page }, info) => {
+    await page.setViewportSize(viewport);
+    await open(page, { oidc: true, password: true });
+    const provider = 'http://id.lan/authorize?state=s';
+    await page.route((url) => url.pathname.endsWith('/api/sign-in/start'), (route) => route.fulfill({ json: { auth_url: provider } }));
+    await page.route(provider, (route) => route.fulfill({ contentType: 'text/html', body: '<title>HTTP provider</title>' }));
+    await signIn(page).click();
+
+    const banner = page.locator('void-banner[data-http-provider]');
+    const proceed = banner.getByText('Continue over HTTP');
+    await expect(proceed).toBeVisible();
+    await page.screenshot({ path: info.outputPath(`http-provider-${device}.png`) });
+    // The buttons are below the text, and inside the banner.
+    const text = (await banner.locator('void-banner-description').boundingBox())!;
+    const actions = (await banner.locator('void-banner-actions').boundingBox())!;
+    const box = (await banner.boundingBox())!;
+    expect(actions.y).toBeGreaterThanOrEqual(text.y + text.height);
+    expect(actions.x + actions.width).toBeLessThanOrEqual(box.x + box.width);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+
+    await proceed.click();
+    await expect(page).toHaveTitle('HTTP provider');
+  });
+}
+
 for (const colorScheme of ['dark', 'light'] as const) {
   for (const [device, viewport] of [['desktop', { width: 1280, height: 800 }], ['phone', { width: 390, height: 844 }]] as const) {
     test(`fits: ${device}, ${colorScheme}`, async ({ page }, info) => {
