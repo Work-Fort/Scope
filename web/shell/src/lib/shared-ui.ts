@@ -8,7 +8,9 @@
  *
  * What a page has once chosen for a fort stays until the page is left (another fort is
  * another page), so there is never a mix of two builds. A connected fort without a build
- * that can be used is an error to show: it never gets the compiled copy.
+ * that can be used is an error to show: it never gets the compiled copy. A build made
+ * with another Voidable than Scope's is used all the same, with a warning: it must not
+ * keep anyone from administering their fort.
  */
 import { loadRemote, registerRemotes } from '@module-federation/runtime';
 import { sha256 } from '@noble/hashes/sha2.js';
@@ -73,7 +75,7 @@ export interface LoadedLibrary { version: string; compatibleSince: string | null
 
 /**
  * Whether a bundle built with `builtWith` works with the loaded library. A version
- * that is unknown, malformed or `0.0.0` (a build that is no release) never does.
+ * that is missing, malformed or `0.0.0` (a build that is no release) is `unknown`.
  */
 export function checkLibrary(builtWith: string, loaded: LoadedLibrary): 'ok' | 'too-new' | 'too-old' | 'unknown' {
   const since = loaded.compatibleSince;
@@ -97,7 +99,10 @@ const PATH = '[A-Za-z0-9_-][A-Za-z0-9._-]*(?:/[A-Za-z0-9_-][A-Za-z0-9._-]*)*';
 const ENTRY_PATH = new RegExp(`^${PATH}$`);
 const EXPORT_PATH = new RegExp(`^\\./${PATH}$`);
 
-/** Reads the manifest. One broken rule makes all of it invalid: nothing is corrected or skipped. */
+/**
+ * Reads the manifest. One broken rule makes all of it invalid: nothing is corrected or skipped.
+ * The Voidable versions are no such rule: whatever they say, `checkCompatible` only warns of it.
+ */
 export function readManifest(body: unknown): SharedUIManifest {
   let m: SharedUIManifest;
   try {
@@ -114,8 +119,6 @@ export function readManifest(body: unknown): SharedUIManifest {
     // 32 bytes: 43 characters, the last with two unused bits, and the padding.
     entry_integrity: /^sha256-[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=$/.test(m.entryIntegrity),
     supported_shell_interface_versions: versions.length > 0 && versions.every((v) => v >= 1),
-    built_with_voidable_ui: SEMVER.test(m.builtWithVoidableUi),
-    built_with_voidable_theme: SEMVER.test(m.builtWithVoidableTheme),
     modules: keys.every(Boolean) && new Set(keys).size === keys.length
       && m.modules.every((x) => EXPORT_PATH.test(x.exportPath) && x.minShellInterfaceVersion >= 1),
   };
@@ -130,14 +133,12 @@ const LOADED: LoadedLibraries = {
   theme: { version: themeVersion, compatibleSince: themeSince },
 };
 
-/** The export of module `key`, once the build suits this page. */
-export function checkCompatible(m: SharedUIManifest, key: string, loaded: LoadedLibraries = LOADED, shell = SHELL_INTERFACE_VERSIONS): string {
-  for (const [builtWith, library] of [[m.builtWithVoidableUi, loaded.ui], [m.builtWithVoidableTheme, loaded.theme]] as const) {
-    const result = checkLibrary(builtWith, library);
-    if (result === 'too-new') throw new SharedUIError('scope-too-old');
-    if (result === 'too-old') throw new SharedUIError('fort-too-old');
-    if (result === 'unknown') throw new SharedUIError('invalid', new Error(`Voidable ${builtWith} with ${library.version}`));
-  }
+/** How the Voidable that a build was made with differs from Scope's: which side is behind, if that is known. */
+export type VoidableSkew = 'fort-too-old' | 'scope-too-old' | 'unknown';
+const SKEW = { ok: null, 'too-old': 'fort-too-old', 'too-new': 'scope-too-old', unknown: 'unknown' } as const;
+
+/** The export of module `key`, once the build suits this page. A Voidable skew is only something to warn of. */
+export function checkCompatible(m: SharedUIManifest, key: string, loaded: LoadedLibraries = LOADED, shell = SHELL_INTERFACE_VERSIONS): { exportPath: string; skew: VoidableSkew | null } {
   const module = m.modules.find((x) => x.key === key);
   if (!module) throw new SharedUIError('fort-too-old', new Error(`no module ${key}`));
   const bundle = m.supportedShellInterfaceVersions;
@@ -145,7 +146,8 @@ export function checkCompatible(m: SharedUIManifest, key: string, loaded: Loaded
     const oldest = Math.max(module.minShellInterfaceVersion, Math.min(...bundle));
     throw new SharedUIError(oldest > Math.max(...shell) ? 'scope-too-old' : 'fort-too-old');
   }
-  return module.exportPath;
+  const skew = SKEW[checkLibrary(m.builtWithVoidableUi, loaded.ui)] ?? SKEW[checkLibrary(m.builtWithVoidableTheme, loaded.theme)];
+  return { exportPath: module.exportPath, skew };
 }
 
 // ---- Loading ----
@@ -186,14 +188,14 @@ export const engine = {
 const NOT_DELIVERED = 'x-scope-shared-ui';
 
 /** The fort's own build. */
-async function deliver(fort: string): Promise<AccessModule> {
+async function deliver(fort: string): Promise<Pick<SharedAccess, 'module' | 'skew'>> {
   const root = `/forts/${encodeURIComponent(fort)}`;
   const res = await get(`${root}/api/shared-ui/manifest`, { cache: 'no-store', headers: { accept: 'application/json' } });
   if (res.status === 404 && res.headers.get(NOT_DELIVERED) === 'not-delivered') throw new SharedUIError('not-delivered');
   if (!res.ok) throw new SharedUIError('unreachable', new Error(`manifest: ${res.status}`));
   const body: unknown = await res.json().catch((e) => { throw new SharedUIError('invalid', e); });
   const manifest = readManifest(body);
-  const exportPath = checkCompatible(manifest, 'access');
+  const { exportPath, skew } = checkCompatible(manifest, 'access');
 
   // Its own chunks, if it ever has some, are relative to this address: so to this build.
   const url = new URL(`${root}${manifest.assetBasePath}${manifest.entryPath}`, location.origin).href;
@@ -208,7 +210,7 @@ async function deliver(fort: string): Promise<AccessModule> {
     // One name for each fort and build, as Module Federation keeps what it loaded by name.
     const module = await engine.open(`shared_ui_${manifest.buildId}_${encodeURIComponent(fort)}`, url, exportPath) as AccessModule | null;
     if (typeof module?.mount !== 'function' || typeof module.unmount !== 'function') throw new Error('no mount and unmount');
-    return module;
+    return { module, skew };
   } catch (e) {
     throw new SharedUIError('failed', e);
   }
@@ -218,6 +220,8 @@ export interface SharedAccess {
   module: AccessModule;
   /** `embedded`: the compiled copy, for an embedded fort. `delivered`: from the fort's Pylon. */
   from: 'embedded' | 'delivered';
+  /** To warn of, above the UI. */
+  skew: VoidableSkew | null;
 }
 
 /** What Scope's host says of the fort. One that it doesn't list is an error, not a connected fort. */
@@ -241,9 +245,9 @@ export function sharedAccess(fort: string): Promise<SharedAccess> {
   if (!choice) {
     choice = (async (): Promise<SharedAccess> => {
       const info = await infoOf(fort);
-      if (info.embedded === true) return { module: compiled, from: 'embedded' };
+      if (info.embedded === true) return { module: compiled, from: 'embedded', skew: null };
       if (!info.pylon?.trim()) throw new SharedUIError('not-delivered');
-      return { module: await deliver(fort), from: 'delivered' };
+      return { ...(await deliver(fort)), from: 'delivered' };
     })();
     chosen.set(fort, choice);
     choice.catch((e) => {

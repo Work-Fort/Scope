@@ -158,8 +158,7 @@ test('two forts have a build each', async ({ page }) => {
 
 for (const [name, build, text] of [
   ['with other bytes than its hash', () => ({ ...release('bad'), code: `${release('bad').code}//` }), 'arrived from your fort changed or damaged'],
-  ['for a newer Voidable', () => release('bad', { built_with_voidable_ui: '999.0.0' }), 'Update the application.'],
-  ['from before a breaking change', () => release('bad', { built_with_voidable_theme: '0.1.0' }), 'Ask an administrator to update the fort.'],
+  ['for a newer interface', () => release('bad', { supported_shell_interface_versions: [2] }), 'Update the application.'],
 ] as const) {
   test(`a build ${name} never runs, and the rest of Scope works`, async ({ page }) => {
     const forts: Record<string, Fort> = { home: { build: build() } };
@@ -176,6 +175,23 @@ for (const [name, build, text] of [
     await page.getByRole('button', { name: 'Try again' }).click();
     await opened(page);
     expect(await builds(page)).toEqual(['good']);
+  });
+}
+
+for (const [name, over, text] of [
+  ['newer', { built_with_voidable_ui: '999.0.0' }, 'This Fort uses a newer UI version. Some controls may look unusual until the WorkFort application is updated.'],
+  ['older', { built_with_voidable_theme: '0.1.0' }, 'This Fort uses an older UI version. Some controls may look unusual until the Fort is updated.'],
+  ['unknown', { built_with_voidable_ui: '0.0.0' }, 'This Fort did not report a matching UI version. Some controls may look unusual.'],
+] as const) {
+  test(`a build with a Voidable that is ${name} runs, with a warning above it`, async ({ page }) => {
+    await serve(page, { home: { build: release('skewed', over) } });
+    await page.goto(EDITOR('home'));
+    await opened(page);
+    expect(await builds(page)).toEqual(['skewed']);
+    const banner = page.locator('void-banner[data-voidable-skew]');
+    await expect(banner).toContainText('UI version mismatch');
+    await expect(banner).toContainText(text);
+    await shot(page, `skew-${name}`);
   });
 }
 
