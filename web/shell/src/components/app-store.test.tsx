@@ -2,8 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flush } from 'solid-js';
 import { renderAtRoute } from '../test-router';
 import AppStore from './app-store';
+import { TILE_COLORS, tileColor } from './app-icon';
 import { services, stopPolling } from '../stores/services';
-import { DEFAULT_CATALOG_URL } from '../lib/app-catalog';
+import { DEFAULT_CATALOG_URL, setCatalogUrl } from '../lib/app-catalog';
 import { catalogOf, exampleApp } from '../lib/app-catalog.fixture';
 import { setAppLauncherBackend, type LocalAppStatus } from '../lib/app-deploy';
 
@@ -80,12 +81,51 @@ describe('App Store', () => {
     vi.unstubAllGlobals();
   });
 
-  const mount = async () => {
+  let history: ReturnType<typeof renderAtRoute>['history'];
+  const mount = async (path = '/forts/home/apps') => {
     const root = document.createElement('div');
     document.body.append(root);
-    ({ dispose } = renderAtRoute('/forts/home/apps', () => <AppStore />, root));
+    ({ dispose, history } = renderAtRoute(path, () => <AppStore />, root));
     await settle();
   };
+  const current = () => [...document.querySelectorAll('void-sidebar a[aria-current="page"]')].map((a) => a.getAttribute('data-view-link'));
+  const shownViews = () => [...document.querySelectorAll<HTMLElement>('[data-view]')].filter((v) => !v.hidden).map((v) => v.dataset.view);
+
+  it('switches between Catalog, Installed and Hosted services in the sidebar, without tabs', async () => {
+    await mount();
+    expect($('void-tabs')).toBeNull();
+    expect($('void-shell[nav="side"] > void-sidebar > void-nav-links')).not.toBeNull();
+    const links = [...document.querySelectorAll('void-nav-links a')];
+    expect(links.map((a) => a.textContent)).toEqual(['Catalog', 'Installed1', 'Hosted services']);
+    expect(links.every((a) => a.querySelector('svg[aria-hidden="true"]'))).toBe(true);
+    expect([current(), shownViews()]).toEqual([['catalog'], ['catalog']]);
+    for (const [view, path] of [['installed', '?installed='], ['hosted', '?hosted='], ['catalog', '']] as const) {
+      $(`[data-view-link="${view}"]`)!.click();
+      await settle();
+      expect(history.get()).toBe(`/forts/home/apps${path}`);
+      expect([current(), shownViews()]).toEqual([[view], [view]]);
+    }
+  });
+
+  it('opens the section a link names', async () => {
+    await mount('/forts/home/apps?hosted=ledger');
+    expect([current(), shownViews()]).toEqual([['hosted'], ['hosted']]);
+    expect($<HTMLElement & { value: string }>('.hosted-services void-input')!.value).toBe('ledger');
+    dispose();
+    await mount('/forts/home/apps?installed=');
+    expect([current(), shownViews()]).toEqual([['installed'], ['installed']]);
+    dispose();
+    await mount('/forts/home/apps?q=nothing');
+    expect([current(), shownViews()]).toEqual([['catalog'], ['catalog']]);
+    expect(document.querySelectorAll('[data-catalog-app]')).toHaveLength(0);
+  });
+
+  it('says nothing about the catalog source while the catalog loads fine', async () => {
+    await mount();
+    expect($('[data-action="catalog-source"]')).toBeNull();
+    expect($('[data-catalog-error]')).toBeNull();
+    expect($('void-shell')!.textContent).not.toMatch(/catalog source|updated|catalog\.json/i);
+  });
 
   it('lists catalog apps with search and category filter', async () => {
     routes[`GET ${DEFAULT_CATALOG_URL}`] = () =>
@@ -104,10 +144,61 @@ describe('App Store', () => {
     expect([...document.querySelectorAll('[data-catalog-app]')].map((e) => e.getAttribute('data-catalog-app'))).toEqual(['example-app']);
   });
 
+  it('shows version, author and an Installed dot, and no badges but the tags', async () => {
+    routes[`GET ${DEFAULT_CATALOG_URL}`] = () =>
+      json(catalogOf([exampleApp(), { ...exampleApp(), id: 'n', name: 'notes', label: 'Notes' }]));
+    await mount();
+    expect($('[data-catalog-app="notes"] [data-app-meta]')?.textContent).toBe('v0.1.0 by Example Org');
+    expect($('[data-catalog-app="notes"] void-state[data-app-installed]')?.textContent).toBe('Installed');
+    expect($('[data-catalog-app="example-app"] [data-app-installed]')).toBeNull();
+    expect(document.querySelectorAll('[data-catalog-app] void-badge:not([data-app-tag])')).toHaveLength(0);
+  });
+
+  it('shows two tags, and a ⋯ with all of them only for an app with more, without opening the app', async () => {
+    const entry = (name: string, tags?: string[]) => ({ ...exampleApp(), id: name, name, label: name, category: 'chat', tags });
+    routes[`GET ${DEFAULT_CATALOG_URL}`] = () =>
+      json(catalogOf([entry('none'), entry('two', ['agents', 'chat']), entry('many', ['search', 'files', 'agents'])]));
+    await mount();
+    const tags = (sel: string) => [...document.querySelectorAll(`${sel} [data-app-tag]`)].map((e) => e.textContent);
+    const direct = (name: string) => [...$(`[data-catalog-app="${name}"] [data-app-tags]`)!.children].filter((e) => e.matches('[data-app-tag]')).map((e) => e.textContent);
+    expect(direct('none')).toEqual(['chat']);
+    expect(direct('two')).toEqual(['chat', 'agents']);
+    expect(direct('many')).toEqual(['chat', 'agents']);
+    expect($('[data-catalog-app="none"] [data-action="all-tags"]')).toBeNull();
+    expect($('[data-catalog-app="two"] [data-action="all-tags"]')).toBeNull();
+    expect(tags('[data-catalog-app="many"] [data-all-tags]')).toEqual(['chat', 'agents', 'files', 'search']);
+
+    const more = $('[data-catalog-app="many"] [data-action="all-tags"]')!;
+    expect(more.closest('void-popover')?.getAttribute('align')).toBe('end');
+    expect(more.getAttribute('aria-label')).toBe('All tags for many');
+    more.click();
+    flush();
+    expect($('.app-store-dialog')).toBeNull();
+  });
+
+  it('gives an app without a working icon a coloured tile that stays the same', async () => {
+    const entry = (name: string, icon_url?: string) => ({ ...exampleApp(), id: name, name, label: name, icon_url });
+    routes[`GET ${DEFAULT_CATALOG_URL}`] = () =>
+      json(catalogOf([entry('beacon'), entry('ledger'), entry('wiki', 'https://apps.example.org/icon.svg')]));
+    await mount();
+    const tile = (name: string) => $(`[data-catalog-app="${name}"] .app-icon`)!;
+    expect(tile('beacon').dataset.iconTile).toBe(tileColor('beacon'));
+    expect(tile('beacon').style.backgroundColor).not.toBe('');
+    expect(tile('beacon').textContent).toBe('B');
+    expect(tile('beacon').dataset.iconTile).not.toBe(tile('ledger').dataset.iconTile);
+    expect(tile('wiki').dataset.iconTile).toBeUndefined();
+    tile('wiki').querySelector('img')!.dispatchEvent(new Event('error'));
+    flush();
+    expect(tile('wiki').dataset.iconTile).toBe(tileColor('wiki'));
+    const colors = Array.from({ length: 100 }, (_, i) => tileColor(`app-${i}`));
+    expect(new Set(colors)).toEqual(new Set(TILE_COLORS));
+  });
+
   it('shows a clean empty state for an empty catalog', async () => {
     routes[`GET ${DEFAULT_CATALOG_URL}`] = () => json(catalogOf([]));
     await mount();
     expect($('[data-catalog-empty]')?.textContent).toContain('No apps in this catalog yet');
+    expect($('[data-catalog-empty]')?.textContent).not.toContain('catalog.json');
     expect($('[data-catalog-error]')).toBeNull();
   });
 
@@ -117,19 +208,25 @@ describe('App Store', () => {
     };
     await mount();
     expect($('[data-catalog-error]')?.textContent).toContain('Could not reach');
+    // At the top: nothing of the catalog comes before it.
+    expect($('[data-view="catalog"]')!.firstElementChild).toBe($('[data-catalog-error]'));
+    const actions = [...document.querySelectorAll('[data-catalog-error] void-button')];
+    expect(actions.map((b) => [b.textContent, b.getAttribute('variant')])).toEqual([['Retry', 'outline']]);
+
+    routes[`GET ${DEFAULT_CATALOG_URL}`] = () => json(catalogOf([exampleApp()]));
+    click('[data-action="catalog-retry"]');
+    await settle();
+    expect($('[data-catalog-error]')).toBeNull();
+    expect(document.querySelectorAll('[data-catalog-app]')).toHaveLength(1);
   });
 
-  it('loads a custom catalog URL and remembers it', async () => {
-    const custom = 'https://apps.example.com/catalog.json';
-    routes[`GET ${custom}`] = () => json(catalogOf([]));
+  it('keeps loading from a catalog source saved earlier, also on plain HTTP', async () => {
+    const saved = 'http://apps.lan/catalog.json';
+    setCatalogUrl(saved);
+    routes[`GET ${saved}`] = () => json(catalogOf([{ ...exampleApp(), id: 'private', name: 'private', label: 'Private' }]));
     await mount();
-    click('[data-action="catalog-source"]');
-    type('[data-catalog-url]', custom);
-    click('[data-action="catalog-url-save"]');
-    await settle();
-    expect(calls.some((c) => c.url === custom)).toBe(true);
-    expect($('[data-catalog-empty]')).not.toBeNull();
-    expect(localStorage.getItem('workfort:app-store:catalog-url')).toBe(custom);
+    expect($('[data-catalog-app="private"]')).not.toBeNull();
+    expect(calls.some((c) => c.url === DEFAULT_CATALOG_URL)).toBe(false);
   });
 
   it('shows the catalog read-only with a banner for a non-operator (403)', async () => {
@@ -333,16 +430,13 @@ describe('App Store', () => {
       expect(flagged()).toBe(0);
     });
 
-    it('does not judge by the old catalog while another one loads', async () => {
+    it('judges an app from a saved source by that source, once it has loaded', async () => {
       const custom = 'https://apps.example.com/catalog.json';
       remember({ catalog: custom });
       let answer!: (r: Response) => void;
       routes[`GET ${custom}`] = () => new Promise<Response>((r) => { answer = r; });
+      setCatalogUrl(custom);
       await mount();
-      click('[data-action="catalog-source"]');
-      type('[data-catalog-url]', custom);
-      click('[data-action="catalog-url-save"]');
-      await settle();
       expect(flagged()).toBe(0);
       answer(json(catalogOf([])));
       await settle();

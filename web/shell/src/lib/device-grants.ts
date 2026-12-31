@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 /**
  * The allow-list of a phone, in Hive: the agents and teams that may use it on
- * their own whenever it is shared, unlike a loan (`lending.ts`), which is for
- * one agent or job and ends. Kept under the phone's hardware serial, so it
+ * their own whenever it is shared. Kept under the phone's hardware serial, so it
  * outlives Nexus's device ID.
  */
 import { create } from '@bufbuild/protobuf';
@@ -87,7 +86,7 @@ export function learnNames(): Promise<void> {
 const NAMED = 3;
 /** Who may use a phone, in one line, however many they are. */
 export function grantsCaption(grantees: Grantee[], d: Pick<Phone, 'kind'> = { kind: 'adb' }): string {
-  if (!grantees.length) return `None. Only you can use this ${nounOf(d)}, or lend it.`;
+  if (!grantees.length) return `None. Only you can use this ${nounOf(d)}.`;
   const names = grantees.slice(0, NAMED).map((g) => `${granteeInfo(g).name}${g.kind === 'team' ? ' (team)' : ''}`);
   const more = grantees.length - names.length;
   return more ? `${names.join(', ')} and ${more} more` : names.join(', ');

@@ -1,0 +1,197 @@
+# SPDX-License-Identifier: Apache-2.0
+# Zips the Chrome co-pilot extension of a release tag and uploads it to the Chrome Web
+# Store. Setup and first upload: docs/chrome-web-store.md.
+name: Chrome extension publish
+
+on:
+  # Tags pushed by hand. Tags made by "Release CLI" with GITHUB_TOKEN start no
+  # workflow, so that workflow dispatches this one.
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag (vX.Y.Z); empty when run on a tag
+        type: string
+        default: ''
+      dry_run:
+        description: Build, check and keep the zip as an artifact, but publish nothing
+        type: boolean
+        default: true
+      publish_mode:
+        description: upload_only leaves a draft; staged and default submit it for review, and default goes live once approved
+        type: choice
+        options: [upload_only, staged, default]
+        default: upload_only
+
+permissions: {}
+
+# Named, so that a failure inside a pipe counts too.
+defaults:
+  run:
+    shell: bash
+
+# Never interrupt an upload to the store.
+concurrency:
+  group: chrome-extension-publish
+  cancel-in-progress: false
+
+jobs:
+  decide:
+    name: Decide what to publish
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
+      commit: ${{ steps.commit.outputs.commit }}
+      dry_run: ${{ steps.release.outputs.dry_run }}
+      publish_mode: ${{ steps.release.outputs.publish_mode }}
+    steps:
+      - name: Read the tag and options
+        id: release
+        env:
+          TAG: ${{ inputs.tag || (github.ref_type == 'tag' && github.ref_name) || '' }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+          PUBLISH_MODE: ${{ inputs.publish_mode || 'upload_only' }}
+        run: |
+          # The build checks Chrome's own limits too (extensions/chrome/version.mjs).
+          if ! [[ $TAG =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::Run this on a release tag or set the tag input (vX.Y.Z)."
+            exit 1
+          fi
+          {
+            echo "tag=$TAG"
+            echo "dry_run=$DRY_RUN"
+            echo "publish_mode=$PUBLISH_MODE"
+          } | tee -a "$GITHUB_OUTPUT" "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: refs/tags/${{ steps.release.outputs.tag }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check that the tag is on master
+        id: commit
+        env:
+          TAG: ${{ steps.release.outputs.tag }}
+          DRY_RUN: ${{ steps.release.outputs.dry_run }}
+        run: |
+          commit=$(git rev-parse --verify "refs/tags/$TAG^{commit}")
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          if git merge-base --is-ancestor "$commit" origin/master; then
+            echo "$TAG ($commit) is on master."
+          elif [ "$DRY_RUN" = true ]; then
+            echo "::warning::$TAG ($commit) is not on master; publishing it would be refused."
+          else
+            echo "::error::$TAG ($commit) is not on master."
+            exit 1
+          fi
+
+  publish:
+    name: Build and publish
+    needs: decide
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 30
+    environment: chrome-publish
+    permissions:
+      contents: write # attach the zip to the GitHub Release
+      id-token: write # sign in to Google without a stored key
+    env:
+      # mise.toml has them for the other programs.
+      MISE_DISABLE_TOOLS: android-sdk,java,go
+    steps:
+      # A dry run goes on without them: the store gives the extension ID only after a
+      # first upload by hand, and that needs the zip of a dry run.
+      - name: Check the variables
+        id: setup
+        env:
+          DRY_RUN: ${{ needs.decide.outputs.dry_run }}
+          GCP_WORKLOAD_IDENTITY_PROVIDER: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          CHROME_PUBLISH_SERVICE_ACCOUNT: ${{ vars.CHROME_PUBLISH_SERVICE_ACCOUNT }}
+          CHROME_PUBLISHER_ID: ${{ vars.CHROME_PUBLISHER_ID }}
+          CHROME_EXTENSION_ID: ${{ vars.CHROME_EXTENSION_ID }}
+        run: |
+          level=error
+          [ "$DRY_RUN" != true ] || level=warning
+          missing=0
+          for name in GCP_WORKLOAD_IDENTITY_PROVIDER CHROME_PUBLISH_SERVICE_ACCOUNT CHROME_PUBLISHER_ID CHROME_EXTENSION_ID; do
+            [ -z "${!name}" ] || continue
+            echo "::$level::Missing in the chrome-publish environment: variable $name (docs/chrome-web-store.md)"
+            missing=1
+          done
+          if [ "$missing" = 1 ] && [ "$DRY_RUN" != true ]; then
+            exit 1
+          fi
+          if [ -n "$GCP_WORKLOAD_IDENTITY_PROVIDER" ] && [ -n "$CHROME_PUBLISH_SERVICE_ACCOUNT" ]; then
+            echo "sign_in=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      # The commit checked above, even if the tag has moved since.
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ needs.decide.outputs.commit }}
+          persist-credentials: false
+
+      # No cache: other workflows could write to it.
+      - uses: jdx/mise-action@5228313ee0372e111a38da051671ca30fc5a96db # v3
+        with:
+          cache: false
+
+      - name: Test the extension
+        run: mise run extension:test
+
+      # Also checks the zip: manifest.json at the top, its version, and the notices.
+      - name: Build, zip and check the extension
+        env:
+          SCOPE_VERSION: ${{ needs.decide.outputs.tag }}
+        run: mise run extension:zip
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: chrome-extension-${{ needs.decide.outputs.tag }}
+          path: |
+            dist/workfort-chrome-extension.zip
+            dist/workfort-chrome-extension-SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 30
+
+      # On a dry run too, once it is set up, to prove that the sign-in works.
+      - name: Sign in to Google
+        id: auth
+        if: steps.setup.outputs.sign_in == 'true'
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.CHROME_PUBLISH_SERVICE_ACCOUNT }}
+          token_format: access_token
+          access_token_scopes: https://www.googleapis.com/auth/chromewebstore
+
+      - name: Upload to the Chrome Web Store
+        if: needs.decide.outputs.dry_run != 'true'
+        env:
+          ACCESS_TOKEN: ${{ steps.auth.outputs.access_token }}
+          CHROME_PUBLISHER_ID: ${{ vars.CHROME_PUBLISHER_ID }}
+          CHROME_EXTENSION_ID: ${{ vars.CHROME_EXTENSION_ID }}
+          PUBLISH_MODE: ${{ needs.decide.outputs.publish_mode }}
+        run: bash .github/scripts/chrome-web-store.sh dist/workfort-chrome-extension.zip "$PUBLISH_MODE"
+
+      - name: Attach the zip to the GitHub Release
+        if: needs.decide.outputs.dry_run != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.decide.outputs.tag }}
+        run: |
+          if ! found=$(gh release view "$TAG" --json tagName 2>&1); then
+            if [ "$found" = "release not found" ]; then
+              echo "::warning::$TAG has no GitHub Release; the files are only in this run's artifacts."
+              exit 0
+            fi
+            echo "$found" >&2
+            exit 1
+          fi
+          gh release upload "$TAG" --clobber dist/workfort-chrome-extension.zip \
+            dist/workfort-chrome-extension-SHA256SUMS.txt

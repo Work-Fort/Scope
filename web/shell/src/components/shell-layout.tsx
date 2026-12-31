@@ -100,31 +100,32 @@ const ShellLayout: Component<{
         <CriticalAlerts />
         <For each={sortedBanners()}>
           {(banner) => (
-            <void-banner
-              class={{ 'shell-banner--no-title': !banner.details }}
-              color={banner.variant}
-              close-on-right-click
-              close-on-swipe
-              close-on-two-finger-tap
-              ref={voidOn('void-banner', 'void-close', () => dismissBanner(banner.key))}
-            >
-              <Show when={banner.details}>
-                <void-banner-title>{banner.headline}</void-banner-title>
-              </Show>
-              <void-banner-description>
-                {banner.details ?? banner.headline}
-              </void-banner-description>
-              <Show when={banner.actionLabel && banner.onAction}>
-                <void-banner-actions>
-                  <void-button size="sm" variant="outline" ref={voidOn('void-button', 'void-click', () => banner.onAction?.())}>
-                    {banner.actionLabel}
-                  </void-button>
-                </void-banner-actions>
-              </Show>
-              <void-banner-close>
-                <button type="button" aria-label="Dismiss">&times;</button>
-              </void-banner-close>
-            </void-banner>
+            <div class="shell-banner">
+              <void-alert
+                color={banner.variant}
+                close-on-right-click
+                close-on-swipe
+                close-on-two-finger-tap
+                ref={voidOn('void-alert', 'void-close', () => dismissBanner(banner.key))}
+              >
+                <Show when={banner.details}>
+                  <void-alert-title>{banner.headline}</void-alert-title>
+                </Show>
+                <void-alert-description>
+                  {banner.details ?? banner.headline}
+                </void-alert-description>
+                <Show when={banner.actionLabel && banner.onAction}>
+                  <void-alert-actions>
+                    <void-button size="sm" variant="outline" ref={voidOn('void-button', 'void-click', () => banner.onAction?.())}>
+                      {banner.actionLabel}
+                    </void-button>
+                  </void-alert-actions>
+                </Show>
+                <void-alert-close>
+                  <button type="button" aria-label="Dismiss">&times;</button>
+                </void-alert-close>
+              </void-alert>
+            </div>
           )}
         </For>
       </div>
@@ -157,6 +158,7 @@ const ShellLayout: Component<{
         >
           <void-sidebar
             class="shell-sidebar-frame"
+            side={isMobile() && handedness() === 'left' ? 'end' : 'start'}
             resizable={!isMobile()}
             width={isMobile() ? undefined : `${shownWidth()}px`}
             min-width={`${SIDEBAR_MIN_WIDTH}px`}

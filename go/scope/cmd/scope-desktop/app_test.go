@@ -75,7 +75,7 @@ func TestCommandsReachTheirParts(t *testing.T) {
 		}
 	}
 	for _, command := range []string{"local_pick_directory", "start_media_download", "show_desktop_notification", "restart_workfort",
-		"local_init", "local_app_install", "set_default_loan_minutes", "get_shell_preferences", "hardware_key_open"} {
+		"local_init", "local_app_install", "get_shell_preferences", "hardware_key_open"} {
 		if !slices.Contains(can, command) {
 			t.Errorf("%s isn't offered", command)
 		}

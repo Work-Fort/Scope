@@ -55,7 +55,7 @@ test('a right-click on selected toast text keeps the toast and the browser menu'
   await expect(toast(page)).toBeVisible();
 });
 
-const card = (page: Page) => page.locator('.shell-banners > void-banner');
+const card = (page: Page) => page.locator('.shell-banners void-alert');
 
 async function openShell(page: Page): Promise<ShellHarness> {
   const h = new ShellHarness(page, 'web');
@@ -88,7 +88,7 @@ for (const [name, show] of Object.entries(CARDS)) {
     const h = await openShell(page);
     await show(page, h);
     await expect(card(page)).toHaveCount(1);
-    await card(page).locator('void-banner-description').click({ button: 'right' });
+    await card(page).locator('void-alert-description').click({ button: 'right' });
     await expect(card(page)).toHaveCount(0);
     expect(await menusSuppressed(page)).toEqual([true]);
   });
@@ -96,7 +96,7 @@ for (const [name, show] of Object.entries(CARDS)) {
   test(`a right-click on selected text keeps ${name} and the browser menu`, async ({ page }) => {
     const h = await openShell(page);
     await show(page, h);
-    const text = card(page).locator('void-banner-description');
+    const text = card(page).locator('void-alert-description');
     await text.evaluate((el) => getSelection()!.selectAllChildren(el));
     await text.click({ button: 'right' });
     await expect.poll(() => menusSuppressed(page)).toEqual([false]);
@@ -108,7 +108,7 @@ test('a right-click on a critical alert marks it read', async ({ page }) => {
   const h = await openShell(page);
   const id = await h.sendCritical('#human-needed', 'now');
   await expect(page.locator('.notification-badge')).toHaveText('1');
-  await card(page).locator('void-banner-title').click({ button: 'right' });
+  await card(page).locator('void-alert-title').click({ button: 'right' });
   await expect(card(page)).toHaveCount(0);
   await expect(page.locator('.notification-badge')).toHaveCount(0);
   await expect.poll(() => h.isReadOnServer(id)).toBe(true);
@@ -165,7 +165,7 @@ test.describe('by touch', () => {
       test(`${gesture} dismisses ${name}`, async ({ page }) => {
         const h = await openShell(page);
         await show(page, h);
-        await perform(page, card(page).locator('void-banner-description'));
+        await perform(page, card(page).locator('void-alert-description'));
         await expect(card(page)).toHaveCount(0);
       });
     }
@@ -176,7 +176,7 @@ test.describe('by touch', () => {
     await CARDS['an update banner'](page, h);
     // The disconnected service has a banner of its own.
     const update = card(page).filter({ hasText: 'Update ready for Chat' });
-    const text = update.locator('void-banner-description');
+    const text = update.locator('void-alert-description');
     await touch(page, [[await centre(toast(page).locator('void-toast-description'))]]);
     await touch(page, [[await centre(text)]]);
     // Both are still there after the taps: a gesture that does close one of them has something to close.

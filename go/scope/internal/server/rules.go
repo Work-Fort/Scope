@@ -5,29 +5,9 @@ package server
 import (
 	"slices"
 	"strings"
+
+	"github.com/Work-Fort/Scope/go/scope/internal/domain"
 )
-
-func safeSegment(s string) bool {
-	return s != "" && s != "." && s != ".." && !strings.ContainsFunc(s, func(r rune) bool {
-		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("._-", r))
-	})
-}
-
-// isSignedMedia: /media/{seg}[/{seg}...] with exp and sig. The signature is the
-// authorization, so the request goes on without a token or cookie.
-func isSignedMedia(path, query string) bool {
-	rest, ok := strings.CutPrefix(path, "/media/")
-	if !ok || slices.ContainsFunc(strings.Split(rest, "/"), func(s string) bool { return !safeSegment(s) }) {
-		return false
-	}
-	has := func(key string) bool {
-		return slices.ContainsFunc(strings.Split(query, "&"), func(p string) bool {
-			v, ok := strings.CutPrefix(p, key+"=")
-			return ok && v != ""
-		})
-	}
-	return has("exp") && has("sig")
-}
 
 // hasDotSegment finds "." and ".." segments, also percent-encoded: they could
 // leave the service's base path with the user's token. Browsers resolve them.
@@ -44,7 +24,7 @@ func isServiceRef(s string) bool {
 	if s == "" || len(s) > 128 || s[0] == '-' || s[0] == '_' {
 		return false
 	}
-	return safeSegment(s) && !strings.Contains(s, ".")
+	return domain.SafeSegment(s) && !strings.Contains(s, ".")
 }
 
 // adminServicesPath maps a request below /forts/{fort}/api/admin to Pylon's

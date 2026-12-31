@@ -119,6 +119,7 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         statusRefresh.onResume()
         StorePush.resumed()
+        StoreUpdate.resumed(this)
         val is24 = DateFormat.is24HourFormat(this)
         dispatch("workfort:hour-cycle", JSONObject().put("hourCycle", if (is24) "h23" else "h12").put("is24Hour", is24))
         dispatchState()
@@ -403,6 +404,11 @@ class MainActivity : AppCompatActivity() {
         fun sudoApprovalsChanged() {
             val activity = current() ?: return
             activity.dispatch("workfort:sudo-approvals", JSONObject(SudoApprovals.summary()))
+        }
+
+        /** Tells the shell, while it runs, that Google Play has downloaded an update. */
+        fun storeUpdateChanged(state: StoreUpdateState) {
+            current()?.dispatch("workfort:store-update", state.json())
         }
 
         /** Gives the shell, while it runs, the phone's state again. */

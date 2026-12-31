@@ -54,9 +54,10 @@ The desktop app checks GitHub for a newer stable release shortly after it
 starts and every 6 hours (no other data is sent; offline and rate-limited
 checks fail silently). When one is out, a dismissible card says so, the tray
 menu gains **Update available (vX.Y.Z)…**, and **Settings > About > Updates**
-shows the release notes and how to update: `paru -S workfort` on Arch Linux,
-the installer download on macOS and Windows. **Check for updates** there checks
-right away. Dismissing the card hides it until the next release.
+shows the release notes and how to update: the installer for an app that was
+downloaded, or `paru -S workfort` (`yay` without `paru`) on Arch Linux and
+distributions made from it. Where WorkFort knows neither, it shows only the
+release notes. **Check for updates** there checks right away. Dismissing the card hides it until the next release.
 
 An upgrade while WorkFort runs, for example in the tray, replaces only the file
 on disk. WorkFort notices within a minute, or when its window is opened, and

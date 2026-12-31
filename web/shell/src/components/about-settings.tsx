@@ -6,6 +6,7 @@ import { SCOPE_VERSION, SHELL_LIBRARIES, SHELL_LIBRARY_NAMES } from '../lib/vers
 import { fortName } from '../stores/services';
 import { fortServices } from '../lib/hosted-services';
 import { voidOn } from '../lib/void-events';
+import AndroidUpdateSettings from './android-update-settings';
 import AppUpdateSettings from './app-update-settings';
 
 export type Runtime = 'Desktop' | 'Android' | 'Web';
@@ -135,6 +136,7 @@ const AboutSettings: Component = () => {
   return (
     <div class="about-settings">
       <AppUpdateSettings />
+      <AndroidUpdateSettings />
 
       <section class="about-settings__group" aria-labelledby="about-workfort">
         <h3 class="about-settings__heading" id="about-workfort">WorkFort</h3>

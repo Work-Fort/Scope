@@ -161,6 +161,16 @@ export ORG_GRADLE_PROJECT_workfortFirebaseSenderId=...   # project_number
 
 They aren't secret, since every copy of the app has them. The key that can send pushes is the relay's.
 
+## Updates
+
+In the Play build, **Settings > About** checks Google Play for an update and starts it with Google's In-App Updates.
+It works on every track, the internal one too. Google Play downloads and installs the update. If its update sheet isn't
+available, such as in a build that Google Play didn't install, the app opens its page in the Play Store. It never
+downloads an APK itself.
+
+The library, `com.google.android.play:app-update`, is in the Play build only. `check:android-firebase` fails if any
+other build has it.
+
 ## Foreground services
 
 Play Console > App content > Foreground service permissions. Each type needs a
@@ -227,8 +237,9 @@ permission, a library or a new kind of data.
 - **Who runs the server:** the user or their organization chooses the fort. The only server that is built in
   is the push relay, `push.wfpn.net`: the developer receives the push token and metadata above, and
   nothing else. For forts Kazatronics runs, such as the reviewers' one, Kazatronics receives that data too.
-- **No third-party SDKs** for ads, analytics or crash reports, and no advertising ID. Firebase Cloud Messaging
-  is the only Google SDK. It also has an installation ID of its own, which it sends to Google.
+- **No third-party SDKs** for ads, analytics or crash reports, and no advertising ID. The Google SDKs
+  are Firebase Cloud Messaging, which also has an installation ID of its own that it sends to Google, and
+  [In-App Updates](#updates), which asks the Play Store app on the phone.
 - **Collected or shared:** data sent off the device counts as collected, even when it
   goes to a server the user picked. Declare name, email address, user IDs, messages, and
   files as collected for app functionality and account management, and not shared. Declare the

@@ -1,15 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Certificates that the user installed count too, for forts with a CA of their own. Go gets the
-     same ones from UserCaExporter. Plain HTTP goes to the app's own server on this phone only,
-     at a random name under .localhost (go/scope/internal/loopback). -->
+     same ones from UserCaExporter. Plain HTTP is allowed to every host, because a fort of the
+     user's own may have no HTTPS and its address isn't known here. Go asks the user before it
+     signs in to such a fort (go/scope/internal/oidc), and HTTPS stays the default. -->
 <network-security-config>
-    <base-config cleartextTrafficPermitted="false">
+    <base-config cleartextTrafficPermitted="true">
         <trust-anchors>
             <certificates src="system" />
             <certificates src="user" />
         </trust-anchors>
     </base-config>
-    <domain-config cleartextTrafficPermitted="true">
-        <domain includeSubdomains="true">localhost</domain>
-    </domain-config>
 </network-security-config>

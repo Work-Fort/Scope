@@ -18,7 +18,7 @@ All need `ANDROID_HOME` with `platforms;android-36`, `build-tools;35.0.0` and `n
 | `-PworkfortAbis=arm64-v8a` | the processors to build for: `arm64-v8a`, `x86_64` (both are the default), `armeabi-v7a` |
 | `-PworkfortVersion=0.80.0` | the version; else `0.1.0` |
 | `-PworkfortReplaces=true` | the published app's ID, `app.workfort.android` |
-| `-PworkfortStore=play` | leaves out the permissions Google Play restricts, and adds push through Firebase (`src/play`) |
+| `-PworkfortStore=play` | leaves out the permissions Google Play restricts, and adds push through Firebase and updates through Google Play (`src/play`) |
 | `-PworkfortFirebaseAppId`, `ApiKey`, `ProjectId`, `SenderId` | the Firebase app of a Play build, from its `google-services.json`; as variables, `ORG_GRADLE_PROJECT_workfortFirebaseAppId` and so on. Without all four the build gets no push |
 
 Without `workfortReplaces` the app is "WorkFort Preview", `app.workfort.android.next`, beside the published one. With
@@ -43,10 +43,15 @@ A release is signed with `WORKFORT_KEYSTORE`, `WORKFORT_KEYSTORE_PASSWORD`, `WOR
 - **Notifications:** `SharkfinNotificationService` has the connections and gives each frame to Go for the bell. Go opens
   none of its own here.
 - **Push**, in Google Play builds only: [below](#push-in-google-play-builds).
+- **Updates**, in Google Play builds only: `StoreUpdate` in `src/play` has Google's In-App Updates, and does nothing in
+  `src/selfhosted`. What it decides is in `StoreUpdateRules`.
 - **Files** are saved by Android's `DownloadManager`, straight from the storage's signed link: HTTPS, or
   plain HTTP if the fort itself is on plain HTTP. For a link below
   `/forts/{fort}/api/`, Go finds that address (`DownloadLink`) and reads none of the file. A file without one can't be saved.
 - **Certificates** that the user installed count in the WebView (`network_security_config.xml`) and in Go (`UserCaExporter`).
+- **Plain HTTP** is allowed to every host (`network_security_config.xml`), for forts without HTTPS: their addresses aren't
+  known when the app is built. HTTPS is the default, and Go asks the user before it signs in over plain HTTP. The page's
+  own policy (`go/scope/internal/loopback`) still lets it load nothing from other hosts over plain HTTP.
 - **Time:** the clock format goes to the page at its start and when the app comes back. Android's WebView follows the
   system's time zone by itself.
 

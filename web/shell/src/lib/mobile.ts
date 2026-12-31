@@ -220,12 +220,6 @@ export async function setCloseToTray(closeToTray: boolean): Promise<void> {
   await invokeHost<void>('desktop_prefs_set', { closeToTray });
 }
 
-/** Tells the tray menu what its quick extend adds to a phone's loan. */
-export async function setTrayLoanMinutes(minutes: number): Promise<void> {
-  if (!isDesktopApp()) return;
-  await invokeHost<void>('set_default_loan_minutes', { minutes });
-}
-
 /** Path of the desktop app's log file; null elsewhere or when there is none. */
 export async function getLogFile(): Promise<string | null> {
   if (!isDesktopApp()) return null;
@@ -248,9 +242,6 @@ export interface DeviceBridgeLease {
   /** Lent to containers on this computer, not through Nexus. */
   local?: boolean;
 }
-
-/** How long a loan runs: exactly one of the two. */
-export type LoanDuration = { seconds: number } | { untilRevoked: true };
 
 /** A phone (`adb`) or serial port (`serial`) that the desktop device bridge sees. */
 export interface DeviceBridgeDevice {
@@ -306,28 +297,18 @@ export async function setDeviceBridgeEnabled(enabled: boolean): Promise<DeviceBr
   return invokeHost<DeviceBridgeStatus>('set_device_bridge_enabled', { enabled });
 }
 
-/** What the tray menu asks of the window for a phone. */
-export type DeviceBridgeRequest =
-  | { action: 'lend' | 'extend'; local_id: string }
-  | { action: 'failed'; message: string };
+/** What the tray menu tells the window about a phone. */
+export type DeviceBridgeRequest = { action: 'failed'; message: string };
 
 export const DEVICE_BRIDGE_REQUEST_EVENT = 'workfort://device-bridge-request';
 
-/** Lends a shared phone to an agent's VM or a job. Rejects with a sentence for the user. */
-export const lendDevice = (deviceId: string, to: { vmId?: string; jobId?: string }, duration: LoanDuration): Promise<void> =>
-  invokeHost('lend_device', { deviceId, vmId: to.vmId ?? null, jobId: to.jobId ?? null, ...duration });
-
-/** Adds time to a loan, or takes its end away. */
-export const extendDeviceLoan = (deviceId: string, leaseId: string, duration: LoanDuration): Promise<void> =>
-  invokeHost('extend_device_loan', { deviceId, leaseId, ...duration });
-
-/** Lends a phone to the containers on this computer, which reach it at `local_listen`. */
-export const lendDeviceLocally = (localId: string, duration: LoanDuration): Promise<void> =>
-  invokeHost('lend_device_locally', { localId, ...duration });
+/** Shares a phone with the containers on this computer, which reach it at `local_listen`, until that is stopped. */
+export const shareDeviceLocally = (localId: string): Promise<void> =>
+  invokeHost('lend_device_locally', { localId, untilRevoked: true });
 
 export const takeBackLocalDevice = (localId: string): Promise<void> => invokeHost('take_back_local_device', { localId });
 
-/** Ends a phone's loan at once. */
+/** Ends the use of a device at once. */
 export const takeBackDevice = (deviceId: string): Promise<void> => invokeHost('take_back_device', { deviceId });
 
 /** Newest stable Scope release. */
@@ -343,6 +324,14 @@ export interface AppUpdateRelease {
 
 export type AppUpdatePlatform = 'linux' | 'macos' | 'windows';
 
+/** How to update from a terminal on this machine, as the app found out. */
+export interface AppUpdateCommand {
+  /** e.g. `paru -S workfort`. */
+  command: string;
+  /** Names the distribution, e.g. `Run in a terminal (Omarchy):`. */
+  caption: string;
+}
+
 /** The desktop update checker's state. */
 export interface AppUpdateState {
   current_version: string;
@@ -350,6 +339,8 @@ export interface AppUpdateState {
   latest: AppUpdateRelease | null;
   /** `latest` is newer than this build. */
   update_available: boolean;
+  /** Null or absent where no package manager is known to have WorkFort. */
+  update_command?: AppUpdateCommand | null;
   /** The user dismissed the update card for `latest`. */
   dismissed: boolean;
   dismissed_version: string | null;
