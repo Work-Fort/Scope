@@ -38,6 +38,10 @@ type vectorIframe struct {
 }
 
 type vectors struct {
+	ApprovedPaths []struct {
+		RelativePath string `json:"relative_path"`
+		Valid        bool
+	} `json:"approved_paths"`
 	Limits    map[string]int
 	Requests  []vectorMessage
 	Responses []vectorMessage
@@ -75,8 +79,13 @@ type vectors struct {
 		MaxWaiting      int    `json:"max_waiting"`
 		PageOrigin      string `json:"page_origin"`
 		Elements        []string
-		Iframes         map[string]vectorIframe
-		Steps           []struct {
+		// Multiple are the fields that take several files.
+		Multiple []string
+		// Listing is in the order of Scope. Only what is in Files is approved.
+		Listing       []json.RawMessage
+		MaxFrameBytes int `json:"max_frame_bytes"`
+		Iframes       map[string]vectorIframe
+		Steps         []struct {
 			Op                string
 			SessionGeneration uint64 `json:"session_generation,string"`
 			Request           json.RawMessage
@@ -203,6 +212,32 @@ func TestContractMessages(t *testing.T) {
 		}
 		if c.Limits != nil && got != (Limits{c.Limits.Request, c.Limits.Response, c.Limits.ScreenshotChunk}) {
 			t.Errorf("%s: limits %+v, want %+v", c.ID, got, *c.Limits)
+		}
+	}
+}
+
+func TestContractApprovedPaths(t *testing.T) {
+	paths := contract(t).ApprovedPaths
+	if len(paths) == 0 {
+		t.Fatal("no paths")
+	}
+	valid := map[string]bool{}
+	for _, c := range paths {
+		valid[c.RelativePath] = c.Valid
+	}
+	for _, c := range paths {
+		// As if this were the name of one file on the disk, and as the parts of a path.
+		name := cleanName(c.RelativePath)
+		if ok, known := valid[name]; known && !ok && name != "" && name != ".." || strings.ContainsAny(name, `/\`) {
+			t.Errorf("%q is shown as %q", c.RelativePath, name)
+		}
+		if first, rel, inside := strings.Cut(c.RelativePath, "/"); c.Valid {
+			if !inside {
+				rel = fileItself
+			}
+			if got := (SharedItem{path: "/home/user/" + first}).display(rel); got != c.RelativePath {
+				t.Errorf("%q is shown as %q", c.RelativePath, got)
+			}
 		}
 	}
 }
@@ -363,16 +398,15 @@ func (st *stage) approve(origins []string, approvals map[string][]string) {
 	if err != nil {
 		st.t.Fatal(err)
 	}
-	st.files.mu.Lock()
-	defer st.files.mu.Unlock()
-	st.files.byID = map[string]approvedFile{}
+	items := []SharedItem{}
 	for id, origins := range approvals {
-		st.files.byID[id] = approvedFile{st.grant, st.path, info, origins}
+		items = append(items, SharedItem{ID: id, Origins: origins, path: st.path, info: info})
 	}
+	st.files.of(st.grant).Set(items)
 }
 
 // load shows a new document; the tab knows its elements by the refs given here.
-func (st *stage) load(origin string, elements []string, iframes []vectorIframe) {
+func (st *stage) load(origin string, elements, multiple []string, iframes []vectorIframe) {
 	u, err := url.Parse(origin)
 	if err != nil {
 		st.t.Fatal(err)
@@ -384,7 +418,7 @@ func (st *stage) load(origin string, elements []string, iframes []vectorIframe) 
 	m.loader++
 	add := func(frame, loader string, refs []string) {
 		for _, ref := range refs {
-			m.elements = append(m.elements, &mockElement{frame: frame, tag: "input", kind: "file"})
+			m.elements = append(m.elements, &mockElement{frame: frame, tag: "input", kind: "file", multiple: slices.Contains(multiple, ref)})
 			n := node{frame, loader, int64(len(m.elements))}
 			if frame == "" {
 				n.frame = mockTarget
@@ -411,8 +445,14 @@ type puppet struct {
 }
 
 func (p *puppet) perform(ctx context.Context, r *Request) (*result, error) {
-	if _, err := p.tab.admit(ctx, r); err != nil {
+	run, err := p.tab.admit(ctx, r)
+	if err != nil {
 		return nil, err
+	}
+	if len(filesOf(r.GetUploadApprovedFile())) > 1 { // only the field itself says that it takes them
+		if err := run(&result{}); err != nil {
+			return nil, err
+		}
 	}
 	p.touched <- r.GetRequestId()
 	select {
@@ -444,6 +484,25 @@ func TestContractSessions(t *testing.T) {
 			var p *puppet
 			var acting chan struct{} // closed when the running action has ended
 			executed := []string{}
+			// The files of the vector exist only here: their sizes are beyond any disk.
+			listed := []*browserv1.BrowserApprovedFile{}
+			for _, raw := range c.Listing {
+				listed = append(listed, fromJSON(t, raw, &browserv1.BrowserApprovedFile{}))
+			}
+			list := func(_ context.Context, after position, yield func(*browserv1.BrowserApprovedFile, position) bool) error {
+				shared := st.files.of(st.grant)
+				for i, f := range listed {
+					shared.mu.Lock()
+					gone := shared.find(f.GetFileId()) == nil
+					shared.mu.Unlock()
+					if i >= after.seq && !gone && !yield(f, position{seq: i + 1}) {
+						return nil
+					}
+				}
+				return nil
+			}
+			// The cursors of the vector are made up: ours stand in for them.
+			cursors := map[string]string{}
 			idle := func() {
 				if acting != nil {
 					within(t, "the action", acting)
@@ -461,6 +520,10 @@ func TestContractSessions(t *testing.T) {
 						p = &puppet{st.tab, make(chan string), make(chan *Error)}
 						s = newSession(st.grants, st.grant, p)
 						s.maxQueue = c.MaxWaiting
+						s.shared = func() fileSource { return list }
+						if c.MaxFrameBytes != 0 {
+							s.maxFrame = c.MaxFrameBytes
+						}
 						s.allowed = func() (out []Capability) {
 							for _, name := range c.Capabilities {
 								out = append(out, Capability(browserv1.BrowserCapability_value[name]))
@@ -474,7 +537,7 @@ func TestContractSessions(t *testing.T) {
 						f.ID = id
 						iframes = append(iframes, f)
 					}
-					st.load(c.PageOrigin, c.Elements, iframes)
+					st.load(c.PageOrigin, c.Elements, c.Multiple, iframes)
 					st.grants.mu.Lock()
 					g := st.grants.grants[st.grant]
 					if g.Generation >= step.SessionGeneration {
@@ -494,7 +557,11 @@ func TestContractSessions(t *testing.T) {
 					}
 					sm.out = sm.out[1:]
 				case "request":
-					b, err := browserv1.Marshal(fromJSON(t, step.Request, &Request{}))
+					r := fromJSON(t, step.Request, &Request{})
+					if a := r.GetListApprovedFiles(); cursors[a.GetCursor()] != "" {
+						a.Cursor = cursors[a.GetCursor()]
+					}
+					b, err := browserv1.Marshal(r)
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -528,7 +595,7 @@ func TestContractSessions(t *testing.T) {
 					}
 				case "complete":
 					if step.PageOrigin != "" {
-						st.load(step.PageOrigin, nil, nil)
+						st.load(step.PageOrigin, nil, nil, nil)
 					}
 					s.mu.Lock()
 					isRunning := sm.running != nil
@@ -579,6 +646,10 @@ func TestContractSessions(t *testing.T) {
 						}
 						e.Message = ""
 					}
+					if page := got.GetApprovedFiles(); page.GetNextCursor() != "" && want.GetApprovedFiles().GetNextCursor() != "" {
+						cursors[want.GetApprovedFiles().NextCursor] = page.NextCursor
+						page.NextCursor = want.GetApprovedFiles().NextCursor
+					}
 					if !browserv1.Equal(got, want) {
 						t.Errorf("step %d (%s) sends %v, want %v", i, step.Op, got, want)
 					}
@@ -598,7 +669,7 @@ func TestContractScreenshotIframes(t *testing.T) {
 		t.Run(c.ID, func(t *testing.T) {
 			st := newStage(t)
 			st.approve(c.ApprovedOrigins, nil)
-			st.load(c.PageOrigin, nil, c.Iframes)
+			st.load(c.PageOrigin, nil, nil, c.Iframes)
 			shot, err := st.tab.screenshot(t.Context(), &browserv1.BrowserScreenshotAction{})
 			if len(c.Shows) == len(c.Iframes) {
 				if err != nil || len(shot.data) == 0 {

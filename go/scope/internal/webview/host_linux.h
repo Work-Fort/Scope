@@ -27,4 +27,4 @@ void wf_reload(WebKitWebView *view);
 void wf_close(GtkWidget *window);
 void wf_show(GtkWidget *window);
 int wf_status(GtkWidget *window);
-void wf_pick_folder(const char *title);
+void wf_pick(const char *title, int folder);

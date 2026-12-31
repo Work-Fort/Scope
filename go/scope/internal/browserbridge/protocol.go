@@ -119,7 +119,7 @@ func capabilityOf(r *Request) Capability {
 		return browserv1.BrowserCapability_BROWSER_CAPABILITY_SELECT
 	case *browserv1.BrowserBridgeRequest_Scroll:
 		return browserv1.BrowserCapability_BROWSER_CAPABILITY_SCROLL
-	case *browserv1.BrowserBridgeRequest_UploadApprovedFile:
+	case *browserv1.BrowserBridgeRequest_UploadApprovedFile, *browserv1.BrowserBridgeRequest_ListApprovedFiles:
 		return browserv1.BrowserCapability_BROWSER_CAPABILITY_UPLOAD_APPROVED_FILE
 	case *browserv1.BrowserBridgeRequest_Wait:
 		return browserv1.BrowserCapability_BROWSER_CAPABILITY_WAIT
@@ -142,6 +142,14 @@ func elementOf(r *Request) string {
 		return a.UploadApprovedFile.GetElementRef()
 	}
 	return ""
+}
+
+// filesOf are the IDs of an upload, in either field.
+func filesOf(a *browserv1.BrowserUploadApprovedFileAction) []string {
+	if ids := a.GetFileIds(); len(ids) > 0 {
+		return ids
+	}
+	return []string{a.GetFileId()}
 }
 
 // problem is what is wrong with a request, whatever the page is.
@@ -182,8 +190,8 @@ func problem(r *Request, generation uint64) *Error {
 		if a.UploadApprovedFile.GetElementRef() == "" {
 			return invalid(noElement)
 		}
-		if a.UploadApprovedFile.GetFileId() == "" {
-			return invalid("file_id is missing")
+		if (a.UploadApprovedFile.GetFileId() == "") == (len(a.UploadApprovedFile.GetFileIds()) == 0) {
+			return invalid("an upload needs either file_id or file_ids")
 		}
 	case *browserv1.BrowserBridgeRequest_Wait:
 		if a.Wait.GetDurationMs() == 0 && a.Wait.GetVisibleText() == "" {

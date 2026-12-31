@@ -30,8 +30,13 @@ const (
 	// binary Protobuf.
 	MaxRequest  = 256 << 10
 	MaxResponse = 1 << 20
-	// MaxFile is the longest file for an upload, in bytes.
-	MaxFile = 32 << 20
+	// MaxUnasked is the longest file that goes out without waiting, in bytes. Of a longer one,
+	// at most FileWindow bytes are on their way that the extension hasn't told of with
+	// file_received. Extensions from before that message refuse such a file.
+	MaxUnasked = 32 << 20
+	FileWindow = 4 << 20
+	// maxSafe is the greatest whole number that JavaScript counts to.
+	maxSafe = 1<<53 - 1
 	// MaxFileChunk is how much of a file goes into one message, in bytes before base64.
 	MaxFileChunk = 512 << 10
 )
@@ -91,6 +96,15 @@ type (
 	FileCancel struct {
 		TransferID string `json:"transfer_id"`
 	}
+	// FileReceived: the page has the file up to Offset. Only for files over MaxUnasked.
+	FileReceived struct {
+		TransferID string `json:"transfer_id"`
+		Offset     int64  `json:"offset"`
+	}
+	// ShareFiles: the user wants to choose files for the share.
+	ShareFiles struct {
+		ShareID string `json:"share_id"`
+	}
 	ShareEnded struct {
 		ShareID string    `json:"share_id"`
 		Reason  EndReason `json:"reason"`
@@ -122,8 +136,8 @@ type (
 		TransferID string `json:"transfer_id"`
 		Name       string `json:"name"`
 		MIMEType   string `json:"mime_type,omitempty"`
-		TotalBytes int    `json:"total_bytes"`
-		Offset     int    `json:"offset"`
+		TotalBytes int64  `json:"total_bytes"`
+		Offset     int64  `json:"offset"`
 		Data       []byte `json:"data"`
 	}
 	FileRefused struct {
@@ -147,7 +161,7 @@ type Policy struct {
 	ApprovedOrigins []string       `json:"approved_origins,omitempty"`
 	Files           []ApprovedFile `json:"files,omitempty"`
 	// AllowAnyOrigin lets the tab, and what would be a popup, go to every http and https
-	// website without asking. Files still go only to their own websites.
+	// website without asking. Files still go only where their own entries say.
 	AllowAnyOrigin bool `json:"allow_any_origin,omitempty"`
 }
 
@@ -155,6 +169,18 @@ type Policy struct {
 type ApprovedFile struct {
 	FileID  string   `json:"file_id"`
 	Origins []string `json:"origins"`
+	// Folder: it stands for every file whose ID begins with FileID and a dot, and is none
+	// itself. Which files there are is for Files.Open to know.
+	Folder bool `json:"folder,omitempty"`
+	// AllowAnyOrigin: every http and https website may get it. Origins may then be empty.
+	AllowAnyOrigin bool `json:"allow_any_origin,omitempty"`
+}
+
+func (f ApprovedFile) covers(fileID string) bool {
+	if f.Folder {
+		return len(fileID) > len(f.FileID)+1 && strings.HasPrefix(fileID, f.FileID+".")
+	}
+	return fileID == f.FileID
 }
 
 type BlockKind string
@@ -232,6 +258,8 @@ func (*Blocked) name() string        { return "blocked" }
 func (*BlockGone) name() string      { return "block_gone" }
 func (*FileRequest) name() string    { return "file_request" }
 func (*FileCancel) name() string     { return "file_cancel" }
+func (*FileReceived) name() string   { return "file_received" }
+func (*ShareFiles) name() string     { return "share_files" }
 func (*ShareEnded) name() string     { return "share_ended" }
 
 func (*HostHello) name() string    { return "hello" }
@@ -311,6 +339,12 @@ func (m *FileRequest) check() error {
 
 func (m *FileCancel) check() error { return id(m.TransferID, "transfer_id") }
 
+func (m *FileReceived) check() error {
+	return first(id(m.TransferID, "transfer_id"), when(m.Offset < 0 || m.Offset > maxSafe, "offset"))
+}
+
+func (m *ShareFiles) check() error { return id(m.ShareID, "share_id") }
+
 func (m *ShareEnded) check() error {
 	return first(id(m.ShareID, "share_id"), when(!oneOf(m.Reason, UserStopped, TabClosed, HostEnded, Failed), "reason"))
 }
@@ -338,7 +372,7 @@ func (p *Policy) check() error {
 	seen := map[string]bool{}
 	for _, f := range p.Files {
 		// A file for no website is one that isn't approved.
-		if err := first(id(f.FileID, "file_id"), when(seen[f.FileID] || len(f.Origins) == 0, "files")); err != nil {
+		if err := first(id(f.FileID, "file_id"), when(seen[f.FileID] || len(f.Origins) == 0 && !f.AllowAnyOrigin, "files")); err != nil {
 			return err
 		}
 		seen[f.FileID] = true
@@ -353,11 +387,11 @@ func (p *Policy) check() error {
 
 // refusal is why the policy keeps a file from a website, or "".
 func (p *Policy) refusal(fileID, origin string) string {
-	i := slices.IndexFunc(p.Files, func(f ApprovedFile) bool { return f.FileID == fileID })
+	i := slices.IndexFunc(p.Files, func(f ApprovedFile) bool { return f.covers(fileID) })
 	switch {
 	case i < 0:
 		return wire.BrowserErrorFileNotApproved.String()
-	case !slices.Contains(p.Files[i].Origins, origin):
+	case !slices.Contains(p.Files[i].Origins, origin) && !(p.Files[i].AllowAnyOrigin && isOrigin(origin)):
 		return wire.BrowserErrorFileOriginMismatch.String()
 	}
 	return ""
@@ -372,7 +406,7 @@ func (p Policy) clone() Policy {
 	p.ApprovedOrigins = slices.Clone(p.ApprovedOrigins)
 	p.Files = slices.Clone(p.Files)
 	for i := range p.Files {
-		p.Files[i].Origins = slices.Clone(p.Files[i].Origins)
+		p.Files[i].Origins = append([]string{}, p.Files[i].Origins...) // never null in JSON
 	}
 	return p
 }
@@ -388,8 +422,8 @@ func (m *Decision) check() error {
 
 func (m *FileChunk) check() error {
 	return first(id(m.TransferID, "transfer_id"), fileName(m.Name), text(m.MIMEType, 0, 255, "mime_type"),
-		when(m.Data == nil || len(m.Data) > MaxFileChunk || m.TotalBytes < 0 || m.TotalBytes > MaxFile ||
-			m.Offset < 0 || m.Offset > m.TotalBytes-len(m.Data) || len(m.Data) == 0 && m.TotalBytes > 0, "file_chunk"))
+		when(m.Data == nil || len(m.Data) > MaxFileChunk || m.TotalBytes < 0 || m.TotalBytes > maxSafe ||
+			m.Offset < 0 || m.Offset > m.TotalBytes-int64(len(m.Data)) || len(m.Data) == 0 && m.TotalBytes > 0, "file_chunk"))
 }
 
 // fileName: websites see it. It is a name, never a path.
@@ -440,7 +474,7 @@ func embed(to *bytes.Buffer, m wire.Message) error {
 // DecodeExtension reads a message of the extension, and refuses whatever isn't in
 // PROTOCOL.md.
 func DecodeExtension(b []byte) (Message, error) {
-	return decode(b, &ExtensionHello{}, &Share{}, &SessionReady{}, &Response{}, &Blocked{}, &BlockGone{}, &FileRequest{}, &FileCancel{}, &ShareEnded{})
+	return decode(b, &ExtensionHello{}, &Share{}, &SessionReady{}, &Response{}, &Blocked{}, &BlockGone{}, &FileRequest{}, &FileCancel{}, &FileReceived{}, &ShareFiles{}, &ShareEnded{})
 }
 
 // DecodeHost reads a message of the host as strictly, for whatever stands in for the

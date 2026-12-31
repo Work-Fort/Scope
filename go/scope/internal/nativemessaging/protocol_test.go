@@ -149,6 +149,8 @@ func TestRefusedMessages(t *testing.T) {
 		`{"session_ready":{"share_id":"s","session_generation":"18446744073709551616","target_origin":""}}`,
 		`{"blocked":{"share_id":"s","block_id":"b","kind":"IFRAME","origin":"https://a.example","url":""}}`,
 		`{"share_ended":{"share_id":"s","reason":"DISCONNECTED"}}`,
+		`{"share_files":{"share_id":""}}`, `{"share_files":{"share_id":"s","path":"` + secret + `"}}`,
+		`{"file_received":{"transfer_id":"t","offset":-1}}`, `{"file_received":{"transfer_id":"t","offset":"1"}}`,
 		`{"response":{"request_id":"r","session_generation":"7"}}`,
 		`{"response":{"request_id":"r","action_ok":{}}}`,
 		`{"response":{"session_generation":"7","action_ok":{}}}`,
@@ -220,6 +222,26 @@ func TestIsOrigin(t *testing.T) {
 		"http://[::1", "https://a b", "https://a\n"} {
 		if isOrigin(s) {
 			t.Errorf("%q is none", s)
+		}
+	}
+}
+
+// Both ends must read what the other one writes, also with files for every website.
+func TestFilePolicyOnTheWire(t *testing.T) {
+	p := &PolicyChange{ShareID: "s", Policy: Policy{Capabilities: Capabilities{}, ApprovedOrigins: []string{shop}, Files: []ApprovedFile{
+		{FileID: "bfile_1", Origins: []string{shop}}, {FileID: "bfolder_1", Origins: []string{}, Folder: true, AllowAnyOrigin: true}}}}
+	b, err := Encode(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const want = `"files":[{"file_id":"bfile_1","origins":["https://shop.example"]},{"file_id":"bfolder_1","origins":[],"folder":true,"allow_any_origin":true}]`
+	if !strings.Contains(string(b), want) {
+		t.Errorf("%s", b)
+	}
+	folder := p.Policy.Files[1]
+	for id, covered := range map[string]bool{"bfolder_1.a": true, "bfolder_1": false, "bfolder_1.": false, "bfolder_12.a": false, "bfile_1": false} {
+		if folder.covers(id) != covered {
+			t.Errorf("%s covered: %v", id, !covered)
 		}
 	}
 }

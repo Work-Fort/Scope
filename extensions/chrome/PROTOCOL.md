@@ -52,7 +52,9 @@ Within one version, the host sends nothing that isn't in this file.
 | `blocked` | `share_id`, `block_id`, `kind`, `origin`, `url` | a step to another website waits for the user |
 | `block_gone` | `share_id`, `block_id` | nobody has to decide about it any more |
 | `file_request` | `transfer_id`, `request_id`, `session_generation`, `file_id`, `origin` | an upload needs the content of a file |
+| `file_received` | `transfer_id`, `offset` | the page has this many bytes of a file over 32 MiB |
 | `file_cancel` | `transfer_id` | send no more of it |
+| `share_files` | `share_id` | the user pressed **Share files**: the host opens its window for that |
 | `share_ended` | `share_id`, `reason` | the tab isn't shared any more |
 
 `kind` is `NAVIGATION` or `POPUP`. `reason` is `USER_STOPPED`, `TAB_CLOSED`,
@@ -79,6 +81,14 @@ own origin isn't implied by sharing: the host puts it in. `"allow_any_origin": t
 approves every `http` and `https` website, see
 [Other websites and popups](#other-websites-and-popups). An extension from before that
 field refuses it, like every unknown field, and ends the share (`FAILED`).
+
+An entry of `files` is one file, or with `"folder": true` a folder: it then stands for
+every file whose ID is its `file_id`, a dot and more, such as `bfolder_1.a7`, and is no
+file itself. The host knows which files there are, so a file that is new in the folder
+needs no new `policy`. `"allow_any_origin": true` in an entry lets the file go to every
+`http` and `https` website; `origins`, which is always there, may then be empty. An
+extension from before these two fields refuses them in the same way. A host from before
+`share_files` and `file_received` ends the connection when it gets one.
 
 ## Sharing and sessions
 
@@ -171,17 +181,32 @@ window is just refused, as its fields can't be sent later.
 
 ## Files
 
-The host never sends a path, and the extension never asks for one.
+The host never sends a path, and the extension never asks for one. The user chooses the
+files in a window of the desktop app, which the popup asks for with `share_files`. It can
+come at any time while the tab is shared, also without a session.
 
-1. The extension checks `file_id` and the page's origin against `policy`, then sends
-   `file_request`.
+**A list of files** (`list_approved_files`) is a request like the others for the
+extension: it waits for its turn, needs `UPLOAD_APPROVED_FILE`, and can be cancelled. But
+only the host knows the files. The extension answers with an `approved_files` that has
+nothing but the `cursor` of the request, as its `next_cursor`. The host never passes that
+on: it puts the page of the list that begins there in its place, or an error.
+
+**An upload** has one `file_id`, or several `file_ids` for a field that takes several:
+
+1. The extension checks every ID and the page's origin against `policy`. If one of them is
+   refused, nothing is asked for or attached. Then it sends a `file_request` for one file
+   after the other.
 2. The host checks the approval for `origin` again. It sends `file_refused`, or the
    content in `file_chunk`s: in order, without gaps, each with the same `total_bytes`,
    and small enough for the 1 MiB limit (512 KiB before base64 is fine). An empty file
    is one chunk with empty `data`. `name` is what the website sees: a file name without
    `/` or `\`.
-3. The extension checks `policy` again, and attaches the file in one step with a last
-   check of the document and its origin.
+3. The extension passes each chunk on to its isolated world in the page, which the website
+   can't see. When all files are there it checks `policy` again, and attaches them in one
+   step with a last check of the document and its origin. The website gets all or nothing.
 
-A file can have at most 32 MiB, because it passes through the extension's memory. A chunk
-that breaks these rules fails the action with `INVALID_REQUEST`.
+A file can have any size. Of one over 32 MiB, the host sends at most 4 MiB more than the
+last `file_received` says, so that it doesn't pile up in the browser's memory; the
+extension sends one after each chunk but the last. Up to 32 MiB there is no
+`file_received`, and the host doesn't wait. A chunk that breaks these rules fails the
+action with `INVALID_REQUEST`. Large files need a longer `timeout_ms` than the default.

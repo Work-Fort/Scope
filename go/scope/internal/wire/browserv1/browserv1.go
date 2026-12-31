@@ -16,12 +16,14 @@ type (
 	Message = proto.Message
 
 	BrowserActionOk                         = scopev1.BrowserActionOk
+	BrowserApprovedFile                     = scopev1.BrowserApprovedFile
 	BrowserBridgeError                      = scopev1.BrowserBridgeError
 	BrowserBridgeHello                      = scopev1.BrowserBridgeHello
 	BrowserBridgeRequest                    = scopev1.BrowserBridgeRequest
 	BrowserBridgeRequest_Cancel             = scopev1.BrowserBridgeRequest_Cancel
 	BrowserBridgeRequest_Click              = scopev1.BrowserBridgeRequest_Click
 	BrowserBridgeRequest_GetCapabilities    = scopev1.BrowserBridgeRequest_GetCapabilities
+	BrowserBridgeRequest_ListApprovedFiles  = scopev1.BrowserBridgeRequest_ListApprovedFiles
 	BrowserBridgeRequest_Navigate           = scopev1.BrowserBridgeRequest_Navigate
 	BrowserBridgeRequest_Screenshot         = scopev1.BrowserBridgeRequest_Screenshot
 	BrowserBridgeRequest_Scroll             = scopev1.BrowserBridgeRequest_Scroll
@@ -32,6 +34,7 @@ type (
 	BrowserBridgeRequest_Wait               = scopev1.BrowserBridgeRequest_Wait
 	BrowserBridgeResponse                   = scopev1.BrowserBridgeResponse
 	BrowserBridgeResponse_ActionOk          = scopev1.BrowserBridgeResponse_ActionOk
+	BrowserBridgeResponse_ApprovedFiles     = scopev1.BrowserBridgeResponse_ApprovedFiles
 	BrowserBridgeResponse_CancelResult      = scopev1.BrowserBridgeResponse_CancelResult
 	BrowserBridgeResponse_Capabilities      = scopev1.BrowserBridgeResponse_Capabilities
 	BrowserBridgeResponse_Error             = scopev1.BrowserBridgeResponse_Error
@@ -46,6 +49,8 @@ type (
 	BrowserErrorCode                        = scopev1.BrowserErrorCode
 	BrowserGetCapabilitiesAction            = scopev1.BrowserGetCapabilitiesAction
 	BrowserImageFormat                      = scopev1.BrowserImageFormat
+	BrowserListApprovedFilesAction          = scopev1.BrowserListApprovedFilesAction
+	BrowserListApprovedFilesResult          = scopev1.BrowserListApprovedFilesResult
 	BrowserNavigateAction                   = scopev1.BrowserNavigateAction
 	BrowserScreenshotAction                 = scopev1.BrowserScreenshotAction
 	BrowserScreenshotChunk                  = scopev1.BrowserScreenshotChunk

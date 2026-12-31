@@ -69,6 +69,9 @@ void-button {
   width: 100%;
   margin-top: var(--void-space-4);
 }
+void-button:not([hidden]) + void-button {
+  margin-top: var(--void-space-2);
+}
 [hidden] {
   display: none !important;
 }

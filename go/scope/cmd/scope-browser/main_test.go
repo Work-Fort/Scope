@@ -106,6 +106,9 @@ func TestContractEffects(t *testing.T) {
 			if r.GetScreenshot() != nil {
 				args = append(args[:2], "screenshot", "--output", filepath.Join(t.TempDir(), "x"))
 			}
+			if r.GetApprovedFiles() != nil {
+				args[2] = "files"
+			}
 			if r.GetRequestId() != "" {
 				args = append(args, "--request-id", r.GetRequestId())
 			}
@@ -113,6 +116,10 @@ func TestContractEffects(t *testing.T) {
 			want := c.Effects
 			if want == "pending" || r.GetRequestId() == "" {
 				want = "unknown" // the stream ends before the answer
+			}
+			// One run reads every page, and here the stream ends before the next one.
+			if r.GetApprovedFiles().GetNextCursor() != "" {
+				want = "unknown"
 			}
 			// A later chunk alone is no picture.
 			if k := r.GetScreenshot(); k != nil && k.GetOffset() != 0 {

@@ -575,11 +575,16 @@ func (t *tab) admit(ctx context.Context, r *Request) (run func(*result) error, e
 	case *browserv1.BrowserBridgeRequest_Scroll:
 		return act(func() error { return t.scroll(ctx, el, a.Scroll) }), nil
 	case *browserv1.BrowserBridgeRequest_UploadApprovedFile:
-		path, err := t.policy.file(a.UploadApprovedFile.GetFileId(), el.origin)
-		if err != nil {
-			return nil, err
+		// All of them before the first one is attached.
+		var paths []string
+		for _, id := range filesOf(a.UploadApprovedFile) {
+			path, err := t.policy.file(id, el.origin)
+			if err != nil {
+				return nil, err
+			}
+			paths = append(paths, path)
 		}
-		return act(func() error { return t.upload(ctx, el, path) }), nil
+		return act(func() error { return t.upload(ctx, el, paths) }), nil
 	}
 	return nil, refuse(CodeInvalidRequest, "unknown action")
 }
