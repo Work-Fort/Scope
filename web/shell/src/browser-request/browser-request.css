@@ -71,6 +71,9 @@
   color: var(--void-color-text-secondary);
   /* JetBrains Mono draws some pairs as one sign, such as the // in https://. */
   font-variant-ligatures: none;
+  /* A longer address scrolls here, so that the website and the buttons stay in view. */
+  max-height: 12rem;
+  overflow-y: auto;
 }
 
 .browser-request__warning {

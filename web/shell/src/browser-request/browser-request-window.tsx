@@ -40,11 +40,14 @@ const BrowserRequestWindow: Component = () => {
   let content!: HTMLDivElement;
   let footer!: HTMLElement;
   let heading!: HTMLHeadingElement;
+  let address: HTMLParagraphElement | undefined;
   let replacedAt = -Infinity;
   let changedAt = 0;
   let asked = 0;
 
   function fit() {
+    // Not every web view lets the keyboard scroll what can't have the focus.
+    if (address) address.tabIndex = address.scrollHeight > address.clientHeight ? 0 : -1;
     if (performance.now() - changedAt > FIT_MS) return;
     // What doesn't fit the screen scrolls.
     const height = Math.min(Math.ceil(content.offsetHeight + footer.offsetHeight), Math.max(screen.availHeight - 80, 160));
@@ -69,6 +72,8 @@ const BrowserRequestWindow: Component = () => {
         setBusy(false);
         setFailed(false);
       });
+      // Another address shows from its start, not from where the one before was scrolled to.
+      if (address) address.scrollTop = 0;
     } catch (e) {
       console.error('browser request:', e);
       if (mine === asked) setFailed(true);
@@ -130,7 +135,7 @@ const BrowserRequestWindow: Component = () => {
                 <>
                   <div class="browser-request__address">
                     <p class="browser-request__website">{websiteLabel(question()!.origin)}</p>
-                    <p class="browser-request__url">{question()!.url}</p>
+                    <p class="browser-request__url" ref={(el) => { address = el; }}>{question()!.url}</p>
                   </div>
                   <p class="browser-request__note">{words().note}</p>
                 </>

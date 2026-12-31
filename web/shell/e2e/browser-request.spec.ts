@@ -15,9 +15,15 @@ import { installHostMock } from './harness';
 const POLICY = /const approvalCSP = ([^\n]*\n[^\n]*\n[^\n]*)/
   .exec(readFileSync(join(import.meta.dirname, '../../../go/scope/internal/loopback/loopback.go'), 'utf8'))![1]
   .replace(/"\s*\+\s*"|"/g, '').trim();
+/** The most that the app gives the window. */
+const MAX_HEIGHT = Number(/browserRequestMaxHeight = (\d+)/
+  .exec(readFileSync(join(import.meta.dirname, '../../../go/scope/cmd/scope-desktop/browserrequest.go'), 'utf8'))![1]);
 const TYPES: Record<string, string> = {
   '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.woff2': 'font/woff2',
 };
+
+// Headless Chromium hides scrollbars.
+test.use({ launchOptions: { ignoreDefaultArgs: ['--hide-scrollbars'] } });
 
 let server: Server;
 let origin: string;
@@ -50,7 +56,7 @@ async function open(page: Page, question: object, scheme = 'dark'): Promise<stri
   const problems: string[] = [];
   page.on('console', (m) => { if (m.type() === 'error') problems.push(m.text()); });
   page.on('pageerror', (e) => problems.push(String(e)));
-  await page.exposeFunction('fitWindow', (height: number) => page.setViewportSize({ width: 560, height }));
+  await page.exposeFunction('fitWindow', (height: number) => page.setViewportSize({ width: 560, height: Math.min(height, MAX_HEIGHT) }));
   await page.addInitScript(installHostMock);
   await page.addInitScript(({ theme, first }) => {
     const w = window as any;
@@ -149,6 +155,44 @@ test('wraps a long address, and cuts nothing off', async ({ page }) => {
   await shot(page, 'browser-request-6-long');
   await page.getByRole('button', { name: "Don't allow" }).click();
   expect(await answers(page)).toEqual([['browser_request_deny', { id: 'tab_1/b1' }]]);
+});
+
+test('shows a fairly long address without a scrollbar', async ({ page }) => {
+  await open(page, { ...SHARED, url: `https://pay.example/checkout?state=${'a1b2c3d4e5'.repeat(30)}` });
+  await fits(page);
+  const address = page.locator('.browser-request__url');
+  expect(await address.evaluate((e) => [e.scrollHeight - e.clientHeight, (e as HTMLElement).offsetWidth - e.clientWidth])).toEqual([0, 0]);
+});
+
+test('scrolls a very long address inside its card', async ({ page }) => {
+  const url = `https://pay.example/checkout?state=${'a1b2c3d4e5'.repeat(300)}`;
+  await open(page, { ...SHARED, url });
+  await fits(page);
+  const address = page.locator('.browser-request__url');
+  await expect(address).toHaveText(url);
+  expect(await address.evaluate((e) => e.scrollHeight - e.clientHeight)).toBeGreaterThan(0);
+  expect(page.viewportSize()!.height).toBeLessThanOrEqual(MAX_HEIGHT);
+  const footer = page.locator('.browser-request__footer');
+  for (const part of [
+    page.getByRole('heading', { level: 1 }), page.locator('.browser-request__website'), page.locator('.browser-request__note'),
+    footer.getByRole('button', { name: 'More options' }), footer.getByRole('button', { name: "Don't allow" }),
+    footer.getByRole('button', { name: 'Allow this website' }),
+  ]) await expect(part).toBeInViewport({ ratio: 1 });
+  await shot(page, 'browser-request-very-long-dark');
+
+  // The keyboard gets to the end of it too.
+  await address.focus();
+  await page.keyboard.press('End');
+  await expect.poll(() => address.evaluate((e) => e.scrollHeight - e.clientHeight - e.scrollTop)).toBeLessThanOrEqual(1);
+
+  // The next address shows from its start.
+  await page.evaluate(() => {
+    const w = window as any;
+    w.question = { ...w.question, id: 'tab_1/b2', url: `${w.question.url}/next` };
+    window.dispatchEvent(new CustomEvent('workfort:browser-request'));
+  });
+  await expect(address).toHaveText(`${url}/next`);
+  expect(await address.evaluate((e) => e.scrollTop)).toBe(0);
 });
 
 test('shows a newer step in place of the one before', async ({ page }) => {
