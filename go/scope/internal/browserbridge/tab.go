@@ -66,6 +66,9 @@ type tabPolicy struct {
 	downloads string
 	// blocked tells the owner; it must not block.
 	blocked func(Blocked)
+	// unblocked tells that nothing waits for the owner any more, or that something else
+	// is about to. It must not block. Optional.
+	unblocked func()
 }
 
 // tab is one page of an isolated browser, for its whole life: it never moves to
@@ -389,6 +392,14 @@ func (t *tab) release() {
 	if t.held != nil {
 		t.abort(*t.held)
 		t.held = nil
+		t.settled()
+	}
+}
+
+// settled: what was held isn't any more.
+func (t *tab) settled() {
+	if t.policy.unblocked != nil {
+		t.policy.unblocked()
 	}
 }
 
@@ -405,6 +416,9 @@ func (t *tab) shut() {
 	b := t.held
 	t.held = nil
 	t.mu.Unlock()
+	if b != nil {
+		t.settled()
+	}
 	if b != nil && b.request != "" {
 		ctx, cancel := context.WithTimeout(context.Background(), popupTime)
 		defer cancel()
@@ -434,6 +448,7 @@ func (t *tab) decide(id string, approved bool) error {
 	}
 	b := *t.held
 	t.held = nil
+	t.settled()
 	defer t.notify()
 	switch {
 	case !approved:

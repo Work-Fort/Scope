@@ -222,6 +222,11 @@ func (g *Grants) ApproveOrigin(ctx context.Context, id, address string, popups b
 	})
 }
 
+// allowAnyOrigin is AllowAnyOrigin, chosen later.
+func (g *Grants) allowAnyOrigin(ctx context.Context, id string) error {
+	return g.update(ctx, id, func(grant *Grant) error { grant.AllowAnyOrigin = true; return nil })
+}
+
 // revoke deletes the grant. Manager.Revoke also ends its live session. When it
 // can't be saved, the grant is still gone until the next start.
 func (g *Grants) revoke(ctx context.Context, id string) error {

@@ -558,6 +558,29 @@ func (s *Session) Approve(ctx context.Context, id string) error {
 	return s.decide(id, true)
 }
 
+// ApproveAnyOrigin lets the grant's tab and its popups go to every http and https website
+// from now on, and what is blocked goes on. id is what the owner was asked about.
+func (s *Session) ApproveAnyOrigin(ctx context.Context, id string) error {
+	if b, ok := s.held(); !ok || b.ID != id {
+		return ErrNotHeld
+	}
+	if err := s.grants.allowAnyOrigin(ctx, s.GrantID); err != nil {
+		return err
+	}
+	// Something newer may have been blocked right before the grant changed. After that
+	// nothing is any more.
+	if b, ok := s.held(); ok {
+		if err := s.decide(b.ID, true); err != nil && !errors.Is(err, ErrNotHeld) {
+			return err
+		}
+	}
+	return nil
+}
+
+// Origin is the website that the tab shows, for the owner only: it may be one that the
+// owner hasn't approved. It is "" when there is none, or when the page doesn't answer.
+func (s *Session) Origin(ctx context.Context) string { return originOrNone(s.tab.origin(ctx)) }
+
 // Deny gives up what is blocked; the tab stays where it is.
 func (s *Session) Deny(id string) error { return s.decide(id, false) }
 

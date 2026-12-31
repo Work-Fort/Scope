@@ -95,9 +95,25 @@ The end of a lease cancels what runs at once, and leaves the tab. Every stream h
 
 Sharing a tab allows the actions of the protocol on the website that it shows. Another
 website, a popup or a file needs the user's approval. The approvals exist in Go only
-(`sharedTabs`, `browserbridge.Manager`) until there is a screen for them. They must not
-become commands of the main page, as every service's interface can call those. Until
-then a step to another website stays blocked.
+(`sharedTabs`, `browserbridge.Manager`). They must not become commands of the main page,
+as every service's interface can call those.
+
+When a page leads to another website or wants a popup, in a shared tab or an isolated
+Chrome, the window "Browser Request - WorkFort" comes to the front and asks
+(`go/scope/cmd/scope-desktop/browserrequest.go`, `web/shell/src/browser-request`). It has
+a server, a cookie and a token of its own (`loopback.StartApproval`), and only it has the
+`browser_request_*` commands. "Allow this website" lets the step go on, and "Don't allow"
+or closing the window gives it up. "Allow any website", in the menu, asks once more and
+then allows every website: for a shared tab until the share ends, for an isolated Chrome
+as long as its grant lasts. Each answer names the step that the user saw, so it never
+counts for another one. The window closes when the step is gone, shows a newer step of the
+same browser in its place, and asks about several browsers one after the other. An agent's
+own `navigate` to a website that isn't approved fails at once and asks nobody. There is
+no window for files yet.
+
+The window says which website the tab is on. For a shared tab that is what the extension
+told last, with the start of a session or an answer to the agent, so it can be out of date
+after the user went elsewhere in the tab.
 
 Settings > General lists both sorts under "Browsers for agents", with "New browser"
 below them. An isolated Chrome is set up in a window of its own, which that button opens

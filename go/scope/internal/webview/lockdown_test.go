@@ -713,3 +713,20 @@ func follow(address string) error {
 	}
 	return nil
 }
+
+// A window fits what its page asks for, in the page's own pixels.
+func TestResizeGivesThePageItsRoom(t *testing.T) {
+	r := openApproval(t)
+	for _, want := range []string{"560x377", "560x260"} {
+		var width, height int
+		fmt.Sscanf(want, "%dx%d", &width, &height)
+		r.window.Resize(width, height)
+		var got string
+		for end := time.Now().Add(10 * time.Second); got != want && time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
+			got = r.ask(t, r.window, "return innerWidth + 'x' + innerHeight")
+		}
+		if got != want {
+			t.Errorf("the page has %s, want %s", got, want)
+		}
+	}
+}
