@@ -18,7 +18,7 @@ vi.mock('../lib/mobile', async (importOriginal) => ({
 }));
 
 const { default: AppUpdateSettings, checkStatusText } = await import('./app-update-settings');
-const { applyState, PARU_COMMAND } = await import('../stores/app-update');
+const { applyState } = await import('../stores/app-update');
 const { banners, removeBanner } = await import('../stores/banners');
 
 function updateState(over: Partial<AppUpdateState> = {}): AppUpdateState {
@@ -32,6 +32,7 @@ function updateState(over: Partial<AppUpdateState> = {}): AppUpdateState {
       asset_name: null,
     },
     update_available: true,
+    update_command: { command: 'paru -S workfort', caption: 'Run in a terminal (Omarchy):' },
     dismissed: false,
     dismissed_version: null,
     checking: false,
@@ -89,21 +90,37 @@ describe('AppUpdateSettings', () => {
     vi.unstubAllGlobals();
   });
 
-  it('compares versions and offers `paru -S workfort` on Linux', async () => {
+  const row = (name: string) => document.querySelector(`[data-app-update-row="${name}"]`);
+
+  it('shows and copies the command and caption that the app found', async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } });
-    await mount(updateState());
+    await mount(
+      updateState({ update_command: { command: 'yay -S workfort', caption: 'Run in a terminal (Arch Linux):' } }),
+    );
     expect(text('latest')).toBe('v0.46.0');
     expect(text('compare')).toBe('You have v0.45.0');
     expect(text('badge')).toBe('Update available');
-    expect(text('command')).toBe('paru -S workfort');
-    expect(PARU_COMMAND).not.toMatch(/-Syu/);
+    expect(text('command')).toBe('yay -S workfort');
+    expect(row('command')?.textContent).toContain('Run in a terminal (Arch Linux):');
     expect(el('download')).toBeNull();
 
     await click('copy');
-    expect(writeText).toHaveBeenCalledWith('paru -S workfort');
+    expect(writeText).toHaveBeenCalledWith('yay -S workfort');
     expect(text('copy')).toBe('Copied');
   });
+
+  it.each([['null', null], ['absent', undefined]])(
+    'hides the update row when the command is %s, and keeps the version and the release notes',
+    async (_, update_command) => {
+      await mount(updateState({ update_command }));
+      expect(row('command')).toBeNull();
+      expect(row('download')).toBeNull();
+      expect(el('copy')).toBeNull();
+      expect(text('latest')).toBe('v0.46.0');
+      expect(text('notes')).toBe("What's new in v0.46.0");
+    },
+  );
 
   it('opens the release notes in the system browser', async () => {
     await mount(updateState());
@@ -111,12 +128,18 @@ describe('AppUpdateSettings', () => {
     expect(desktop.openExternalUrl).toHaveBeenCalledWith('https://github.com/Work-Fort/Scope/releases/tag/v0.46.0');
   });
 
-  it('offers the installer download on macOS and Windows', async () => {
-    const state = updateState({ platform: 'macos' });
+  it.each([
+    ['macos', 'workfort-desktop-macos-arm64.dmg', null],
+    ['windows', 'workfort-desktop-windows-x64-setup.exe', null],
+    ['linux', 'workfort-desktop-linux-amd64.tar.xz', null],
+    // Downloaded on Arch Linux: the package would be a second copy.
+    ['linux', 'workfort-desktop-linux-amd64.tar.xz', updateState().update_command],
+  ] as const)('offers a downloaded app its installer (%s, %s, command %o)', async (platform, asset_name, update_command) => {
+    const state = updateState({ platform, update_command });
     state.latest = {
       ...state.latest!,
-      download_url: 'https://github.com/Work-Fort/Scope/releases/download/v0.46.0/workfort-desktop-macos-arm64.dmg',
-      asset_name: 'workfort-desktop-macos-arm64.dmg',
+      download_url: 'https://github.com/Work-Fort/Scope/releases/download/v0.46.0/' + asset_name,
+      asset_name,
     };
     await mount(state);
     expect(el('command')).toBeNull();
