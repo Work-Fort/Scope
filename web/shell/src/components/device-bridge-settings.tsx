@@ -20,6 +20,7 @@ import { fortName } from '../stores/services';
 import { addToast } from '../stores/toasts';
 import { voidOn } from '../lib/void-events';
 import { DeviceAccessRow, reason } from './device-access';
+import SettingsGroup from './settings-group';
 
 /** Caption under the switch: what the bridge is doing right now. */
 export function deviceBridgeCaption(s: DeviceBridgeStatus): string {
@@ -176,37 +177,39 @@ const DeviceBridgeSettings: Component<{ open?: boolean }> = (props) => {
   return (
     <Show when={status()}>
       {(s) => (
-        <>
-          <void-row data-device-bridge>
-            <void-row-text>
-              <span>Share USB phones with the fort</span>
-              <span data-void-type="caption" data-device-bridge-caption>{deviceBridgeCaption(s())}</span>
-            </void-row-text>
-            <void-switch
-              size="sm"
-              aria-label="Share USB phones with the fort"
-              prop:checked={s().enabled}
-              ref={voidOn('void-switch', 'void-change', (e) => void change(e.detail.checked))}
-            />
-          </void-row>
-          <Show when={s().enabled}>
-            <Show when={elsewhere()}>
-              <void-row data-device-bridge-elsewhere>
-                <void-row-text>
-                  <span>Phones are shared with {s().fort_name || s().fort}</span>
-                  <span data-void-type="caption">Open that fort to change who can use them. To share them with this fort instead, turn sharing off and on again.</span>
-                </void-row-text>
-              </void-row>
+        <SettingsGroup label="Share USB phones with the fort">
+          <void-rows>
+            <void-row data-device-bridge>
+              <void-row-text>
+                <span>Share USB phones with the fort</span>
+                <span data-void-type="caption" data-device-bridge-caption>{deviceBridgeCaption(s())}</span>
+              </void-row-text>
+              <void-switch
+                size="sm"
+                aria-label="Share USB phones with the fort"
+                prop:checked={s().enabled}
+                ref={voidOn('void-switch', 'void-change', (e) => void change(e.detail.checked))}
+              />
+            </void-row>
+            <Show when={s().enabled}>
+              <Show when={elsewhere()}>
+                <void-row data-device-bridge-elsewhere>
+                  <void-row-text>
+                    <span>Phones are shared with {s().fort_name || s().fort}</span>
+                    <span data-void-type="caption">Open that fort to change who can use them. To share them with this fort instead, turn sharing off and on again.</span>
+                  </void-row-text>
+                </void-row>
+              </Show>
+              <For each={s().devices.filter((d) => !isSerial(d))} keyed={(d: DeviceBridgeDevice) => d.local_id}>{deviceRow}</For>
+              <Show when={s().devices.some(isSerial)}>
+                <void-row data-device-bridge-serial>
+                  <h3 class="device-bridge__heading">Serial ports</h3>
+                </void-row>
+                <For each={s().devices.filter(isSerial)} keyed={(d: DeviceBridgeDevice) => d.local_id}>{deviceRow}</For>
+              </Show>
             </Show>
-            <For each={s().devices.filter((d) => !isSerial(d))} keyed={(d: DeviceBridgeDevice) => d.local_id}>{deviceRow}</For>
-            <Show when={s().devices.some(isSerial)}>
-              <void-row data-device-bridge-serial>
-                <h3 class="device-bridge__heading">Serial ports</h3>
-              </void-row>
-              <For each={s().devices.filter(isSerial)} keyed={(d: DeviceBridgeDevice) => d.local_id}>{deviceRow}</For>
-            </Show>
-          </Show>
-        </>
+          </void-rows>
+        </SettingsGroup>
       )}
     </Show>
   );

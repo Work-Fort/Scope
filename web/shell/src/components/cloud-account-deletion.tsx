@@ -3,6 +3,7 @@ import { isNativeApp, openExternalUrl } from '../lib/mobile';
 import { fortLabel, fortState } from '../lib/forts';
 import ExternalLinkIcon from './external-link-icon';
 import LoadingView from './loading-view';
+import SettingsGroup from './settings-group';
 
 /**
  * Where people ask for the deletion of their WorkFort Cloud account. Fixed on
@@ -12,7 +13,7 @@ import LoadingView from './loading-view';
 export const CLOUD_ACCOUNT_DELETION_URL = 'https://workfort.app/account/delete';
 
 /** The link itself. Shown to everybody: the app doesn't look for a Cloud session first. */
-export const CloudAccountDeletionLink: Component = () => {
+export const CloudAccountDeletionLink: Component<{ class?: string }> = (props) => {
   // On the element itself, not `onClick`: Solid handles that one on the document,
   // after the app's own handler for external links, and the page would open twice.
   function openInApp() {
@@ -31,7 +32,7 @@ export const CloudAccountDeletionLink: Component = () => {
 
   return (
     <a
-      class="cloud-account-deletion__link"
+      class={props.class}
       href={CLOUD_ACCOUNT_DELETION_URL}
       target="_blank"
       rel="noopener noreferrer"
@@ -47,7 +48,7 @@ export const CloudAccountDeletionLink: Component = () => {
 /** The link with a short explanation, for the pages outside a signed-in fort. */
 export const CloudAccountDeletionNote: Component = () => (
   <div class="cloud-account-deletion">
-    <CloudAccountDeletionLink />
+    <CloudAccountDeletionLink class="cloud-account-deletion__link" />
     <p>For WorkFort Cloud accounts only. Opens workfort.app in your browser.</p>
   </div>
 );
@@ -67,14 +68,18 @@ export const FortLoading: Component<{ fort: string }> = (props) => (
 
 /** Settings > General. */
 export const CloudAccountSettings: Component = () => (
-  <void-row data-cloud-account-settings>
-    <void-row-text>
-      <span>WorkFort Cloud account</span>
-      <span data-void-type="caption">
-        You sign in and confirm on workfort.app. Deleting a Fort, hibernating it and its prepaid plan are
-        separate from this. Cancel a subscription bought in an app store in that store.
-      </span>
-    </void-row-text>
-    <CloudAccountDeletionLink />
-  </void-row>
+  <SettingsGroup label="WorkFort Cloud account">
+    <void-rows>
+      <void-row data-cloud-account-settings>
+        <void-row-text>
+          <span>WorkFort Cloud account</span>
+          <span data-void-type="caption">
+            You sign in and confirm on workfort.app. Deleting a Fort, hibernating it and its prepaid plan are
+            separate from this. Cancel a subscription bought in an app store in that store.
+          </span>
+        </void-row-text>
+        <void-button size="sm" variant="outline"><CloudAccountDeletionLink /></void-button>
+      </void-row>
+    </void-rows>
+  </SettingsGroup>
 );

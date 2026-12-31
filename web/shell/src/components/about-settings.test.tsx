@@ -133,10 +133,10 @@ describe('AboutSettings', () => {
       service('nexus', 'Nexus', { ui: false }),
     ]);
     mount();
-    const state = (name: string) => [row(name).dataset.loadState, row(name).querySelector('void-badge')?.textContent];
+    const state = (name: string) => [row(name).dataset.loadState, row(name).querySelector('void-state')?.textContent];
     expect(state('sharkfin')).toEqual(['loaded', 'Loaded']);
     expect(state('hive')).toEqual(['update-pending', 'Update pending']);
-    expect(row('hive').querySelector('void-badge')?.getAttribute('color')).toBe('warning');
+    expect(row('hive').querySelector('void-state')?.getAttribute('color')).toBe('warning');
     expect(state('flow')).toEqual(['not-loaded', 'Not loaded']);
     expect(state('nexus')).toEqual(['no-ui', 'No UI']);
     expect(row('hive').querySelector('[data-about-build="loaded"]')?.textContent).toBe('v1.1.0 · oldhash');
@@ -163,7 +163,7 @@ describe('AboutSettings', () => {
     expect(writeText.mock.calls[0]).toEqual([
       [
         'WorkFort diagnostics',
-        'Scope: v0.33.0',
+        'WorkFort: v0.33.0',
         'Runtime: Web',
         'Fort: home',
         '@voidable/ui: 0.35.0',

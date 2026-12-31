@@ -29,6 +29,9 @@ import { addToast } from '../stores/toasts';
 import { Button, MenuAction, MoreActions, Search } from '../access/parts';
 import { showsFortNotices } from '../lib/fort-notices';
 import FortNoticeSettings from './fort-notices';
+import SettingsGroup from './settings-group';
+
+const STATE_COLOR = { checking: 'default', connected: 'success', signed_out: 'default', unreachable: 'error' } as const;
 
 const nameOf = (f: FortInfo) => f.label ?? f.name;
 const why = (e: unknown) => {
@@ -128,40 +131,44 @@ const FortSettings: Component = () => {
         <Show
           when={adding()}
           fallback={
-            <div>
+            <div class="fort-settings__add">
               <Button variant="filled" onPress={() => setAdding(true)}>Add fort</Button>
             </div>
           }
         >
-          <form class="fort-settings__form" data-form="add-fort" onSubmit={add}>
-            <void-field label="Fort address" required>
-              <void-input
-                type="text"
-                inputmode="url"
-                autocapitalize="none"
-                spellcheck="false"
-                name="fort_address"
-                placeholder="fort.example.com"
-                prop:value={address()}
-                ref={voidOn('void-input', 'void-input', (e) => setAddress(e.detail.value))}
-              />
-              <void-field-helper>A host name or URL. You sign in next.</void-field-helper>
-            </void-field>
-            <void-field label="Name">
-              <void-input
-                type="text"
-                name="fort_name"
-                maxlength={60}
-                prop:value={name()}
-                ref={voidOn('void-input', 'void-input', (e) => setName(e.detail.value))}
-              />
-              <void-field-helper>What you call it, on this device only. Without one, its address is shown.</void-field-helper>
-            </void-field>
-            <void-actions>
-              <Button variant="ghost" onPress={() => { setAdding(false); setError(''); }}>Cancel</Button>
-              <void-button variant="filled" type="submit" prop:disabled={busy()}>Add fort</void-button>
-            </void-actions>
-          </form>
+          <void-panel variant="bordered" class="settings-form" aria-label="Add fort">
+            <void-panel-body>
+              <form class="fort-settings__form" data-form="add-fort" onSubmit={add}>
+                <void-field label="Fort address" required>
+                  <void-input
+                    type="text"
+                    inputmode="url"
+                    autocapitalize="none"
+                    spellcheck="false"
+                    name="fort_address"
+                    placeholder="fort.example.com"
+                    prop:value={address()}
+                    ref={voidOn('void-input', 'void-input', (e) => setAddress(e.detail.value))}
+                  />
+                  <void-field-helper>A host name or URL. You sign in next.</void-field-helper>
+                </void-field>
+                <void-field label="Name">
+                  <void-input
+                    type="text"
+                    name="fort_name"
+                    maxlength={60}
+                    prop:value={name()}
+                    ref={voidOn('void-input', 'void-input', (e) => setName(e.detail.value))}
+                  />
+                  <void-field-helper>What you call it, on this device only. Without one, its address is shown.</void-field-helper>
+                </void-field>
+                <void-actions justify="end">
+                  <Button onPress={() => { setAdding(false); setError(''); }}>Cancel</Button>
+                  <void-button variant="filled" type="submit" prop:disabled={busy()}>Add fort</void-button>
+                </void-actions>
+              </form>
+            </void-panel-body>
+          </void-panel>
         </Show>
       </Show>
       <Show when={error()}>
@@ -170,68 +177,72 @@ const FortSettings: Component = () => {
       <Show when={forts().length >= FORT_SEARCH_MIN}>
         <Search label="Search forts by name or address" onInput={(text) => { setQuery(text); setLimit(PAGE); }} />
       </Show>
-      <void-rows>
-        <For each={found().slice(0, limit())} keyed={(f) => f.name}>
-          {(f) => (
-            <void-row class="fort-settings__row" data-fort={f().name}>
-              <Show
-                when={renaming() === f().name}
-                fallback={
-                  <void-row-text>
-                    <span class="fort-settings__name">
-                      {nameOf(f())}
-                      <Show when={f().name === shown()}> <void-badge>Open now</void-badge></Show>
-                    </span>
-                    <span data-void-type="caption">
-                      <Show when={f().pylon}>{(address) => <>{address()} · </>}</Show>
-                      <span data-fort-state class={{ 'fort-settings__down': fortState(f().name) === 'unreachable' }}>
+      <Show when={found().length > 0}>
+        <SettingsGroup label="Forts">
+          <void-rows>
+            <For each={found().slice(0, limit())} keyed={(f) => f.name}>
+              {(f) => (
+                <void-row class="fort-settings__row" data-fort={f().name}>
+                  <Show
+                    when={renaming() === f().name}
+                    fallback={
+                      <void-row-text>
+                        <span class="fort-settings__name">
+                          {nameOf(f())}
+                          <Show when={f().name === shown()}><void-badge size="sm" variant="outline">Open now</void-badge></Show>
+                        </span>
+                        <Show when={f().pylon}>
+                          {(address) => <span data-void-type="caption" class="fort-settings__name">{address()}</span>}
+                        </Show>
+                      </void-row-text>
+                    }
+                  >
+                    <form class="fort-settings__form" data-form="rename-fort" onSubmit={(e) => rename(e, f().name)}>
+                      <void-field label="Name">
+                        <void-input
+                          type="text"
+                          maxlength={60}
+                          prop:value={newName()}
+                          ref={voidOn('void-input', 'void-input', (e) => setNewName(e.detail.value))}
+                        />
+                      </void-field>
+                      <void-actions>
+                        <Button size="sm" onPress={() => setRenaming(null)}>Cancel</Button>
+                        <void-button size="sm" variant="filled" type="submit" prop:disabled={busy()}>Save</void-button>
+                      </void-actions>
+                    </form>
+                  </Show>
+                  <Show when={renaming() !== f().name}>
+                    <void-actions>
+                      <void-state color={STATE_COLOR[fortState(f().name)]} data-fort-state>
                         {FORT_STATE_TEXT[fortState(f().name)]}
-                      </span>
-                    </span>
-                  </void-row-text>
-                }
-              >
-                <form class="fort-settings__form" data-form="rename-fort" onSubmit={(e) => rename(e, f().name)}>
-                  <void-field label="Name">
-                    <void-input
-                      type="text"
-                      maxlength={60}
-                      prop:value={newName()}
-                      ref={voidOn('void-input', 'void-input', (e) => setNewName(e.detail.value))}
-                    />
-                  </void-field>
-                  <void-actions>
-                    <Button size="sm" variant="ghost" onPress={() => setRenaming(null)}>Cancel</Button>
-                    <void-button size="sm" variant="filled" type="submit" prop:disabled={busy()}>Save</void-button>
-                  </void-actions>
-                </form>
-              </Show>
-              <Show when={renaming() !== f().name}>
-                <void-actions>
-                  <Show when={fortState(f().name) === 'unreachable'}>
-                    <Button size="sm" variant="ghost" label={`Try again to connect to ${nameOf(f())}`} onPress={() => void checkFort(f())}>
-                      Try again
-                    </Button>
-                  </Show>
-                  <Show when={canManageForts()}>
-                    <MoreActions name={nameOf(f())}>
-                      <MenuAction value="rename" onSelect={() => { setNewName(nameOf(f())); setRenaming(f().name); }}>Rename</MenuAction>
-                      <Show when={f().signed_in}>
-                        <MenuAction value="sign-out" disabled={busy()} onSelect={() => void signOut(f())}>Sign out</MenuAction>
+                      </void-state>
+                      <Show when={fortState(f().name) === 'unreachable'}>
+                        <Button size="sm" label={`Try again to connect to ${nameOf(f())}`} onPress={() => void checkFort(f())}>
+                          Try again
+                        </Button>
                       </Show>
-                      {/* Local WorkFort has data on this computer, and settings of its own. */}
-                      <Show when={f().name !== LOCAL_FORT}>
-                        <void-dropdown-menu-separator />
-                        <MenuAction value="remove" destructive disabled={busy()} onSelect={() => setRemoving(f())}>Remove</MenuAction>
+                      <Show when={canManageForts()}>
+                        <MoreActions name={nameOf(f())}>
+                          <MenuAction value="rename" onSelect={() => { setNewName(nameOf(f())); setRenaming(f().name); }}>Rename</MenuAction>
+                          <Show when={f().signed_in}>
+                            <MenuAction value="sign-out" disabled={busy()} onSelect={() => void signOut(f())}>Sign out</MenuAction>
+                          </Show>
+                          {/* Local WorkFort has data on this computer, and settings of its own. */}
+                          <Show when={f().name !== LOCAL_FORT}>
+                            <void-dropdown-menu-separator />
+                            <MenuAction value="remove" destructive disabled={busy()} onSelect={() => setRemoving(f())}>Remove</MenuAction>
+                          </Show>
+                        </MoreActions>
                       </Show>
-                    </MoreActions>
+                    </void-actions>
                   </Show>
-                </void-actions>
-              </Show>
-            </void-row>
-          )}
-        </For>
-      </void-rows>
+                </void-row>
+              )}
+            </For>
+          </void-rows>
+        </SettingsGroup>
+      </Show>
       <Show when={found().length === 0 && query().trim()}>
         <p class="fort-settings__note" aria-live="polite">No fort matches</p>
       </Show>

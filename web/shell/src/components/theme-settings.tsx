@@ -23,6 +23,7 @@ import {
   type SkinChoice,
 } from '../stores/theme-knobs';
 import { voidOn } from '../lib/void-events';
+import SettingsGroup from './settings-group';
 
 const title = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 const CUSTOM_FONT = '__custom';
@@ -148,7 +149,7 @@ const ThemeSettings: Component = () => {
   return (
     <div class="theme-settings" style={{ '--theme-settings-value-width': VALUE_WIDTH }}>
       {/* Stays in view below the tab strip while the knob list scrolls. */}
-      <div class="theme-settings__actions theme-settings__toolbar">
+      <div class="settings-actions theme-settings__toolbar">
         <void-button size="sm" variant="outline" prop:disabled={!canUndo()} ref={voidOn('void-button', 'void-click', () => undo())}>
           Undo
         </void-button>
@@ -156,56 +157,57 @@ const ThemeSettings: Component = () => {
           Reset to fort default
         </void-button>
       </div>
-      <void-rows>
-        <void-row>
-          <void-row-text><span>Preset</span></void-row-text>
-          <void-select>
-            <select
-              aria-label="Preset"
-              onChange={(e) => setPreset(e.currentTarget.value as ThemeName)}
+      <SettingsGroup label="Theme">
+        <void-rows>
+          <void-row>
+            <void-row-text><span>Preset</span></void-row-text>
+            <void-select>
+              <select
+                aria-label="Preset"
+                onChange={(e) => setPreset(e.currentTarget.value as ThemeName)}
+              >
+                <For each={THEME_NAMES}>
+                  {(name) => <option value={name} selected={resolvedTheme().theme === name}>{title(name)}</option>}
+                </For>
+              </select>
+            </void-select>
+          </void-row>
+          <void-row>
+            <void-row-text>
+              <span>Skin</span>
+              {/* Every description is laid out in one cell and only the chosen
+                  one shows, so the text is as tall as the longest one whichever
+                  skin is on and picking one never moves the control. */}
+              <span class="theme-settings__notes">
+                <For each={SKIN_NOTES}>
+                  {(note) => {
+                    const shown = () => (resolvedTheme().skin ?? 'none') === note.id;
+                    return (
+                      <small data-skin-note={note.id} data-shown={shown() ? '' : undefined} aria-hidden={shown() ? 'false' : 'true'}>
+                        {note.description}
+                      </small>
+                    );
+                  }}
+                </For>
+              </span>
+            </void-row-text>
+            <void-segmented-control
+              aria-label="Skin"
+              prop:value={resolvedTheme().skin ?? 'none'}
+              ref={voidOn('void-segmented-control', 'void-change', (e) => setSkin(e.detail.value as SkinChoice))}
             >
-              <For each={THEME_NAMES}>
-                {(name) => <option value={name} selected={resolvedTheme().theme === name}>{title(name)}</option>}
+              <void-segmented-control-item value="none">None</void-segmented-control-item>
+              <For each={SKINS}>
+                {(s) => <void-segmented-control-item value={s.id}>{s.label}</void-segmented-control-item>}
               </For>
-            </select>
-          </void-select>
-        </void-row>
-        <void-row>
-          <void-row-text>
-            <span>Skin</span>
-            {/* Every description is laid out in one cell and only the chosen
-                one shows, so the text is as tall as the longest one whichever
-                skin is on and picking one never moves the control. */}
-            <span class="theme-settings__notes">
-              <For each={SKIN_NOTES}>
-                {(note) => {
-                  const shown = () => (resolvedTheme().skin ?? 'none') === note.id;
-                  return (
-                    <small data-skin-note={note.id} data-shown={shown() ? '' : undefined} aria-hidden={shown() ? 'false' : 'true'}>
-                      {note.description}
-                    </small>
-                  );
-                }}
-              </For>
-            </span>
-          </void-row-text>
-          <void-segmented-control
-            aria-label="Skin"
-            prop:value={resolvedTheme().skin ?? 'none'}
-            ref={voidOn('void-segmented-control', 'void-change', (e) => setSkin(e.detail.value as SkinChoice))}
-          >
-            <void-segmented-control-item value="none">None</void-segmented-control-item>
-            <For each={SKINS}>
-              {(s) => <void-segmented-control-item value={s.id}>{s.label}</void-segmented-control-item>}
-            </For>
-          </void-segmented-control>
-        </void-row>
-      </void-rows>
+            </void-segmented-control>
+          </void-row>
+        </void-rows>
+      </SettingsGroup>
       <For each={KNOB_GROUPS}>
         {(group) => (
           <Show when={KNOBS.some((k) => k.group === group.id)}>
-            <section class="theme-settings__group" data-group={group.id}>
-              <h3 class="theme-settings__heading">{group.label}</h3>
+            <SettingsGroup name={group.id} label={group.label} heading>
               <void-rows>
                 <For each={KNOBS.filter((k) => k.group === group.id)}>
                   {(knob) => (
@@ -216,12 +218,12 @@ const ThemeSettings: Component = () => {
                   )}
                 </For>
               </void-rows>
-            </section>
+            </SettingsGroup>
           </Show>
         )}
       </For>
-      <section class="theme-settings__group">
-        <h3 class="theme-settings__heading">Import and export</h3>
+      <section class="settings-group" aria-labelledby="theme-import">
+        <h3 class="settings-group__title" id="theme-import">Import and export</h3>
         <void-textarea
           aria-label="Theme link or JSON"
           placeholder="Paste a https://voidable.dev/theme/ link or theme JSON"
@@ -229,7 +231,7 @@ const ThemeSettings: Component = () => {
           prop:value={importText()}
           ref={voidOn('void-textarea', 'void-input', (e) => setImportText(e.detail.value))}
         />
-        <div class="theme-settings__actions">
+        <div class="settings-actions">
           <void-button size="sm" variant="filled" prop:disabled={!importText().trim()} ref={voidOn('void-button', 'void-click', handleImport)}>
             Import
           </void-button>

@@ -51,7 +51,7 @@ describe('ThemeSettings', () => {
         expect(el).toMatchObject({ min: k.min, max: k.max, step: k.step });
       }
     }
-    const headings = [...document.querySelectorAll('.theme-settings__heading')].map((h) => h.textContent);
+    const headings = [...document.querySelectorAll('.theme-settings h3')].map((h) => h.textContent);
     expect(headings).toEqual([...knobsJson.groups.map((g) => g.label), 'Import and export']);
     expect([...preset().options].map((o) => o.value)).toEqual(Object.keys(knobsJson.themes));
     expect(preset().value).toBe('aurora');

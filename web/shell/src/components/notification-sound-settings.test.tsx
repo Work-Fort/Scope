@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flush } from 'solid-js';
 import { render } from '@solidjs/web';
+import { crowdedLines, plainWordButtons } from '../lib/settings-rules.fixture';
 import NotificationSoundSettings, { notifyingApps, previewKey, shownMode } from './notification-sound-settings';
 import { handleShellWsMessage } from '../stores/services';
 import { appSoundMode, clearSoundCache, setAppSoundMode } from '../lib/notification-sounds';
@@ -90,6 +91,12 @@ describe('NotificationSoundSettings', () => {
     expect((gamma.children[0] as Control).disabled).toBe(true);
     expect(previewButton('Gamma').disabled).toBe(true);
     expect(previewButton('Alpha').disabled).toBe(false);
+  });
+
+  it('borders every button with a word, and keeps a line at four controls or fewer', () => {
+    expect(document.querySelector('void-button')).not.toBeNull();
+    expect(plainWordButtons(document)).toEqual([]);
+    expect(crowdedLines(document)).toEqual([]);
   });
 
   it('persists a change immediately', () => {

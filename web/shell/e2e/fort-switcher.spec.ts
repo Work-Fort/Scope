@@ -121,7 +121,8 @@ test('adds, renames and removes in Settings', async ({ page }, info) => {
   await page.locator('[data-action="manage-forts"]').click();
   const settings = page.locator('.fort-settings');
   await expect(settings.locator('[data-fort="down"]')).toContainText("Can't connect");
-  await expect(settings.locator('[data-fort="acme"] [data-void-type="caption"]')).toHaveText([/^\S+ · \S/]);
+  await expect(settings.locator('[data-fort="acme"] [data-void-type="caption"]')).toHaveText(['https://acme.example']);
+  await expect(settings.locator('[data-fort="acme"] [data-fort-state]')).toHaveText('Connected');
   await page.screenshot({ path: info.outputPath('settings.png') });
   await page.setViewportSize({ width: 390, height: 760 });
   await page.screenshot({ path: info.outputPath('settings-phone.png') });

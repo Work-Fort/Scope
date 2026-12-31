@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flush } from 'solid-js';
 import { render } from '@solidjs/web';
 import SettingsDialog from './settings-dialog';
+import { crowdedLines, plainWordButtons } from '../lib/settings-rules.fixture';
 import { clockPreference, setClockPreference } from '../lib/hour-cycle';
 import { isShellBusyForReload } from '../lib/updates';
 import { applyHandedness, applyTextScale, applyTheme, handedness, textScale, theme } from '../stores/theme';
@@ -143,6 +144,18 @@ describe('SettingsDialog', () => {
     change(tabs, 'theme');
     expect(document.querySelector('.theme-settings')).not.toBeNull();
     expect(document.querySelector('select[aria-label="Preset"]')).not.toBeNull();
+  });
+
+  it('borders every button with a word, and keeps a line at four controls or fewer, on the tabs that need no router', () => {
+    mount();
+    const tabs = document.querySelector('void-tabs') as Control;
+    for (const value of ['general', 'forts', 'notifications', 'theme', 'about']) {
+      change(tabs, value);
+      const panel = document.querySelector(`void-tabs-content[value="${value}"]`)!;
+      expect(panel.querySelector('.settings-panel')!.childElementCount, value).toBeGreaterThan(0);
+      expect(plainWordButtons(panel), value).toEqual([]);
+      expect(crowdedLines(panel), value).toEqual([]);
+    }
   });
 
   it('builds the Notifications tab when shown', () => {

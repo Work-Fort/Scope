@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flush } from 'solid-js';
 import { render } from '@solidjs/web';
+import { crowdedLines, plainWordButtons, variantOf } from '../lib/settings-rules.fixture';
 import type { DeviceBridgeDevice, DeviceBridgeRequest, DeviceBridgeStatus } from '../lib/mobile';
 
 const desktop = vi.hoisted(() => ({
@@ -210,6 +211,16 @@ describe('DeviceBridgeSettings', () => {
     ]);
     expect(document.querySelector('void-segmented-control')).toBeNull();
     expect(document.body.textContent).not.toMatch(/lend|lent|loan|extend|until|take back/i);
+  });
+
+  it('borders Disconnect, Edit access and the buttons of the access dialog', async () => {
+    await mount();
+    await show(used());
+    expect(variantOf(button('Disconnect Pixel 5')!)).toBe('outline');
+    expect(variantOf(button('Edit access to Pixel 5')!)).toBe('outline');
+    await press('Edit access to Pixel 5');
+    expect(plainWordButtons(document)).toEqual([]);
+    expect(crowdedLines(document)).toEqual([]);
   });
 
   it('opens who can use a device from its one action', async () => {

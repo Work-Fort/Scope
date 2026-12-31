@@ -165,7 +165,7 @@ export const DeviceAccessDialog: Component<{
     <Frame
       title={`Who can use ${props.device.label}`} size="lg" onClose={() => props.onClose()}
       actions={<>
-        <Button variant="ghost" onPress={() => props.onClose()}>Cancel</Button>
+        <Button onPress={() => props.onClose()}>Cancel</Button>
         <Button variant="filled" disabled={!changed() || busy()} onPress={() => void submit()}>
           {busy() ? 'Saving…' : clears() ? 'Remove all access' : 'Save'}
         </Button>
@@ -186,7 +186,7 @@ export const DeviceAccessDialog: Component<{
               Allowed agents & teams{draft().length ? ` (${draft().length})` : ''}
             </span>
             <Show when={draft().length > 1}>
-              <Button size="sm" variant="ghost" disabled={busy()} onPress={() => drop(() => { setError(''); setDraft([]); })}>Remove all</Button>
+              <Button size="sm" disabled={busy()} onPress={() => drop(() => { setError(''); setDraft([]); })}>Remove all</Button>
             </Show>
           </div>
           <Show when={draft().length} fallback={<p class="device-dialog__quiet">None. Add them below.</p>}>
@@ -271,12 +271,12 @@ export const DeviceAccessRow: Component<{ device: DeviceBridgeDevice; active: bo
     <>
       <void-row class="device-bridge__phone device-access__row" data-device-access={props.device.local_id}>
         <void-row-text>
-          <span data-void-type="caption">Allowed agents & teams</span>
+          <span>Allowed agents & teams</span>
           <span data-void-type="caption" data-device-access-caption>{caption()}</span>
         </void-row-text>
         <void-actions>
           <Button
-            size="sm" variant="ghost" disabled={!props.signedIn}
+            size="sm" disabled={!props.signedIn}
             label={`Edit access to ${props.device.label}`}
             onPress={() => setEditing(true)}
           >

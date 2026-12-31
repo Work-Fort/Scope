@@ -50,7 +50,10 @@ describe('fort notices', () => {
   const report = (name: string) => document.querySelector(`[data-report="${name}"]`) as Dialog | null;
   const json = (name: string) => report(name)!.querySelector('pre')!.textContent;
   const open = (name: string) => {
-    (document.querySelector(`[data-open-report="${name}"]`) as HTMLElement).click();
+    const opener = document.querySelector(`[data-open-report="${name}"]`) as HTMLElement;
+    // A link in a row's text, or a void-button, which isn't registered here.
+    if (opener.localName === 'void-button') opener.dispatchEvent(new CustomEvent('void-click', { bubbles: true, detail: {} }));
+    else opener.click();
     flush();
   };
   const ready = () => vi.waitFor(() => {

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flush } from 'solid-js';
 import { render } from '@solidjs/web';
+import { crowdedLines, plainWordButtons } from '../lib/settings-rules.fixture';
 import { stackUpdates, upToDate } from '../lib/local-stack.fixture';
 
 const desktop = vi.hoisted(() => ({
@@ -51,6 +52,13 @@ describe('LocalStackSettings', () => {
     dispose?.();
     root?.remove();
     for (const b of banners()) removeBanner(b.key);
+  });
+
+  it('borders every button with a word, and keeps a line at four controls or fewer', async () => {
+    await mount();
+    expect(document.querySelector('void-button')).not.toBeNull();
+    expect(plainWordButtons(document)).toEqual([]);
+    expect(crowdedLines(document)).toEqual([]);
   });
 
   it('lists every component with current and target versions', async () => {
