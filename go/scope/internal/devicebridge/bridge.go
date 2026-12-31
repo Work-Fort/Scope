@@ -66,6 +66,8 @@ type Bridge struct {
 
 	// cuts reaches the running session, if there is one.
 	cuts chan cutRequest
+	// rescan holds one request to look at the devices now.
+	rescan chan struct{}
 	// saving keeps the file and the switch in the same order.
 	saving sync.Mutex
 }
@@ -93,7 +95,7 @@ func New(o Options) *Bridge {
 	b := &Bridge{
 		nexus: o.Nexus, fort: o.Fort, ready: o.Ready, refresh: o.RefreshServices, dir: o.ConfigDir,
 		listen: strings.TrimSpace(o.Listen), log: o.Log, transport: newExclusive(o.Transport),
-		timing: defaultTiming, minBackoff: minBackoff, cuts: make(chan cutRequest),
+		timing: defaultTiming, minBackoff: minBackoff, cuts: make(chan cutRequest), rescan: make(chan struct{}, 1),
 	}
 	b.shared = newShared(readEnabled(o.ConfigDir), func(s Status) {
 		s.Fort, s.FortName = o.Fort()
@@ -121,6 +123,14 @@ func (b *Bridge) Status() Status {
 	s := b.shared.snapshot()
 	s.Fort, s.FortName = b.fort()
 	return s
+}
+
+// Rescan looks at the devices now, not only at the next poll. It doesn't wait.
+func (b *Bridge) Rescan() {
+	select {
+	case b.rescan <- struct{}{}:
+	default: // one is on its way
+	}
 }
 
 // LeaseOf is the current lease of a registered phone, or nil.

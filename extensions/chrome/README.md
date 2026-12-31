@@ -24,7 +24,9 @@ unpacked** and select `extensions/chrome/dist`.
 | `src/session.ts` | the requests of one session: order, cancel, timeout, stale generations |
 | `src/tab.ts` | the actions, and the gates for navigation and popups |
 | `src/debuggee.ts` | the only place that sends debugger commands, from a fixed list |
+| `src/popup.ts`, `src/popup.css` | the popup, made of stock Voidable with the Aurora theme; its texts are approved, so change none on your own |
+| `src/toolbar.ts` | the dot in the toolbar icon: blue while a shared tab waits for an agent, green while one is connected |
 | `src/page.ts` | functions that run in the page, in an isolated world |
-| `public/` | manifest and popup; its texts are approved, so change none on your own |
+| `public/` | manifest, icons and the popup's markup |
 
 `test/fixtures/` has the contract cases of `Work-Fort/Proto` that apply here.

@@ -1,4 +1,4 @@
-import { For, Show, createEffect, createMemo, createSignal, onSettled, untrack, type Component } from 'solid-js';
+import { For, Show, createEffect, createMemo, createSignal, onCleanup, untrack, type Component } from 'solid-js';
 import type { JSX } from '@solidjs/web';
 import { useLocation, useNavigate, useParams } from '@solidjs/router';
 import {
@@ -11,29 +11,36 @@ import {
 } from '../lib/admin-services';
 import { appLauncherBackend, type LocalAppState, type LocalAppStatus } from '../lib/app-deploy';
 import {
-  CatalogFetchError,
   DEFAULT_HEALTH_PATH,
   appTags,
   compatibilityIssues,
-  fetchCatalog,
-  getCatalogUrl,
   isDelisted,
   tagPopularity,
   type CatalogApp,
-  type ParsedCatalog,
 } from '../lib/app-catalog';
+import {
+  installedFrom,
+  listCatalogSources,
+  readSource,
+  type CatalogSource,
+  type ListedApp,
+  type SourceCatalog,
+} from '../lib/catalog-sources';
 import { catalogInstalls, forgetCatalogInstall, recordCatalogInstall } from '../lib/catalog-installs';
 import { SCOPE_VERSION, SHELL_LIBRARIES } from '../lib/version';
-import { refreshServices, services } from '../stores/services';
+import { isSessionChecked, isSuperAdminSession, refreshServices, services } from '../stores/services';
 import { hostedServices } from '../lib/hosted-services';
 import { addToast } from '../stores/toasts';
 import { voidOn } from '../lib/void-events';
+import { MenuAction, MoreActions } from '../access/parts';
 import AppIcon, { GenericAppIcon } from './app-icon';
-import AppDetailDialog from './app-detail-dialog';
+import AppDetailPage, { AllAppsLink } from './app-detail-page';
+import AppInstallDialog from './app-install-dialog';
 import HostedServices from './hosted-services';
+import AppSources, { SourceDialog } from './app-sources';
 import CustomAppDialog, { type CustomAppInitial } from './custom-app-dialog';
 
-type View = 'catalog' | 'installed' | 'hosted';
+type View = 'catalog' | 'installed' | 'hosted' | 'sources';
 
 const currentVersions = () => ({ scope: SCOPE_VERSION, voidableUi: SHELL_LIBRARIES['@voidable/ui'] });
 
@@ -87,30 +94,41 @@ const CardTags: Component<{ label: string; tags: string[] }> = (props) => {
 };
 
 /**
- * The App Store (`/forts/:fort/apps`): the `catalog.json` v1 browser, the
- * fort's registered apps (Pylon `/api/admin/services`) and the custom app form.
+ * The App Store (`/forts/:fort/apps`): the `catalog.json` v1 browser with a
+ * page for each app (`/forts/:fort/apps/:app`, by its catalog ID), the fort's
+ * registered apps (Pylon `/api/admin/services`) and the custom app form.
  * A non-operator (403) gets the catalog read-only.
  */
 const AppStore: Component = () => {
-  const params = useParams<{ fort: string }>();
+  const params = useParams<{ fort: string; app?: string }>();
   const location = useLocation();
   const navigate = useNavigate();
 
-  // --- Views: `?installed` and `?hosted=[query]` ("See all" in the 9-dot menu), else the catalog ---
+  // --- Views: `?installed`, `?sources` and `?hosted=[query]` ("See all" in the 9-dot menu), else the catalog ---
   const search = createMemo(() => new URLSearchParams(location.search));
   const hostedParam = () => search().get('hosted');
-  const view = (): View => (hostedParam() !== null ? 'hosted' : search().has('installed') ? 'installed' : 'catalog');
+  const searchParam = (key: string) => search().get(key)?.trim() ?? '';
+  /** False for a fort whose Pylon has no list of sources to change. */
+  const [managed, setManaged] = createSignal(true);
+  /** Pylon lets only super admins change the sources; an ordinary admin's changes would fail. */
+  const canChangeSources = () => managed() && isSuperAdminSession();
+  const view = (): View => {
+    if (params.app) return 'catalog';
+    if (hostedParam() !== null) return 'hosted';
+    if (search().has('installed')) return 'installed';
+    return search().has('sources') && (canChangeSources() || !isSessionChecked()) ? 'sources' : 'catalog';
+  };
   const viewPath = (v: View) => `/forts/${params.fort}/apps${v === 'catalog' ? '' : `?${v}=`}`;
-  const show = (v: View) => { if (view() !== v) navigate(viewPath(v)); };
+  const show = (v: View) => { if (view() !== v || params.app) navigate(viewPath(v)); };
 
   // --- Catalog ---
-  const catalogUrl = getCatalogUrl();
-  const [catalog, setCatalog] = createSignal<ParsedCatalog | null>(null);
-  const [catalogError, setCatalogError] = createSignal('');
-  const [catalogLoading, setCatalogLoading] = createSignal(false);
+  /** The fort's sources with their catalogs; null until the fort has listed them. */
+  const [catalogs, setCatalogs] = createSignal<SourceCatalog[] | null>(null);
+  const [sourcesError, setSourcesError] = createSignal('');
+  /** The source being edited, or null for a new one; undefined while the window is closed. */
+  const [editing, setEditing] = createSignal<CatalogSource | null | undefined>(undefined);
   const [query, setQuery] = createSignal('');
   const [category, setCategory] = createSignal('');
-  const [detail, setDetail] = createSignal<CatalogApp | null>(null);
 
   // --- Installed ---
   const [records, setRecords] = createSignal<ServiceRecord[]>([]);
@@ -154,29 +172,49 @@ const AppStore: Component = () => {
     }
   }
 
-  let catalogRequest = 0;
-  async function loadCatalog() {
-    const request = ++catalogRequest;
-    setCatalogLoading(true);
-    setCatalogError('');
+  /** Changes with every load of the sources, so that an older one's answers are dropped. */
+  let sourcesRequest = 0;
+  async function readSources(request: number, sources: CatalogSource[]) {
+    const ids = new Set(sources.map((s) => s.id));
+    setCatalogs((cur) => (cur ?? []).map((c) => (ids.has(c.source.id) ? { source: c.source, apps: [] } : c)));
+    // Each shows as soon as it is there: a slow source doesn't hold up the others.
+    await Promise.all(
+      sources.map(async (source) => {
+        const read = await readSource(source);
+        if (request === sourcesRequest) setCatalogs((cur) => (cur ?? []).map((c) => (c.source.id === source.id ? read : c)));
+      }),
+    );
+  }
+  const readAgain = (sources: CatalogSource[]) => void readSources(sourcesRequest, sources);
+
+  async function loadSources() {
+    const request = ++sourcesRequest;
+    setSourcesError('');
     try {
-      const parsed = await fetchCatalog(catalogUrl);
-      if (request === catalogRequest) setCatalog(parsed);
+      const list = await listCatalogSources(untrack(() => params.fort));
+      if (request !== sourcesRequest) return;
+      setManaged(list.managed);
+      setCatalogs(list.sources.map((source) => ({ source, apps: [] })));
+      await readSources(request, list.sources);
     } catch (e) {
-      if (request !== catalogRequest) return;
-      setCatalog(null);
-      setCatalogError(e instanceof CatalogFetchError ? e.message : 'Could not load the catalog.');
-    } finally {
-      if (request === catalogRequest) setCatalogLoading(false);
+      if (request !== sourcesRequest) return;
+      // Never another catalog instead: the fort decides which ones there are.
+      setCatalogs(null);
+      setSourcesError(errorText(e, 'Could not reach the fort.'));
     }
   }
 
   async function loadRecords() {
+    const fort = untrack(() => params.fort);
+    const current = () => untrack(() => params.fort) === fort;
     setRecordsError('');
     try {
-      setRecords(await listAdminServices(params.fort));
+      const list = await listAdminServices(fort);
+      if (!current()) return;
+      setRecords(list);
       setForbidden(false);
     } catch (e) {
+      if (!current()) return;
       if (e instanceof AdminApiError && e.forbidden) {
         setForbidden(true);
         setRecords([]);
@@ -184,40 +222,57 @@ const AppStore: Component = () => {
         setRecordsError(e instanceof AdminApiError ? e.message : 'Could not reach the fort.');
       }
     } finally {
-      setRecordsLoaded(true);
+      if (current()) setRecordsLoaded(true);
     }
   }
 
-  onSettled(() => {
-    void loadCatalog();
-    void loadRecords().then(loadLocalApps);
-  });
+  // Another fort has its own sources and apps: nothing of the last one stays.
+  createEffect(
+    () => params.fort,
+    (fort) => {
+      setCatalogs(null);
+      setManaged(true);
+      setSetup(null);
+      setEditing(undefined);
+      setRecords([]);
+      setRecordsLoaded(false);
+      setLocalApps([]);
+      setInstalls(catalogInstalls(fort));
+      void loadSources();
+      void loadRecords().then(loadLocalApps);
+    },
+  );
 
-  const apps = () => catalog()?.catalog.apps ?? [];
+  const listed = createMemo(() => (catalogs() ?? []).flatMap((c) => c.apps));
+  const apps = createMemo(() => listed().map((l) => l.app));
+  const failed = createMemo(() => (catalogs() ?? []).filter((c) => c.error !== undefined));
+  const catalogsLoading = () => !sourcesError() && (catalogs() ?? [null]).some((c) => !c?.catalog && c?.error === undefined);
+  const warnings = createMemo(() =>
+    (catalogs() ?? []).flatMap((c) => (c.catalog?.warnings ?? []).map((w) => (catalogs()!.length > 1 ? `${c.source.name}: ${w}` : w))),
+  );
   const categories = createMemo(() => [...new Set(apps().map((a) => a.category))].sort());
   const popularity = createMemo(() => tagPopularity(apps()));
   const filtered = createMemo(() => {
     const q = query().trim().toLowerCase();
     const cat = category();
-    return apps().filter(
-      (a) =>
+    return listed().filter(
+      ({ app: a }) =>
         (!cat || a.category === cat) &&
         (!q || [a.label, a.name, a.tagline, a.description, a.author.name].some((s) => s.toLowerCase().includes(q))),
     );
   });
 
   // --- Delisted apps: only a catalog that loaded cleanly can tell ---
-  const loadedCatalog = () => (catalogLoading() || catalogError() ? null : catalog());
-  /** Every local container was installed from the catalog. */
+  /** Local containers don't say which source they came from: all of them must have loaded, and none list it. */
   const localDelisted = (app: LocalAppStatus) => {
-    const parsed = loadedCatalog();
-    return !!parsed && isDelisted(parsed, { name: app.name });
+    const all = catalogs() ?? [];
+    return all.length > 0 && all.every((c) => !!c.catalog && isDelisted(c.catalog, { name: app.name }));
   };
-  /** A registered service counts only if it is known to come from the current catalog. */
+  /** A registered service counts only if it is known to come from one of the fort's sources. */
   const recordDelisted = (rec: ServiceRecord) => {
-    const parsed = loadedCatalog();
-    const install = installs().find((i) => i.service === rec.id && i.catalog === catalogUrl);
-    return !!parsed && !!install && isDelisted(parsed, install);
+    const install = installs().find((i) => i.service === rec.id);
+    const from = install && (catalogs() ?? []).find((c) => installedFrom(install, c.source));
+    return !!install && !!from?.catalog && isDelisted(from.catalog, install);
   };
   const delistedText = (rec: ServiceRecord | undefined, app: LocalAppStatus | undefined): string => {
     if (app) {
@@ -228,11 +283,45 @@ const AppStore: Component = () => {
     }
     return rec && recordDelisted(rec) ? 'No longer listed in the catalog. It stays registered until you remove it.' : '';
   };
-  const installedNames = createMemo(() => new Set(records().map((r) => r.name).filter(Boolean)));
+  /** Whether an app is installed. The same app of two sources is only the one it was installed from, where that is known. */
+  const isInstalled = ({ app, source }: ListedApp) => {
+    const rec = records().find((r) => r.name === app.name);
+    const install = rec && installs().find((i) => i.service === rec.id);
+    if (!install || installedFrom(install, source)) return !!rec;
+    return !listed().some((l) => l.app.name === app.name && installedFrom(install, l.source));
+  };
 
-  // --- Deep links: `?q=<query>` pre-fills the search, `?install=<id>` opens the app ---
-  const searchParam = (key: string) => search().get(key)?.trim() ?? '';
+  // --- An app's page, and its setup window ---
+  /** An app by its catalog ID, else by its name, in the source `from` or else the first that has it. */
+  const findApp = (id: string | undefined, from: string) => {
+    if (!id) return undefined;
+    const all = from ? listed().filter((l) => l.source.id === from) : listed();
+    return all.find((l) => l.app.id === id) ?? all.find((l) => l.app.name === id);
+  };
+  /** The page's address names the source only when an earlier one has the same app. */
+  const appPath = (entry: ListedApp) => {
+    const path = `/forts/${params.fort}/apps/${encodeURIComponent(entry.app.id)}`;
+    return findApp(entry.app.id, '')?.source.id === entry.source.id ? path : `${path}?source=${encodeURIComponent(entry.source.id)}`;
+  };
+  const detail = createMemo(() => findApp(params.app, searchParam('source')));
+  /** The app being set up: it stays the same one, of the same source, when the catalogs change. */
+  const [setup, setSetup] = createSignal<ListedApp | null>(null);
 
+  let main: HTMLDivElement | undefined;
+  /** How far the catalog was scrolled when an app was opened from it. */
+  let catalogScroll = 0;
+  createEffect(
+    () => params.app && `${params.app}?${searchParam('source')}`,
+    (app, before) => {
+      if (app === before) return;
+      // Back and Forward leave the windows of the page they were opened on.
+      setSetup(null);
+      setCustomApp(null);
+      if (main) main.scrollTop = app ? 0 : catalogScroll;
+    },
+  );
+
+  // --- Deep links: `?q=<query>` pre-fills the search, `?install=<id>` goes on to the app's page (of `&source=<id>`) ---
   createEffect(
     () => searchParam('q'),
     (q) => {
@@ -241,23 +330,14 @@ const AppStore: Component = () => {
   );
 
   createEffect(
-    () => [searchParam('install'), catalog()] as const,
-    ([id, parsed]) => {
-      if (!id || !parsed) return;
-      const app = parsed.catalog.apps.find((a) => a.id === id) ?? parsed.catalog.apps.find((a) => a.name === id);
-      if (app) setDetail(app);
+    () => {
+      const found = findApp(searchParam('install'), searchParam('source'));
+      return found && appPath(found);
+    },
+    (path) => {
+      if (path) navigate(path, { replace: true });
     },
   );
-
-  /** Closes the detail dialog and drops `?install=` so a refresh does not reopen it. */
-  const closeDetail = () => {
-    setDetail(null);
-    const search = new URLSearchParams(location.search);
-    if (!search.has('install')) return;
-    search.delete('install');
-    const rest = search.toString();
-    navigate(`${location.pathname}${rest ? `?${rest}` : ''}`, { replace: true });
-  };
   const connected = (name: string) => services().find((s) => s.name === name)?.connected;
 
   // --- Mutations ---
@@ -278,7 +358,7 @@ const AppStore: Component = () => {
     if (existing) await updateService(params.fort, existing.id, { ...existing, ...spec });
     else await registerService(params.fort, spec);
     addToast('success', `${app.label} installed on Local WorkFort`);
-    closeDetail();
+    setSetup(null);
     await afterChange();
     show('installed');
   }
@@ -345,7 +425,7 @@ const AppStore: Component = () => {
     const source = customApp()?.source;
     if (source) setInstalls(recordCatalogInstall(params.fort, { ...source, service: record.id }));
     setCustomApp(null);
-    closeDetail();
+    setSetup(null);
     addToast('success', `${record.label || record.name || 'App'} ${editing ? 'updated' : 'registered'}`);
     await afterChange();
     show('installed');
@@ -370,7 +450,7 @@ const AppStore: Component = () => {
 
   const registerFromCatalog = (app: CatalogApp, url: string) => {
     setCustomApp({
-      source: { catalog: catalogUrl, id: app.id, name: app.name },
+      source: { catalog: untrack(setup)?.source.url ?? '', id: app.id, name: app.name },
       spec: {
         name: app.name,
         label: app.label,
@@ -380,9 +460,21 @@ const AppStore: Component = () => {
     });
   };
 
+  // --- On a phone the sections are a row that scrolls sideways: the current one stays in view ---
+  // Voidable does this with `scroll-initial-target`, which WebKit doesn't have.
+  let sections: HTMLElement | undefined;
+  const revealSection = () => {
+    // No return value: newer browsers give a promise, which an effect would take for its cleanup.
+    sections?.querySelector('[aria-current="page"]')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+  };
+  /** Counts and web fonts that arrive later make the links wider, and Sources itself comes later. */
+  const sectionSizes = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(revealSection);
+  onCleanup(() => sectionSizes?.disconnect());
+  createEffect(view, revealSection);
+
   /** A section in the sidebar (a row above the page on a phone). */
   const ViewLink: Component<{ view: View; label: string; count?: number; icon: JSX.Element }> = (p) => (
-    <a href={viewPath(p.view)} aria-current={view() === p.view ? 'page' : undefined} data-view-link={p.view}>
+    <a href={viewPath(p.view)} ref={(el) => sectionSizes?.observe(el)} aria-current={view() === p.view ? 'page' : undefined} data-view-link={p.view}>
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
         {p.icon}
       </svg>
@@ -391,6 +483,46 @@ const AppStore: Component = () => {
         <span class="app-store__count">{p.count}</span>
       </Show>
     </a>
+  );
+
+  /** The fort could not say what its sources are. */
+  const SourcesError: Component = () => (
+    <Show when={sourcesError()}>
+      <void-alert color="error" class="app-store__banner" data-sources-error>
+        <void-alert-title>Could not load the app sources</void-alert-title>
+        <void-alert-description>{sourcesError()}</void-alert-description>
+        <void-alert-actions>
+          <void-button variant="outline" ref={voidOn('void-button', 'void-click', () => void loadSources())} data-action="sources-retry">Retry</void-button>
+        </void-alert-actions>
+      </void-alert>
+    </Show>
+  );
+
+  /** What the catalog could not show. */
+  const CatalogError: Component = () => (
+    <>
+      <SourcesError />
+      <Show when={failed().length > 0}>
+        <void-alert color="error" class="app-store__banner" data-catalog-error>
+          <void-alert-title>
+            {failed().length === 1 ? `Could not load ${failed()[0]!.source.name}` : `Could not load ${failed().length} sources`}
+          </void-alert-title>
+          <void-alert-description>
+            <Show when={failed().length > 1} fallback={failed()[0]?.error}>
+              <ul class="app-store__warnings">
+                <For each={failed()}>{(c) => <li>{c.source.name}: {c.error}</li>}</For>
+              </ul>
+            </Show>
+          </void-alert-description>
+          <void-alert-actions>
+            <void-button variant="outline" ref={voidOn('void-button', 'void-click', () => readAgain(failed().map((c) => c.source)))} data-action="catalog-retry">Retry</void-button>
+            <Show when={canChangeSources()}>
+              <void-button variant="outline" ref={voidOn('void-button', 'void-click', () => show('sources'))} data-action="open-sources">Sources</void-button>
+            </Show>
+          </void-alert-actions>
+        </void-alert>
+      </Show>
+    </>
   );
 
   /** An installed app's name, with the badge of a delisted one. */
@@ -408,7 +540,7 @@ const AppStore: Component = () => {
     </Show>
   );
 
-  /** Container status and Start / Stop / Logs / Uninstall of a Local WorkFort app. */
+  /** Container status, Start / Stop, and a menu with Logs and Uninstall, of a Local WorkFort app. */
   const LocalControls: Component<{ app: LocalAppStatus; label: string; record?: ServiceRecord }> = (p) => {
     const view = () => STATE_VIEW[p.app.state] ?? STATE_VIEW.stopped;
     const up = () => p.app.state === 'running' || p.app.state === 'starting' || p.app.state === 'unhealthy';
@@ -428,12 +560,11 @@ const AppStore: Component = () => {
             Stop
           </void-button>
         </Show>
-        <void-button size="sm" variant="ghost" prop:disabled={p.app.state === 'missing'} ref={voidOn('void-button', 'void-click', () => void openLogs(p.app.name, p.label))} data-action="logs">
-          Logs
-        </void-button>
-        <void-button size="sm" variant="ghost" color="error" prop:disabled={disabled()} ref={voidOn('void-button', 'void-click', () => askUninstall(p.app.name, p.label, p.record))} data-action="uninstall">
-          Uninstall
-        </void-button>
+        <MoreActions name={p.label}>
+          <MenuAction value="logs" disabled={p.app.state === 'missing'} onSelect={() => void openLogs(p.app.name, p.label)}>Logs</MenuAction>
+          <void-dropdown-menu-separator />
+          <MenuAction value="uninstall" destructive disabled={disabled()} onSelect={() => askUninstall(p.app.name, p.label, p.record)}>Uninstall</MenuAction>
+        </MoreActions>
       </>
     );
   };
@@ -441,44 +572,52 @@ const AppStore: Component = () => {
   return (
     <void-shell nav="side" class="app-store">
       <void-sidebar aria-label="App Store">
-        <void-nav-links>
+        <void-nav-links ref={(el: HTMLElement) => { sections = el; }}>
           <ViewLink view="catalog" label="Catalog" icon={<><rect x="3" y="3" width="7" height="7" rx="1.5" /><rect x="14" y="3" width="7" height="7" rx="1.5" /><rect x="3" y="14" width="7" height="7" rx="1.5" /><rect x="14" y="14" width="7" height="7" rx="1.5" /></>} />
           <ViewLink view="installed" label="Installed" count={canManage() ? installedCount() : 0} icon={<><circle cx="12" cy="12" r="9" /><path d="m8.5 12.2 2.4 2.4 4.6-5" /></>} />
           <ViewLink view="hosted" label="Hosted services" count={hostedServices().length} icon={<><rect x="3" y="4" width="18" height="7" rx="1.5" /><rect x="3" y="13" width="18" height="7" rx="1.5" /><path d="M7 7.5h.01M7 16.5h.01" /></>} />
+          <Show when={canChangeSources()}>
+            <ViewLink view="sources" label="Sources" icon={<><path d="m12 3 9 5-9 5-9-5z" /><path d="m3 12 9 5 9-5" /><path d="m3 16 9 5 9-5" /></>} />
+          </Show>
         </void-nav-links>
       </void-sidebar>
       {/* Not <main>: the shell's own <main> is around the App Store. */}
-      <div class="app-store__main">
+      <div class="app-store__main" ref={(el) => { main = el; }}>
         <void-page width="full">
-          <void-page-head flush>
-            <h1>App Store</h1>
-            <p data-void-hide="narrow">Browse WorkFort apps and manage the apps registered with {params.fort}.</p>
-            <Show when={canManage()}>
-              <void-actions>
-                <void-button variant="filled" ref={voidOn('void-button', 'void-click', () => setCustomApp({}))} data-action="add-custom">
-                  Add custom app
-                </void-button>
-              </void-actions>
-            </Show>
-          </void-page-head>
+          <Show when={!params.app}>
+            <void-page-head flush>
+              <h1>{view() === 'sources' ? 'Sources' : 'App Store'}</h1>
+              <p data-void-hide="narrow">
+                {view() === 'sources'
+                  ? 'Where this Fort gets its apps. Only Fort admins can change this.'
+                  : `Browse WorkFort apps and manage the apps registered with ${params.fort}.`}
+              </p>
+              <Show when={view() === 'sources' && canChangeSources()}>
+                <void-actions>
+                  <void-button variant="filled" ref={voidOn('void-button', 'void-click', () => setEditing(null))} data-action="add-source">
+                    Add source
+                  </void-button>
+                </void-actions>
+              </Show>
+              <Show when={view() !== 'sources' && canManage()}>
+                <void-actions>
+                  <void-button variant="filled" ref={voidOn('void-button', 'void-click', () => setCustomApp({}))} data-action="add-custom">
+                    Add custom app
+                  </void-button>
+                </void-actions>
+              </Show>
+            </void-page-head>
 
-          <Show when={forbidden()}>
-            <void-alert color="warning" data-forbidden>
-              <void-alert-title>Fort operator permission required to manage apps</void-alert-title>
-              <void-alert-description>You can browse the catalog and generate deploy files. Ask a fort operator to register or remove apps.</void-alert-description>
-            </void-alert>
-          </Show>
-
-          <section aria-label="Catalog" hidden={view() !== 'catalog'} data-view="catalog">
-            <Show when={catalogError()}>
-              <void-alert color="error" class="app-store__banner" data-catalog-error>
-                <void-alert-title>Could not load the catalog</void-alert-title>
-                <void-alert-description>{catalogError()}</void-alert-description>
-                <void-alert-actions>
-                  <void-button variant="outline" ref={voidOn('void-button', 'void-click', () => void loadCatalog())} data-action="catalog-retry">Retry</void-button>
-                </void-alert-actions>
+            <Show when={forbidden()}>
+              <void-alert color="warning" data-forbidden>
+                <void-alert-title>Fort operator permission required to manage apps</void-alert-title>
+                <void-alert-description>You can browse the catalog and generate deploy files. Ask a fort operator to register or remove apps.</void-alert-description>
               </void-alert>
             </Show>
+          </Show>
+
+          <section aria-label="Catalog" hidden={view() !== 'catalog' || !!params.app} data-view="catalog">
+            <CatalogError />
 
             <div class="app-store__toolbar">
               <void-input
@@ -498,24 +637,36 @@ const AppStore: Component = () => {
               </void-select>
             </div>
 
-            <Show when={(catalog()?.warnings.length ?? 0) > 0}>
+            <Show when={warnings().length > 0}>
               <void-alert color="caution" class="app-store__banner" data-catalog-warnings>
                 <void-alert-title>Some catalog entries were skipped</void-alert-title>
                 <void-alert-description>
                   <ul class="app-store__warnings">
-                    <For each={catalog()!.warnings}>{(w) => <li>{w}</li>}</For>
+                    <For each={warnings()}>{(w) => <li>{w}</li>}</For>
                   </ul>
                 </void-alert-description>
               </void-alert>
             </Show>
 
-            <Show when={catalogLoading() && !catalog()}>
+            <Show when={catalogsLoading() && listed().length === 0}>
               <div class="app-store__loading"><void-spinner label="Loading the catalog" /></div>
             </Show>
 
-            <Show when={catalog()}>
+            <Show when={catalogs()?.length === 0}>
+              <void-empty bordered data-no-sources>
+                <h3>No app sources</h3>
+                <p>{canChangeSources() ? 'Add a source to get apps for this Fort.' : 'Ask a Fort admin to add a source.'}</p>
+                <Show when={canChangeSources()}>
+                  <void-actions>
+                    <void-button variant="outline" ref={voidOn('void-button', 'void-click', () => show('sources'))} data-action="open-sources">Sources</void-button>
+                  </void-actions>
+                </Show>
+              </void-empty>
+            </Show>
+
+            <Show when={listed().length > 0 || (catalogs()?.length && !catalogsLoading() && failed().length === 0)}>
               <Show
-                when={apps().length > 0}
+                when={listed().length > 0}
                 fallback={
                   <void-empty bordered data-catalog-empty>
                     <GenericAppIcon size={32} />
@@ -544,16 +695,17 @@ const AppStore: Component = () => {
                 >
                   <void-card-grid class="app-store__grid">
                     <For each={filtered()}>
-                      {(app) => {
+                      {(entry) => {
+                        const { app, source } = entry;
                         const issues = () => compatibilityIssues(app, currentVersions());
                         return (
-                          <void-card variant="bordered" data-catalog-app={app.name}>
+                          <void-card variant="bordered" data-catalog-app={app.name} data-catalog-source={source.id}>
                             <void-card-header>
                               <void-card-title>
                                 <span class="app-store__card-head">
                                   <AppIcon name={app.name} label={app.label} src={app.icon_url} size={52} />
                                   <span class="app-store__card-name">
-                                    <button type="button" onClick={() => setDetail(app)}>{app.label}</button>
+                                    <a link href={appPath(entry)} onClick={() => { catalogScroll = main?.scrollTop ?? 0; }}>{app.label}</a>
                                   </span>
                                   <span class="app-store__card-tagline">{app.tagline}</span>
                                 </span>
@@ -563,7 +715,7 @@ const AppStore: Component = () => {
                               <div class="app-store__card-body">
                                 <div class="app-store__meta">
                                   <span class="app-store__version" data-app-meta>v{app.version.replace(/^v/, '')} by {app.author.name}</span>
-                                  <Show when={installedNames().has(app.name)}>
+                                  <Show when={isInstalled(entry)}>
                                     <void-state color="success" data-app-installed>Installed</void-state>
                                   </Show>
                                   <Show when={issues().length > 0}>
@@ -582,6 +734,41 @@ const AppStore: Component = () => {
               </Show>
             </Show>
           </section>
+
+          <Show when={params.app}>
+            <void-stack gap="group" class="app-page" data-view="app">
+              <AllAppsLink href={viewPath('catalog')} />
+              <Show
+                when={detail()}
+                fallback={
+                  <>
+                    <CatalogError />
+                    <Show when={catalogsLoading()}>
+                      <div class="app-store__loading"><void-spinner label="Loading the catalog" /></div>
+                    </Show>
+                    <Show when={catalogs() && !catalogsLoading() && failed().length === 0}>
+                      <void-empty bordered data-app-unknown>
+                        <h3>App not found</h3>
+                        <p>This app is not in the catalog.</p>
+                      </void-empty>
+                    </Show>
+                  </>
+                }
+              >
+                {(entry) => (
+                  <AppDetailPage
+                    app={entry().app}
+                    source={entry().source.name}
+                    tags={appTags(entry().app, popularity())}
+                    issues={compatibilityIssues(entry().app, currentVersions())}
+                    installed={isInstalled(entry())}
+                    ready={recordsLoaded()}
+                    onInstall={() => setSetup(entry())}
+                  />
+                )}
+              </Show>
+            </void-stack>
+          </Show>
 
           <section aria-label="Installed" hidden={view() !== 'installed'} data-view="installed">
             <Show when={recordsError()}>
@@ -636,12 +823,11 @@ const AppStore: Component = () => {
                               fallback={
                                 <>
                                   <void-state color={connected(rec().name) ? 'success' : 'default'}>{connected(rec().name) ? 'Online' : 'Offline'}</void-state>
-                                  <void-button size="sm" variant="ghost" ref={voidOn('void-button', 'void-click', () => setCustomApp({ record: rec() }))} data-action="edit">
-                                    Edit
-                                  </void-button>
-                                  <void-button size="sm" variant="ghost" color="error" ref={voidOn('void-button', 'void-click', () => setPendingDelete(rec()))} data-action="delete">
-                                    Remove
-                                  </void-button>
+                                  <MoreActions name={label()}>
+                                    <MenuAction value="edit" onSelect={() => setCustomApp({ record: rec() })}>Edit</MenuAction>
+                                    <void-dropdown-menu-separator />
+                                    <MenuAction value="delete" destructive onSelect={() => setPendingDelete(rec())}>Remove</MenuAction>
+                                  </MoreActions>
                                 </>
                               }
                             >
@@ -676,19 +862,55 @@ const AppStore: Component = () => {
               <HostedServices query={hostedParam() ?? ''} />
             </section>
           </Show>
+
+          <Show when={view() === 'sources'}>
+            <section aria-label="Sources" data-view="sources">
+              <SourcesError />
+              <Show
+                when={canChangeSources() && catalogs()}
+                fallback={
+                  <Show when={!sourcesError()}>
+                    <div class="app-store__loading"><void-spinner label="Loading the sources" /></div>
+                  </Show>
+                }
+              >
+                {(list) => (
+                  <AppSources
+                    fort={params.fort}
+                    catalogs={list()}
+                    onEdit={setEditing}
+                    onRefresh={(source) => readAgain([source])}
+                    onChanged={() => void loadSources()}
+                  />
+                )}
+              </Show>
+            </section>
+          </Show>
         </void-page>
       </div>
 
-      <Show when={detail()}>
-        {(app) => (
-          <AppDetailDialog
+      <Show when={canChangeSources() && editing() !== undefined}>
+        <SourceDialog
+          fort={params.fort}
+          source={editing() ?? undefined}
+          onClose={() => setEditing(undefined)}
+          onSaved={() => {
+            setEditing(undefined);
+            void loadSources();
+          }}
+        />
+      </Show>
+
+      <Show when={setup()}>
+        {(entry) => (
+          <AppInstallDialog
             fort={params.fort}
-            app={app()}
+            app={entry().app}
+            source={entry().source}
             open={!customApp()}
-            issues={compatibilityIssues(app(), currentVersions())}
-            installed={installedNames().has(app().name)}
+            installed={isInstalled(entry())}
             canManage={canManage()}
-            onClose={closeDetail}
+            onClose={() => setSetup(null)}
             onRegister={registerFromCatalog}
             onLocalInstalled={installedLocally}
           />

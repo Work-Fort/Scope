@@ -7,6 +7,7 @@ type Svc = {
   ui: boolean;
   route?: string;
   label?: string;
+  icon?: string;
   commands_path?: string;
   ui_hash?: string;
   version?: string;
@@ -134,8 +135,8 @@ describe('/help', () => {
     const res = await executeCommand('/HELP', '');
     expect(res).toMatchObject({ ok: true, kind: 'markdown', title: 'WorkFort commands', shareable: true });
     const body = (res as { body: string }).body;
-    expect(body).toContain('- `/help` — ');
-    expect(body).toContain('- `/armory [query]` — ');
+    expect(body).toContain('- `/help`: ');
+    expect(body).toContain('- `/armory [query]`: ');
     expect(body.match(/^- /gm)).toHaveLength(2);
   });
 });
@@ -203,8 +204,8 @@ describe('/armory', () => {
     // Installed but headless: no open route.
     expect(res.apps[3]).toMatchObject({ status: 'installed' });
     expect('openRoute' in res.apps[3]).toBe(false);
-    expect(res.markdown).toContain('**Notes** — Write things (v0.1.0 · installed)');
-    expect(res.markdown).toContain('**Future**');
+    expect(res.markdown).toContain('**Notes:** Write things (v0.1.0 · installed)');
+    expect(res.markdown).toContain('**Future:**');
     expect(res.markdown).toContain('upgrade required');
     expect(res.markdown).toContain('/forts/home/apps');
   });
@@ -241,6 +242,31 @@ describe('/armory', () => {
     await run();
     spy.mockRestore();
     expect(urls().filter((u) => u === DEFAULT_CATALOG_URL)).toHaveLength(2);
+  });
+
+  it('has the apps of all the fort’s sources, and none of a removed one', async () => {
+    const LIST = '/forts/my%20fort/api/catalog-sources';
+    const first = { id: 'src_1', name: 'One', url: 'https://one.example/catalog.json' };
+    const second = { id: 'src_2', name: 'Two', url: 'http://two.lan/catalog.json' };
+    routes[LIST] = () => json({ catalog_sources: [first, second] });
+    routes[first.url] = () => json(catalogOf([notes, beacon]));
+    routes[second.url] = () => json(catalogOf([beacon]));
+    const armory = async () => {
+      const res = await executeCommand('armory', '', { fort: 'my fort' });
+      if (!res.ok || res.kind !== 'armory') throw new Error(JSON.stringify(res));
+      return res.apps.map((a) => a.installRoute.split('?')[1]);
+    };
+    const all = await armory();
+    expect(all).toEqual([`install=${notes.id}`, `install=${beacon.id}&source=src_1`, `install=${beacon.id}&source=src_2`]);
+    expect(urls()).not.toContain(DEFAULT_CATALOG_URL);
+    // The list is read again each time, the catalogs are not.
+    routes[LIST] = () => json({ catalog_sources: [second] });
+    expect(await armory()).toEqual([`install=${beacon.id}`]);
+    routes[LIST] = () => json({});
+    expect(await armory()).toEqual([]);
+    routes[LIST] = () => json({ error: 'no' }, 503);
+    expect((await executeCommand('armory', '', { fort: 'my fort' })).ok).toBe(false);
+    expect(urls()).not.toContain(DEFAULT_CATALOG_URL);
   });
 
   it('reports an unavailable catalog and does not cache the failure', async () => {
@@ -323,6 +349,30 @@ describe('service command manifests', () => {
     });
     expect(await completeCommand('status', '')).toEqual([]);
   });
+
+  it('exposes the icon key of the owning service as serviceIcon, on bare and prefixed commands', async () => {
+    state.services = [beacon({ icon: 'chat-bubble' }), svc('relay', { icon: 'git-branch', commands_path: '/v1/commands' })];
+    routes[MANIFEST] = manifest([status, { ...status, name: 'ping' }]);
+    routes['/forts/home/api/relay/v1/commands'] = manifest([status]);
+    const icons = (await settledList()).map((c) => [c.name, c.serviceIcon]);
+    expect(icons).toEqual([
+      ['help', undefined],
+      ['armory', undefined],
+      ['beacon:status', 'chat-bubble'],
+      ['ping', 'chat-bubble'],
+      ['relay:status', 'git-branch'],
+    ]);
+  });
+
+  it.each([undefined, '', '<svg/>', 'https://icons.example/beacon.svg', 'Chat Bubble'])(
+    'leaves serviceIcon out when the icon is %j',
+    async (icon) => {
+      state.services = [beacon({ icon })];
+      const declared = (await settledList()).find((c) => c.name === 'status');
+      expect(declared).toMatchObject({ serviceLabel: 'Beacon' });
+      expect(declared).not.toHaveProperty('serviceIcon');
+    },
+  );
 
   it('caches per (fort, service, commands_path, ui_hash || version)', async () => {
     await settledList();
@@ -902,7 +952,7 @@ describe('service command manifests', () => {
     routes[MANIFEST] = manifest([{ ...status, aliases: ['st'] }]);
     await settledList();
     const res = (await executeCommand('help', '')) as { body: string; shareable?: boolean };
-    expect(res.body).toContain('`/status [host]` (alias /st) — Show Beacon status');
+    expect(res.body).toContain('`/status [host]` (alias /st): Show Beacon status');
     expect(res.shareable).toBe(true);
   });
 });

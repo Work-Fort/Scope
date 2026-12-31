@@ -96,39 +96,36 @@ const ShellLayout: Component<{
     <div
       class={['shell-layout', { 'shell-layout--no-sidebar': !props.sidebar }]}
     >
-      <div class="shell-banners">
+      <void-toast-container class="shell-banners" placement="top-center">
         <CriticalAlerts />
         <For each={sortedBanners()}>
           {(banner) => (
-            <div class="shell-banner">
-              <void-alert
-                color={banner.variant}
-                close-on-right-click
-                close-on-swipe
-                close-on-two-finger-tap
-                ref={voidOn('void-alert', 'void-close', () => dismissBanner(banner.key))}
-              >
-                <Show when={banner.details}>
-                  <void-alert-title>{banner.headline}</void-alert-title>
-                </Show>
-                <void-alert-description>
-                  {banner.details ?? banner.headline}
-                </void-alert-description>
-                <Show when={banner.actionLabel && banner.onAction}>
-                  <void-alert-actions>
-                    <void-button size="sm" variant="outline" ref={voidOn('void-button', 'void-click', () => banner.onAction?.())}>
-                      {banner.actionLabel}
-                    </void-button>
-                  </void-alert-actions>
-                </Show>
-                <void-alert-close>
-                  <button type="button" aria-label="Dismiss">&times;</button>
-                </void-alert-close>
-              </void-alert>
-            </div>
+            <void-toast
+              color={banner.variant}
+              duration={0}
+              close-on-right-click
+              close-on-swipe
+              close-on-two-finger-tap
+              ref={voidOn('void-toast', 'void-close', () => dismissBanner(banner.key))}
+            >
+              <Show when={banner.details}>
+                <void-toast-title>{banner.headline}</void-toast-title>
+              </Show>
+              <void-toast-description>{banner.details ?? banner.headline}</void-toast-description>
+              <Show when={banner.actionLabel && banner.onAction}>
+                <void-toast-actions>
+                  <void-button size="sm" variant="outline" ref={voidOn('void-button', 'void-click', () => banner.onAction?.())}>
+                    {banner.actionLabel}
+                  </void-button>
+                </void-toast-actions>
+              </Show>
+              <void-toast-close>
+                <button type="button" aria-label="Dismiss">&times;</button>
+              </void-toast-close>
+            </void-toast>
           )}
         </For>
-      </div>
+      </void-toast-container>
       <NavBar hasSidebar={Boolean(props.sidebar)} />
       <Show when={props.sidebar}>
         <aside

@@ -83,7 +83,7 @@ describe('one tab', () => {
     expect(answers('a')).toEqual([{ request_id: 'a', session_generation: '7', action_ok: { target_origin: SHOP } }]);
     expect(env.chrome.debugger.attach.mock.calls).toEqual([[{ tabId: 1 }, '1.3']]);
     expect(new Set(env.commands.map((c) => c.tabId))).toEqual(new Set([1]));
-    expect(popup.sent.at(-1)).toEqual({ status: 'shared', agent: 'pcb-designer', origin: SHOP });
+    expect(popup.sent.at(-1)).toEqual({ status: 'shared', working: true, agent: 'pcb-designer', origin: SHOP });
   });
 
   it('shares neither a tab in the background nor a page of the browser', async () => {
@@ -92,7 +92,7 @@ describe('one tab', () => {
     await shareTab(1);
     expect(env.chrome.debugger.attach).not.toHaveBeenCalled();
     expect(sent('share')).toEqual([]);
-    expect(popup.sent.at(-1)).toEqual({ status: 'idle' });
+    expect(popup.sent.at(-1)).toEqual({ status: 'failed' });
   });
 
   it('does not take a second tab', async () => {
@@ -119,6 +119,97 @@ describe('one tab', () => {
     await tick();
     expect([...env.attached]).toEqual([]);
     expect(env.stored).toEqual({});
+  });
+});
+
+describe('a tab that could not be shared', () => {
+  const refuse = () => env.chrome.debugger.attach.mockRejectedValueOnce(new Error('Another debugger is already attached'));
+
+  it('is told to the popup, and to nobody else', async () => {
+    refuse();
+    await shareTab();
+    expect(popup.sent.at(-1)).toEqual({ status: 'failed' });
+    expect(sent('share')).toEqual([]);
+    expect(sent('share_ended')).toEqual([]);
+    expect(env.stored).toEqual({});
+    expect(env.dots).toEqual([null]);
+    expect(openPopup().sent).toEqual([{ status: 'idle' }]);
+  });
+
+  it('is let go when the debugger fails after it was attached', async () => {
+    env.page.override = (c) => {
+      if (c === 'Fetch.enable') throw new Error('gone');
+      return undefined;
+    };
+    await shareTab();
+    expect(popup.sent.at(-1)).toEqual({ status: 'failed' });
+    expect([...env.attached]).toEqual([]);
+  });
+
+  it('can be shared with the next press', async () => {
+    refuse();
+    await shareTab();
+    await shareTab();
+    expect(popup.sent.at(-1)).toEqual({ status: 'shared', working: false, agent: '', origin: SHOP });
+    popup.onMessage.fire({ stop: true });
+    await tick();
+    expect(popup.sent.at(-1)).toEqual({ status: 'idle' });
+  });
+
+  it('is forgotten when the desktop app goes away', async () => {
+    refuse();
+    await shareTab();
+    host.onDisconnect.fire();
+    expect(popup.sent.at(-1)).toEqual({ status: 'disconnected' });
+  });
+});
+
+describe('the dot in the toolbar', () => {
+  const BLUE = '#60a5fa';
+  const GREEN = '#4ade80';
+
+  it('is blue while the tab waits for an agent, green while one is there, and goes when sharing stops', async () => {
+    expect(env.dots).toEqual([null]);
+    await shareTab();
+    expect(env.dots).toEqual([null, BLUE]);
+    popup.onDisconnect.fire(); // the popup is closed from here on
+    await startSession();
+    expect(env.dots).toEqual([null, BLUE, GREEN]);
+    say({ session_end: { share_id: shareId, session_generation: '7' } });
+    await tick();
+    expect(env.dots).toEqual([null, BLUE, GREEN, BLUE]);
+    await startSession('8');
+    copilot.debuggerDetached({ tabId: 1 }, 'canceled_by_user');
+    await tick();
+    expect(env.dots).toEqual([null, BLUE, GREEN, BLUE, GREEN, null]);
+  });
+
+  it.each<[string, () => void]>([
+    ['the tab is closed', () => copilot.tabRemoved(1)],
+    ['the desktop app goes away', () => host.onDisconnect.fire()],
+    ['the user stops', () => popup.onMessage.fire({ stop: true })],
+  ])('goes when %s', async (_, end) => {
+    await shareTab();
+    await startSession();
+    end();
+    await tick();
+    expect(env.dots.at(-1)).toBeNull();
+  });
+
+  it('ends as the last state when they change faster than it is drawn', async () => {
+    await shareTab();
+    say({ session_start: { share_id: shareId, session_generation: '7', agent_name: 'a', policy: policy() } });
+    popup.onMessage.fire({ stop: true });
+    await tick();
+    expect(env.dots.at(-1)).toBeNull();
+    expect(env.dots).not.toContain(GREEN);
+  });
+
+  it('of a worker that has ended is removed by the next one', async () => {
+    await shareTab();
+    new Copilot();
+    await tick();
+    expect(env.dots.at(-1)).toBeNull();
   });
 });
 
@@ -318,7 +409,7 @@ describe('other websites', () => {
     say({ session_end: { share_id: shareId, session_generation: '7' } });
     asks('https://other.example/');
     expect(did('Fetch.continueRequest')).toEqual([{ requestId: 'F1' }]);
-    expect(popup.sent.at(-1)).toEqual({ status: 'shared', agent: '', origin: SHOP });
+    expect(popup.sent.at(-1)).toEqual({ status: 'shared', working: false, agent: '', origin: SHOP });
   });
 });
 
@@ -544,7 +635,7 @@ describe('the desktop app', () => {
     await shareTab();
     popup.onDisconnect.fire();
     expect(host.disconnected).toBe(false);
-    expect(openPopup().sent).toEqual([{ status: 'shared', agent: '', origin: SHOP }]);
+    expect(openPopup().sent).toEqual([{ status: 'shared', working: false, agent: '', origin: SHOP }]);
   });
 
   it('is not running when it does not say hello, or speaks another version', async () => {

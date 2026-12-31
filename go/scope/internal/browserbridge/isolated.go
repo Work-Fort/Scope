@@ -4,6 +4,7 @@ package browserbridge
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -116,6 +117,16 @@ type Browser struct {
 	cleanup   func() error
 	closeOnce sync.Once
 	closeErr  error
+}
+
+// downloads makes the directory for downloads. It is in the profile, so that it is
+// as private, and deleted with it.
+func (b *Browser) downloads() (string, error) {
+	dir := filepath.Join(b.Profile, "Downloads")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		return "", fmt.Errorf("make the download directory: %w", err)
+	}
+	return dir, nil
 }
 
 // Close ends the browser and deletes its profile. Closing the pipe asks Chrome to

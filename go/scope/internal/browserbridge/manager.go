@@ -76,13 +76,13 @@ func New(ctx context.Context, o Options) (*Manager, error) {
 }
 
 // Attach opens a new browser for a grant, at address, or at the grant's first
-// website when that is empty.
+// website when that is empty. A grant without a website starts on an empty page.
 func (m *Manager) Attach(ctx context.Context, grantID, address string) (*Session, error) {
 	grant, err := m.Grants.Get(grantID)
 	if err != nil {
 		return nil, err
 	}
-	if address == "" {
+	if address == "" && len(grant.Origins) > 0 {
 		address = grant.Origins[0] + "/"
 	}
 	place := &live{}
@@ -99,7 +99,7 @@ func (m *Manager) Attach(ctx context.Context, grantID, address string) (*Session
 	if err != nil {
 		return nil, err
 	}
-	s, browser, t, err := m.open(ctx, grantID, address)
+	s, browser, t, err := m.open(ctx, grant, address)
 	if err != nil {
 		m.leave(grantID, place)
 		return nil, err
@@ -139,7 +139,8 @@ func (m *Manager) Attach(ctx context.Context, grantID, address string) (*Session
 	return s, nil
 }
 
-func (m *Manager) open(ctx context.Context, grantID, address string) (*Session, *Browser, *tab, error) {
+func (m *Manager) open(ctx context.Context, grant Grant, address string) (*Session, *Browser, *tab, error) {
+	grantID := grant.ID
 	if err := m.Grants.attach(grantID); err != nil {
 		return nil, nil, nil, err
 	}
@@ -147,7 +148,15 @@ func (m *Manager) open(ctx context.Context, grantID, address string) (*Session, 
 	if err != nil {
 		return nil, nil, nil, err
 	}
+	var downloads string
+	if grant.AllowDownloads {
+		if downloads, err = browser.downloads(); err != nil {
+			return nil, nil, nil, errors.Join(err, browser.Close())
+		}
+	}
 	t, err := openTab(ctx, browser.transport, tabPolicy{
+		downloads: downloads,
+
 		origin:  func(o string) bool { return m.Grants.allowsOrigin(grantID, o) },
 		popup:   func(o string) bool { return m.Grants.allowsPopup(grantID, o) },
 		file:    func(id, o string) (string, error) { return m.files.resolve(grantID, id, o) },
@@ -156,8 +165,10 @@ func (m *Manager) open(ctx context.Context, grantID, address string) (*Session, 
 	if err != nil {
 		return nil, nil, nil, errors.Join(err, browser.Close())
 	}
+	if address != "" {
+		_, err = t.perform(ctx, &Request{Action: &browserv1.BrowserBridgeRequest_Navigate{Navigate: &browserv1.BrowserNavigateAction{Url: address}}})
+	}
 	// A page that redirects elsewhere waits for the owner; the session is open.
-	_, err = t.perform(ctx, &Request{Action: &browserv1.BrowserBridgeRequest_Navigate{Navigate: &browserv1.BrowserNavigateAction{Url: address}}})
 	if _, held := t.heldNow(); err != nil && !held {
 		t.shut()
 		return nil, nil, nil, errors.Join(err, browser.Close())

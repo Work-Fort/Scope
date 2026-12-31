@@ -16,11 +16,13 @@ import {
 } from './protocol';
 import { ActionError, Session } from './session';
 import { SharedTab, type ApprovedFile } from './tab';
+import { Toolbar } from './toolbar';
 
 /** What the popup shows. */
 export type View =
-  | { status: 'connecting' | 'disconnected' | 'idle' }
-  | { status: 'shared'; agent: string; origin: string };
+  | { status: 'connecting' | 'disconnected' | 'idle' | 'failed' }
+  /** `working`: an agent is connected. `agent` is its name, '' if it has sent none. */
+  | { status: 'shared'; working: boolean; agent: string; origin: string };
 
 /** What the popup asks for. */
 export type PopupRequest = { share: number } | { stop: true };
@@ -53,11 +55,16 @@ export class Copilot {
   private greeted = false;
   private helloTimer: ReturnType<typeof setTimeout> | undefined;
   private share: Share | null = null;
+  /** The popup whose tab could not be shared. */
+  private failed: chrome.runtime.Port | null = null;
+  private readonly toolbar = new Toolbar();
   private readonly transfers = new Map<string, Transfer>();
   /** Whatever must be over before another tab can be shared. */
   private settled: Promise<unknown>;
 
   constructor() {
+    // The browser keeps the icon of a worker that has ended.
+    this.toolbar.show(null);
     // A worker that has ended can't go on with its tab: let go of it.
     this.settled = chrome.storage.session
       .get(ATTACHED)
@@ -77,32 +84,37 @@ export class Copilot {
     this.popups.add(port);
     port.onDisconnect.addListener(() => {
       this.popups.delete(port);
+      if (this.failed === port) this.failed = null;
       this.rest();
     });
     port.onMessage.addListener((m: PopupRequest) => {
-      if ('share' in m) void this.start(m.share);
+      if ('share' in m) void this.start(m.share, port);
       else if ('stop' in m) this.end('USER_STOPPED');
     });
     this.connect();
-    port.postMessage(this.view());
+    port.postMessage(this.view(port));
   }
 
-  private view(): View {
-    if (this.share) return { status: 'shared', agent: this.share.agent, origin: this.share.origin };
+  private view(popup: chrome.runtime.Port): View {
+    const { share } = this;
+    if (share) return { status: 'shared', working: share.session !== null, agent: share.agent, origin: share.origin };
     if (!this.host) return { status: 'disconnected' };
+    if (this.failed === popup) return { status: 'failed' };
     return { status: this.greeted ? 'idle' : 'connecting' };
   }
 
   private show(): void {
-    const view = this.view();
-    for (const popup of this.popups) popup.postMessage(view);
+    for (const popup of this.popups) popup.postMessage(this.view(popup));
+    if (!this.share) this.toolbar.show(null);
+    else this.toolbar.show(this.share.session ? 'working' : 'waiting');
   }
 
   // Sharing
 
   /** The user pressed the button for this tab. */
-  private async start(tabId: number): Promise<void> {
+  private async start(tabId: number, popup: chrome.runtime.Port): Promise<void> {
     if (this.share || !this.greeted) return;
+    this.failed = null;
     const share: Share = {
       id: crypto.randomUUID(),
       session: null,
@@ -127,7 +139,10 @@ export class Copilot {
       await share.tab.open();
     } catch {
       // Not `end`: the desktop app doesn't know of it yet.
-      if (this.share === share) this.share = null;
+      if (this.share === share) {
+        this.share = null;
+        if (this.popups.has(popup)) this.failed = popup;
+      }
       await this.letGo(share);
       return;
     }

@@ -56,44 +56,13 @@
     "content";
 }
 
-/* Shell banners (update ready, service disconnected, conflicts) float as
-   cards over the top of the screen instead of taking a grid row, so showing
-   or dismissing one never moves the nav bar or the app below it (#scope#1270).
-   Above the mobile sidebar (105) and the text zoom
-   HUD (120); below Voidable modals (300) and toasts (400). Only the cards take
-   pointer events: the space around them stays usable. */
+/* Shell banners (update ready, service disconnected, conflicts) and critical
+   alerts are toasts that stay, at the top centre. They float in the top layer,
+   so showing or dismissing one never moves the nav bar or the app below it
+   (#scope#1270). Only their place is set here: below a phone's status bar. */
 .shell-banners {
-  position: fixed;
-  top: calc(env(safe-area-inset-top, 0px) + var(--void-space-3, 0.75rem));
-  left: calc(env(safe-area-inset-left, 0px) + var(--void-space-3, 0.75rem));
-  right: calc(env(safe-area-inset-right, 0px) + var(--void-space-3, 0.75rem));
-  z-index: 200;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: var(--void-space-2, 0.5rem);
-  pointer-events: none;
-}
-
-.shell-banners:empty {
-  display: none;
-}
-
-/* The stock alert's tint is translucent, so each one lies on a card of the page's
-   colour: the app below must not show through its text. */
-.shell-banner {
-  box-sizing: border-box;
-  width: 100%;
-  max-width: 34rem;
-  pointer-events: auto;
-  border-radius: var(--void-radius-md);
-  background: var(--void-color-page, var(--void-color-bg));
-  box-shadow: var(--void-shadow-lg);
+  margin-top: env(safe-area-inset-top, 0px);
   overflow-wrap: anywhere;
-}
-
-.shell-banner:empty {
-  display: none;
 }
 
 .critical-alert__more {
@@ -1017,14 +986,6 @@ void-nav-bar {
   border-top: 1px solid var(--void-color-border);
 }
 
-.notification-controls--inline {
-  padding: var(--void-space-md);
-  border: 1px solid var(--void-color-border);
-  border-radius: var(--void-radius-md);
-  background: var(--void-color-bg-elevated);
-  max-width: 420px;
-}
-
 .notification-controls__times {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1388,9 +1349,6 @@ void-nav-bar {
   margin-top: var(--void-space-md);
   mask-image: linear-gradient(to bottom, #000 50%, transparent);
 }
-.loading-view__rows void-skeleton {
-  background: var(--void-color-bg-active);
-}
 .loading-view__row {
   display: flex;
   align-items: center;
@@ -1431,27 +1389,15 @@ void-nav-bar {
   text-decoration: underline;
 }
 
-/* Service Status */
+/* Service Status: `void-page` brings the page's edges and spacing. */
 .service-status {
-  padding: var(--void-space-lg);
-  max-width: 800px;
   overflow-y: auto;
   flex: 1;
   min-height: 0;
 }
-
-@media (max-width: 640px) {
-  .service-status {
-    padding: var(--void-space-md);
-  }
-}
-.service-status__title {
-  font-size: var(--void-text-xl);
-  margin-bottom: var(--void-space-xs);
-}
-.service-status__subtitle {
+.service-status__note {
+  margin: 0;
   color: var(--void-color-text-muted);
-  margin-bottom: var(--void-space-lg);
 }
 .service-status__table {
   width: 100%;
@@ -1471,11 +1417,6 @@ void-nav-bar {
 .service-status__name {
   color: var(--void-color-text-muted);
   font-family: var(--void-font-mono);
-}
-.service-status__indicator {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--void-space-xs);
 }
 
 /* --- Text zoom HUD indicator --- */
@@ -1757,6 +1698,42 @@ void-nav-bar {
 .app-store__row-delisted {
   color: var(--void-color-warning);
 }
+/* The Sources page (`app-sources.tsx`): a frame around the rows, with lines only between them. */
+.app-sources {
+  --void-card-padding: 0;
+  --void-rows-rule-edge: 0;
+}
+.app-sources void-row {
+  padding-inline: var(--void-space-5);
+}
+.app-sources__count {
+  margin-inline-end: var(--void-space-3);
+}
+.app-sources__url,
+.app-sources__count {
+  color: var(--void-color-text-muted);
+  font-size: var(--void-text-sm);
+}
+.app-sources__url {
+  overflow-wrap: anywhere;
+}
+/* From a fixed place near the middle, so the window grows downwards when the warning appears. */
+.source-dialog::part(surface) {
+  margin-block: max(var(--void-space-4), 50dvh - 11rem) auto;
+}
+.source-dialog {
+  --void-rule-head: 0;
+}
+.source-dialog__warning {
+  display: flex;
+  gap: var(--void-space-3);
+  margin: 0;
+  font-size: var(--void-text-sm);
+}
+.source-dialog__warning > svg {
+  flex-shrink: 0;
+  color: var(--void-color-warning);
+}
 .app-icon {
   display: inline-flex;
   align-items: center;
@@ -1793,8 +1770,7 @@ void-nav-bar {
   gap: var(--void-space-md);
   flex-wrap: wrap;
 }
-.custom-app-form__probe-result,
-.app-detail__meta {
+.custom-app-form__probe-result {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr));
   gap: var(--void-space-xs) var(--void-space-lg);
@@ -1802,13 +1778,11 @@ void-nav-bar {
   flex: 1;
   font-size: var(--void-text-sm);
 }
-.custom-app-form__probe-result dt,
-.app-detail__meta dt {
+.custom-app-form__probe-result dt {
   color: var(--void-color-text-muted);
   font-size: var(--void-text-xs);
 }
-.custom-app-form__probe-result dd,
-.app-detail__meta dd {
+.custom-app-form__probe-result dd {
   margin: 0;
   color: var(--void-color-text);
   overflow-wrap: anywhere;
@@ -1826,37 +1800,12 @@ void-nav-bar {
   gap: var(--void-space-sm);
   flex-wrap: wrap;
 }
-.app-detail__description {
-  margin: 0;
-  color: var(--void-color-text);
-}
 .app-detail__mono {
   font-family: var(--void-font-mono);
   font-size: var(--void-text-xs);
 }
-.app-detail__commands {
-  display: flex;
-  flex-direction: column;
-  gap: var(--void-space-xs);
-}
-.app-detail__command-list {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--void-space-xs) var(--void-space-lg);
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-.app-detail__command {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--void-space-xs);
-  min-width: 0;
-  font-size: var(--void-text-sm);
-}
-.app-detail__command-description {
-  color: var(--void-color-text-muted);
-  overflow-wrap: anywhere;
+.app-detail__image {
+  --void-description-list-rule-edge: none;
 }
 .app-detail__heading {
   font-size: var(--void-text-md, var(--void-text-sm));
@@ -1880,6 +1829,125 @@ void-nav-bar {
   gap: var(--void-space-md);
   flex-wrap: wrap;
 }
+/* An app's page. Only layout: its parts are Voidable's own, set through their public tokens. */
+.app-page__back {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  gap: var(--void-space-2);
+  min-height: var(--void-control-height-sm);
+  color: var(--void-color-text-secondary);
+  text-decoration: none;
+}
+.app-page__back svg {
+  margin-inline-start: calc(-1 * var(--void-space-1));
+}
+.app-page__back:hover {
+  color: var(--void-color-text);
+}
+.app-page__head {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--void-space-5);
+}
+.app-page__icon {
+  display: inline-flex;
+}
+.app-page__title {
+  overflow-wrap: anywhere;
+}
+.app-page__title h1,
+.app-page__title p {
+  margin: 0;
+}
+.app-page__title p {
+  margin-top: var(--void-space-1);
+  color: var(--void-color-text-secondary);
+}
+.app-page__actions {
+  display: flex;
+  align-items: center;
+  gap: var(--void-space-4);
+}
+.app-page__description {
+  max-width: 40rem;
+  overflow-wrap: anywhere;
+}
+.app-page__commands {
+  display: grid;
+  grid-template-columns: minmax(5.75rem, max-content) minmax(0, 1fr);
+  gap: var(--void-space-5) 0;
+  margin: 0;
+}
+.app-page__commands > div {
+  display: grid;
+  grid-template-columns: subgrid;
+  grid-column: 1 / -1;
+  align-items: baseline;
+}
+.app-page__commands dt {
+  padding-inline-end: var(--void-space-4);
+  font-family: var(--void-font-mono);
+}
+.app-page__commands dd {
+  margin: 0;
+  color: var(--void-color-text-secondary);
+  overflow-wrap: anywhere;
+}
+/* Lines without rules between them; a value stays beside its label. */
+.app-page__info {
+  --void-rows-rule: none;
+  --void-rows-rule-edge: none;
+  --void-rows-label-width: 4.5rem;
+  --void-rows-padding: var(--void-space-3);
+}
+.app-page__label {
+  color: var(--void-color-text-secondary);
+}
+.app-page__info a {
+  color: var(--void-color-accent);
+  text-decoration: none;
+}
+.app-page__info a:hover {
+  text-decoration: underline;
+}
+.app-page__values {
+  /* The rest of the row: many tags wrap beside their label, not below it. */
+  flex: 100 1 0;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: center;
+  gap: var(--void-space-1) var(--void-space-4);
+}
+.app-page__values--tags {
+  gap: var(--void-space-2);
+}
+
+@media (max-width: 48rem) {
+  /* More room between the parts than in the catalog. */
+  .app-page {
+    --void-gap-group: var(--void-space-6);
+  }
+  .app-page__head {
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: var(--void-space-5) var(--void-space-4);
+  }
+  /* <AppIcon> writes its size on the element. */
+  .app-page__icon .app-icon {
+    width: 64px !important;
+    height: 64px !important;
+  }
+  /* The button is as wide as the page. */
+  .app-page__actions {
+    grid-column: 1 / -1;
+    flex-direction: column;
+    align-items: stretch;
+  }
+}
+
 @media (max-width: 48rem) {
   .app-store__main {
     --void-gap-group: var(--void-space-4);
@@ -1887,6 +1955,12 @@ void-nav-bar {
   .app-store__toolbar {
     gap: var(--void-space-3);
     margin-bottom: var(--void-space-4);
+  }
+  .app-sources void-row {
+    padding-inline: var(--void-space-4);
+  }
+  .app-sources__count {
+    margin-inline-end: 0;
   }
   .app-store__grid {
     --void-card-grid-gap: var(--void-space-4);

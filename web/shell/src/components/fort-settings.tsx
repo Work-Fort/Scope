@@ -26,7 +26,7 @@ import { forgetPreferences } from '../lib/preferences';
 import { voidOn } from '../lib/void-events';
 import { fortName, isAdminSession } from '../stores/services';
 import { addToast } from '../stores/toasts';
-import { Button, Search } from '../access/parts';
+import { Button, MenuAction, MoreActions, Search } from '../access/parts';
 import { showsFortNotices } from '../lib/fort-notices';
 import FortNoticeSettings from './fort-notices';
 
@@ -214,25 +214,17 @@ const FortSettings: Component = () => {
                     </Button>
                   </Show>
                   <Show when={canManageForts()}>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      label={`Rename ${nameOf(f())}`}
-                      onPress={() => { setNewName(nameOf(f())); setRenaming(f().name); }}
-                    >
-                      Rename
-                    </Button>
-                    <Show when={f().signed_in}>
-                      <Button size="sm" variant="ghost" label={`Sign out of ${nameOf(f())}`} disabled={busy()} onPress={() => void signOut(f())}>
-                        Sign out
-                      </Button>
-                    </Show>
-                    {/* Local WorkFort has data on this computer, and settings of its own. */}
-                    <Show when={f().name !== LOCAL_FORT}>
-                      <Button size="sm" label={`Remove ${nameOf(f())}`} disabled={busy()} onPress={() => setRemoving(f())}>
-                        Remove
-                      </Button>
-                    </Show>
+                    <MoreActions name={nameOf(f())}>
+                      <MenuAction value="rename" onSelect={() => { setNewName(nameOf(f())); setRenaming(f().name); }}>Rename</MenuAction>
+                      <Show when={f().signed_in}>
+                        <MenuAction value="sign-out" disabled={busy()} onSelect={() => void signOut(f())}>Sign out</MenuAction>
+                      </Show>
+                      {/* Local WorkFort has data on this computer, and settings of its own. */}
+                      <Show when={f().name !== LOCAL_FORT}>
+                        <void-dropdown-menu-separator />
+                        <MenuAction value="remove" destructive disabled={busy()} onSelect={() => setRemoving(f())}>Remove</MenuAction>
+                      </Show>
+                    </MoreActions>
                   </Show>
                 </void-actions>
               </Show>

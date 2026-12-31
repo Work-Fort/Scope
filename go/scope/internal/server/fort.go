@@ -61,10 +61,28 @@ func (s *Server) fortAPI(w http.ResponseWriter, r *http.Request, fort, rest stri
 		if allow(w, r, "POST") {
 			s.tracked(w, func(w http.ResponseWriter) *domain.ProxyError { return s.launchApp(w, r, fort) })
 		}
+	case rest == "previews":
+		if allow(w, r, "POST") {
+			s.tracked(w, func(w http.ResponseWriter) *domain.ProxyError { return s.openPreview(w, r, fort) })
+		}
+	case strings.HasPrefix(rest, "previews/"):
+		if allow(w, r, "DELETE") {
+			s.tracked(w, func(w http.ResponseWriter) *domain.ProxyError {
+				return s.endPreview(w, r, fort, strings.TrimPrefix(rest, "previews/"))
+			})
+		}
 	case rest == "admin/services" || strings.HasPrefix(rest, "admin/services/"):
 		s.tracked(w, func(w http.ResponseWriter) *domain.ProxyError {
 			return s.adminServices(w, r, fort, strings.TrimPrefix(rest, "admin"))
 		})
+	case rest == "catalog-sources":
+		if allow(w, r, "GET") {
+			s.tracked(w, func(w http.ResponseWriter) *domain.ProxyError {
+				return s.pylon(w, r, fort, "/api/catalog-sources", "", nil, nil)
+			})
+		}
+	case rest == "admin/catalog-sources" || strings.HasPrefix(rest, "admin/catalog-sources/"):
+		s.tracked(w, func(w http.ResponseWriter) *domain.ProxyError { return s.adminCatalogSources(w, r, fort, rest) })
 	case rest == "admin/telemetry" || rest == "admin/update-notices":
 		if allow(w, r, "GET", "PATCH") {
 			s.tracked(w, func(w http.ResponseWriter) *domain.ProxyError { return s.adminSetting(w, r, fort, "/api/"+rest) })
@@ -353,22 +371,54 @@ func (s *Server) adminServices(w http.ResponseWriter, r *http.Request, fort, res
 // adminSetting passes on one of the fort's opt-in settings, usage telemetry or
 // update notices, which Pylon keeps and lets only operators read and change.
 func (s *Server) adminSetting(w http.ResponseWriter, r *http.Request, fort, path string) *domain.ProxyError {
-	var header http.Header
-	var body []byte
-	if r.Method == http.MethodPatch {
-		if !s.ownPage(r) {
-			foreign(w)
-			return nil
-		}
-		if !isJSON(r.Header) {
-			http.Error(w, "send application/json", http.StatusUnsupportedMediaType)
-			return nil
-		}
-		var ok bool
-		if body, ok = httpx.ReadBody(w, r); !ok {
-			return nil
-		}
-		header = http.Header{"Content-Type": {"application/json"}}
+	header, body, ok := s.ownChange(w, r)
+	if !ok {
+		return nil
 	}
 	return s.pylon(w, r, fort, path, "", header, body)
+}
+
+// adminCatalogSources passes on a change of the fort's app sources. Pylon keeps
+// the list and lets only super admins change it.
+func (s *Server) adminCatalogSources(w http.ResponseWriter, r *http.Request, fort, rest string) *domain.ProxyError {
+	id, one := strings.CutPrefix(rest, "admin/catalog-sources/")
+	methods := []string{"GET", "POST"}
+	if one {
+		if !isServiceRef(id) {
+			http.Error(w, "invalid source id", http.StatusBadRequest)
+			return nil
+		}
+		methods = []string{"GET", "PATCH", "DELETE"}
+	}
+	if !allow(w, r, methods...) {
+		return nil
+	}
+	header, body, ok := s.ownChange(w, r)
+	if !ok {
+		return nil
+	}
+	return s.pylon(w, r, fort, "/api/"+rest, "", header, body)
+}
+
+// ownChange reads the JSON of a change, which only Scope's own page may make. A
+// GET has none, and neither has a DELETE. Not ok: it has answered.
+func (s *Server) ownChange(w http.ResponseWriter, r *http.Request) (header http.Header, body []byte, ok bool) {
+	if r.Method == http.MethodGet || r.Method == http.MethodHead {
+		return nil, nil, true
+	}
+	if !s.ownPage(r) {
+		foreign(w)
+		return nil, nil, false
+	}
+	if r.Method == http.MethodDelete {
+		return nil, nil, true
+	}
+	if !isJSON(r.Header) {
+		http.Error(w, "send application/json", http.StatusUnsupportedMediaType)
+		return nil, nil, false
+	}
+	if body, ok = httpx.ReadBody(w, r); !ok {
+		return nil, nil, false
+	}
+	return http.Header{"Content-Type": {"application/json"}}, body, true
 }

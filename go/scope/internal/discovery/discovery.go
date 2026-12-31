@@ -42,6 +42,7 @@ type Discovery struct {
 
 	mu       sync.RWMutex
 	services []domain.TrackedService
+	previews string // see PreviewSource
 	hosted   map[string]hosted
 }
 
@@ -59,6 +60,13 @@ func (d *Discovery) Services() []domain.TrackedService {
 	return slices.Clone(d.services)
 }
 
+// PreviewSource is the CSP source of the fort's previews that its Pylon declared last, or "".
+func (d *Discovery) PreviewSource() string {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	return d.previews
+}
+
 // Set replaces the services and reports whether that changed anything.
 func (d *Discovery) Set(services []domain.TrackedService) bool {
 	d.mu.Lock()
@@ -73,6 +81,7 @@ func (d *Discovery) Clear() {
 	d.Set(nil)
 	d.mu.Lock()
 	clear(d.hosted)
+	d.previews = ""
 	d.mu.Unlock()
 }
 
@@ -167,6 +176,9 @@ func (d *Discovery) catalog(ctx context.Context, f domain.Fort, token string) ([
 	if err != nil {
 		return fail("unreadable answer", err)
 	}
+	d.mu.Lock()
+	d.previews = wire.PreviewSource(o)
+	d.mu.Unlock()
 	return services, domain.DiscoveryOK, ""
 }
 

@@ -49,8 +49,8 @@ export function installInputs(app: CatalogApp, inputs: DeployInputs) {
 export function createLocalAppBackend(invoke: Invoke = invokeHost): AppLauncherBackend {
   const call = wrap(invoke);
   return {
-    launch: (app, inputs) =>
-      call<{ url: string }>('local_app_install', { spec: installSpec(app), inputs: installInputs(app, inputs) }),
+    launch: (app, inputs, source) =>
+      call<{ url: string }>('local_app_install', { spec: installSpec(app), inputs: installInputs(app, inputs), source }),
     oidcContext: () => call<FortOidcContext>('local_app_oidc_context'),
     pickDirectory: (title) => call<string | null>('local_pick_directory', { title: title ?? null }),
     list: () => call<LocalAppStatus[]>('local_app_list'),

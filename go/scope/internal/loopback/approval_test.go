@@ -14,8 +14,8 @@ import (
 
 func approval(t *testing.T) client {
 	web := fstest.MapFS{"index.html": {Data: []byte("shell")}, "sudo-approval.html": {Data: []byte("review")},
-		"assets/a.js": {Data: []byte("let a")}, "assets/worker.js": {Data: []byte("let w")}, "secret.txt": {Data: []byte("no")}}
-	s, err := StartApproval(ApprovalPage(web), func(_ context.Context, command string, _ json.RawMessage) (any, error) { return command, nil }, "answer")
+		"assets/a.js": {Data: []byte("let a")}, "assets/worker.js": {Data: []byte("let w")}, "secret.txt": {Data: []byte("no")}, "new-browser.html": {Data: []byte("another window's")}}
+	s, err := StartApproval(ApprovalPage(web, "sudo-approval.html"), func(_ context.Context, command string, _ json.RawMessage) (any, error) { return command, nil }, "answer")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -28,7 +28,7 @@ func TestApprovalPage(t *testing.T) {
 	c := approval(t)
 	for path, want := range map[string]string{
 		"/": "review", "/assets/a.js": "let a",
-		"/index.html": "", "/secret.txt": "", "/assets/": "", "/assets/../secret.txt": "",
+		"/index.html": "", "/new-browser.html": "", "/secret.txt": "", "/assets/": "", "/assets/../secret.txt": "",
 		"/forts/home/api/flow/v1/x": "", "/ws/shell": "", "/api/forts": "",
 	} {
 		resp := c.do("GET", path, "", c.good())

@@ -112,6 +112,7 @@ async function openSettings(page: Page, scheme: 'light' | 'dark'): Promise<void>
       ],
     }),
     '/hive/v1/me/devices/adb/B/grants': () => ({ owner: 'kazw', kind: 'adb', serial: 'B' }),
+    '/hive/v1/me/devices/browser/bgr_1/grants': () => ({ owner: 'kazw', kind: 'browser', serial: 'bgr_1' }),
     '/hive/v1/me/devices/serial/10c4%3Aea60%3AAB12/grants': () => ({ owner: 'kazw', kind: 'serial', serial: '10c4:ea60:AB12' }),
   };
   await page.route(
@@ -274,3 +275,30 @@ test.describe('narrow window, allow-list', () => {
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   });
 });
+
+for (const scheme of ['light', 'dark'] as const) {
+  test(`opens the app's window for a new browser (${scheme})`, async ({ page }) => {
+    // Only this app has the command.
+    await page.addInitScript(() => {
+      let boot: any;
+      Object.defineProperty(window, '__WORKFORT_HOST__', {
+        configurable: true, get: () => boot,
+        set: (b) => { boot = { ...b, capabilities: [...b.capabilities, 'new_browser_open'] }; },
+      });
+    });
+    await openSettings(page, scheme);
+    await page.evaluate((status) => (window as any).__host.emit('workfort://device-bridge-status', status), {
+      ...STATUS, devices: [STATUS.devices[3], phone('bgr_1', 'Isolated browser', { local_id: 'browser:bgr_1', kind: 'browser' })],
+    });
+    await expect(page.getByRole('heading', { name: 'Browsers for agents' })).toBeVisible();
+    await expect(access(page, 'bgr_1', 'browser')).toContainText('None. Only you can use this browser.');
+    const button = page.getByRole('button', { name: 'New browser' });
+    // As high as Voidable's normal button, not its small one.
+    expect((await button.boundingBox())!.height).toBeGreaterThanOrEqual(30);
+    await button.scrollIntoViewIfNeeded();
+    await shot(page, `new-browser-0-settings-${scheme}`);
+    await button.click();
+    const calls = await page.evaluate(() => (window as any).__host.calls.filter((c: any) => c.cmd.startsWith('new_browser')).map((c: any) => c.cmd));
+    expect(calls).toEqual(['new_browser_open']);
+  });
+}

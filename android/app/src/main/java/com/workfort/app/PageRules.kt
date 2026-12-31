@@ -48,6 +48,13 @@ object PageRules {
 
     fun isOwn(origin: String, url: String): Boolean = parse(url)?.let { isOwn(origin, it) } ?: false
 
+    /**
+     * A frame of the page may also show a preview, at the one origin that Go names. The window
+     * never goes there. [preview] is "" when there is none.
+     */
+    fun isPreviewFrame(preview: String, url: String, mainFrame: Boolean): Boolean =
+        !mainFrame && preview.isNotEmpty() && isOwn(preview, url)
+
     private fun isOwn(origin: String, uri: URI): Boolean =
         uri.rawUserInfo == null && "${uri.scheme}://${uri.rawAuthority}" == origin
 

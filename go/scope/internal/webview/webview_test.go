@@ -40,6 +40,17 @@ func TestNavigation(t *testing.T) {
 			t.Errorf("%q: allowed %v", address, got)
 		}
 	}
+	const preview = "http://pv-4567.localhost:40002"
+	if o.navigate(preview + "/") {
+		t.Error("a preview's address without a preview server")
+	}
+	o.Page.PreviewOrigin = preview
+	for address, want := range map[string]bool{preview + "/a": true, origin + "/": true, "http://pv-4567.localhost:40003/": false,
+		"http://pv-9999.localhost:40002/": false, "https://example.com/": false} {
+		if got := o.navigate(address); got != want {
+			t.Errorf("with previews, %q: allowed %v", address, got)
+		}
+	}
 }
 
 // Text from outside can't end the script it is put in.

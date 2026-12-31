@@ -15,6 +15,7 @@
 //     either: the engines take a script for a click, WebView2 for seconds after each
 //     script that native code runs. The shell sends the links that the user clicks
 //     to its server's open_external_url;
+//     A frame may also show the page's previews, at the one origin that its server names;
 //   - opens no further windows, and gets no permission: clipboard reading, camera,
 //     microphone, location, notifications;
 //   - keeps cookies and storage in memory, or in a folder that ends with it;
@@ -93,7 +94,8 @@ func owns(origin, address string) bool {
 // navigate decides about a navigation of the window or a frame.
 func (o Options) navigate(address string) (allow bool) {
 	// What an empty frame starts with. It has the page's rights and no more.
-	return owns(o.Page.Origin, address) || address == "about:blank" || address == "about:srcdoc"
+	// The previews' server answers a frame only: a window that asks stays where it is.
+	return owns(o.Page.Origin, address) || owns(o.Page.PreviewOrigin, address) || address == "about:blank" || address == "about:srcdoc"
 }
 
 func quote(v any) string {

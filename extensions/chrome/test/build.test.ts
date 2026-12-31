@@ -60,6 +60,14 @@ describe('the zip for the Chrome Web Store', () => {
     expect(names.filter((name) => !name.endsWith('/')).sort()).toEqual([
       'THIRD-PARTY-NOTICES.txt',
       'background.js',
+      'fonts/inter-cyrillic-ext-wght-normal.woff2',
+      'fonts/inter-cyrillic-wght-normal.woff2',
+      'fonts/inter-extra-wght-normal.woff2',
+      'fonts/inter-greek-ext-wght-normal.woff2',
+      'fonts/inter-greek-wght-normal.woff2',
+      'fonts/inter-latin-ext-wght-normal.woff2',
+      'fonts/inter-latin-wght-normal.woff2',
+      'fonts/inter-vietnamese-wght-normal.woff2',
       'icons/128.png',
       'icons/32.png',
       'manifest.json',
@@ -67,6 +75,14 @@ describe('the zip for the Chrome Web Store', () => {
       'popup.html',
       'popup.js',
     ]);
+  });
+
+  it('has the licenses of what the popup is made of', () => {
+    const notices = readFileSync(join(extension, 'dist/THIRD-PARTY-NOTICES.txt'), 'utf8');
+    for (const name of ['@voidable/theme (MIT)', '@voidable/ui (MIT)', 'lit (BSD-3-Clause)', '@fontsource-variable/inter (OFL-1.1)']) {
+      expect(notices).toContain(`\n${name}\n`);
+    }
+    expect(notices).toContain('SIL OPEN FONT LICENSE');
   });
 
   it('comes with its checksum', () => {
