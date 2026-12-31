@@ -6,7 +6,7 @@
 
 // Every package ships THIRD-PARTY-NOTICES.txt (packaging/README.md). It has the license texts of
 // - the Go modules that a released program links, on any system, and Go itself;
-// - the npm packages with a module in the shell's build, workers included.
+// - the npm packages with a module or a file, such as a font, in the shell's build, workers included.
 // Nothing else: no build tools, no tests, no libraries of the Android app outside Go.
 //
 //   mise run check:third-party-notices            check
@@ -125,7 +125,10 @@ async function npmPackages(go) {
     name: 'collect-modules',
     generateBundle(_, bundle) {
       for (const out of Object.values(bundle)) {
-        if (out.type !== 'chunk') continue;
+        if (out.type !== 'chunk') {
+          for (const file of out.originalFileNames) if (/node_modules/.test(file)) ids.add(path.resolve(SHELL, file));
+          continue;
+        }
         for (const id of out.moduleIds) {
           ids.add(id);
           const grammar = /[\\/]([\w-]+)\.grammar\.js$/.exec(id)?.[1];
@@ -169,7 +172,7 @@ async function npmPackages(go) {
     found.set(`${name} ${version}`, new Set(files));
   }
   // Else this looks in the wrong places.
-  for (const name of ['solid-js', '@voidable/highlight', '@shikijs/engine-javascript', 'vite']) {
+  for (const name of ['solid-js', '@voidable/highlight', '@shikijs/engine-javascript', '@fontsource-variable/jetbrains-mono', 'vite']) {
     if (![...found.keys()].some((k) => k.startsWith(`${name} `))) throw new Error(`${name} isn't in the build`);
   }
   if (!grammars.has('shellscript')) throw new Error('no grammars in the build');
