@@ -146,6 +146,9 @@ type Policy struct {
 	Capabilities    Capabilities   `json:"capabilities,omitempty"`
 	ApprovedOrigins []string       `json:"approved_origins,omitempty"`
 	Files           []ApprovedFile `json:"files,omitempty"`
+	// AllowAnyOrigin lets the tab, and what would be a popup, go to every http and https
+	// website without asking. Files still go only to their own websites.
+	AllowAnyOrigin bool `json:"allow_any_origin,omitempty"`
 }
 
 // ApprovedFile is a file by its opaque ID, with the websites that may get it.
@@ -360,7 +363,9 @@ func (p *Policy) refusal(fileID, origin string) string {
 	return ""
 }
 
-func (p *Policy) approves(origin string) bool { return slices.Contains(p.ApprovedOrigins, origin) }
+func (p *Policy) approves(origin string) bool {
+	return slices.Contains(p.ApprovedOrigins, origin) || p.AllowAnyOrigin && isOrigin(origin)
+}
 
 func (p Policy) clone() Policy {
 	p.Capabilities = slices.Clone(p.Capabilities)

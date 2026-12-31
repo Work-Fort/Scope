@@ -38,7 +38,7 @@ describe('requests', () => {
     const all = [1, 2, 3, 4, 5, 6, 7, 8, 9];
     const ran: string[] = [];
     const performer: Performer = { perform: async (r) => (ran.push(r.requestId), []) };
-    const s = new Session(7n, { capabilities: all, approvedOrigins: [], files: new Map() }, performer, (r) => sent.push(r));
+    const s = new Session(7n, { capabilities: all, approvedOrigins: [], allowAnyOrigin: false, files: new Map() }, performer, (r) => sent.push(r));
     s.receive(fromJson(BrowserBridgeRequestSchema, body as unknown as JsonValue));
     await settle();
     expect(ran).toEqual(want ? [] : ['r-1']);
@@ -90,7 +90,7 @@ describe('sessions', () => {
       switch (step.op) {
         case 'open': {
           const { capabilities } = fromJson(BrowserCapabilitiesSchema, { capabilities: c.capabilities });
-          const policy = { capabilities, approvedOrigins: c.approved_origins, files: new Map() };
+          const policy = { capabilities, approvedOrigins: c.approved_origins, allowAnyOrigin: false, files: new Map() };
           session = new Stepped(BigInt(step.session_generation!), policy, performer, send, undefined, c.max_waiting);
           break;
         }

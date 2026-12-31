@@ -99,6 +99,11 @@ website, a popup or a file needs the user's approval. The approvals exist in Go 
 become commands of the main page, as every service's interface can call those. Until
 then a step to another website stays blocked, and no isolated browser can be set up.
 
+The user can also allow every `http` and `https` website for a shared tab
+(`sharedTabs.ApproveAnyOrigin`), until the share ends. What waits for an approval then
+goes on at once, and a popup opens in the same tab. Other schemes and addresses with a
+password are still refused, and a file still goes only to its own websites.
+
 A grant for an isolated Chrome allows the listed websites only, and no downloads. The
 owner can choose otherwise when making it (`browserbridge.NewGrant`); each choice is
 kept with the grant and ends when it is revoked:

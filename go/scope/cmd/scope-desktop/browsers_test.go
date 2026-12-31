@@ -558,6 +558,96 @@ func TestASharedTabOverTheBridge(t *testing.T) {
 	x.quiet()
 }
 
+func TestASharedTabForEveryWebsite(t *testing.T) {
+	b := runningApp(t)
+	x := share(t)
+	f := newFort(t, b)
+	id := f.device(true)
+	_, _, start := x.begin(f)
+	if start.Policy.AllowAnyOrigin {
+		t.Fatal("allowed without the user")
+	}
+	path := filepath.Join(t.TempDir(), "board.txt")
+	if err := os.WriteFile(path, []byte("gerber"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// The user allows them all while a step waits.
+	x.say(&nativemessaging.Blocked{ShareID: "s1", BlockID: "b1", Kind: nativemessaging.BlockPopup, Origin: pay, URL: pay})
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(time.Millisecond) {
+		if _, waits := b.tabs.Blocked(id); waits {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("nothing waits")
+		}
+	}
+	if err := b.tabs.ApproveAnyOrigin(id); err != nil {
+		t.Fatal(err)
+	}
+	if p := hears[*nativemessaging.PolicyChange](x).Policy; !p.AllowAnyOrigin || len(p.ApprovedOrigins) != 1 || len(p.Capabilities) != len(tabCapabilities) {
+		t.Fatalf("%+v", p)
+	}
+	if _, waits := b.tabs.Blocked(id); waits {
+		t.Error("it still waits")
+	}
+	if err := b.tabs.Decide(id, "b1", true); !errors.Is(err, nativemessaging.ErrNoBlock) {
+		t.Error(err)
+	}
+
+	// It holds with later approvals and in the next session.
+	if _, err := b.tabs.ApproveFile(id, path, shop); err != nil {
+		t.Fatal(err)
+	}
+	if p := hears[*nativemessaging.PolicyChange](x).Policy; !p.AllowAnyOrigin || len(p.Files) != 1 || len(p.Files[0].Origins) != 1 || p.Files[0].Origins[0] != shop {
+		t.Fatalf("%+v", p)
+	}
+	f.revoke()
+	hears[*nativemessaging.SessionEnd](x)
+	c, _, start := x.begin(f)
+	if !start.Policy.AllowAnyOrigin {
+		t.Fatalf("%+v", start.Policy)
+	}
+
+	// It ends with the share.
+	x.ends(uint64(start.SessionGeneration), browserbridge.CodeCancelled, nativemessaging.UserStopped)
+	var end *browserbridge.Error
+	if _, err := c.Receive(); !errors.As(err, &end) || end.Code != browserbridge.CodeCancelled {
+		t.Error(err)
+	}
+	f.device(false)
+	if err := b.tabs.ApproveAnyOrigin(id); !errors.Is(err, nativemessaging.ErrNoShare) {
+		t.Error(err)
+	}
+	x.say(&nativemessaging.Share{ShareID: "s2", TargetOrigin: shop})
+	f.device(true)
+	f.open()
+	if s := hears[*nativemessaging.SessionStart](x); s.ShareID != "s2" || s.Policy.AllowAnyOrigin || len(s.Policy.Files) != 0 {
+		t.Fatalf("%+v", s)
+	}
+}
+
+// The bridge can be about to tell of a step when the user allows every website.
+func TestABlockThatCrossesWithAnApproval(t *testing.T) {
+	s := newSharedTabs(filepath.Join(t.TempDir(), "generation"), nil)
+	x := &extension{tabs: s}
+	x.bridge = nativemessaging.NewBridge(nil, nil, x, x)
+	x.Shared(nativemessaging.Share{ShareID: "s1", TargetOrigin: shop})
+	tab, step := x.shared(), nativemessaging.Blocked{ShareID: "s1", BlockID: "b1", Origin: pay}
+	x.Blocked(step)
+	if _, waits := s.Blocked(tab.id); !waits {
+		t.Error("it doesn't wait")
+	}
+	// The bridge has no such share, but the choice is made before it is asked.
+	if err := s.ApproveAnyOrigin(tab.id); !errors.Is(err, nativemessaging.ErrNoShare) {
+		t.Error(err)
+	}
+	x.Blocked(step)
+	if _, waits := s.Blocked(tab.id); waits {
+		t.Error("it waits for nobody")
+	}
+}
+
 func TestHowASharedTabEnds(t *testing.T) {
 	for name, x := range map[string]struct {
 		end  func(x *chrome, b *browsers, id string, generation uint64)
