@@ -19,6 +19,15 @@ export function itemLabel(item: SharedItem): string {
   return item.folder ? `${item.files} ${item.files === 1 ? 'file' : 'files'}, ${size}` : size;
 }
 
+const LETTERS = new Intl.Segmenter();
+
+/** A name in two parts. When it is too long, the window cuts the first part off, so the ending stays visible. */
+export function nameParts(name: string): [start: string, end: string] {
+  const letters = Array.from(LETTERS.segment(name), (l) => l.segment);
+  const at = Math.max(0, letters.length - 10);
+  return [letters.slice(0, at).join(''), letters.slice(at).join('')];
+}
+
 /** `a`, `a and b`, or `a, b and c`. */
 export function listLabel(names: string[]): string {
   return names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;

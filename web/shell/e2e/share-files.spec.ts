@@ -119,8 +119,8 @@ for (const scheme of ['dark', 'light'] as const) {
   });
 }
 
-test('scrolls the list after six rows, and cuts long names off', async ({ page }) => {
-  const name = `${'a-long-name-'.repeat(12)}.pdf`;
+test('ends a long list in the middle of a row, and cuts long names in the middle', async ({ page }) => {
+  const name = `${'a-long-name-'.repeat(12)}2026.pdf`;
   const items = Array.from({ length: 9 }, (_, i) => ({ ...FILES[0], id: `bfile_${i}`, name: i ? `file-${i}.pdf` : name }));
   await open(page, { ...EMPTY, sharing: true, items, origins: ['https://shop.example', 'https://pay.example'] });
   await fits(page);
@@ -128,17 +128,29 @@ test('scrolls the list after six rows, and cuts long names off', async ({ page }
   const list = page.getByRole('list');
   const box = (await list.boundingBox())!;
   const rows = await page.getByRole('listitem').all();
-  const sixth = (await rows[5].boundingBox())!;
   const seventh = (await rows[6].boundingBox())!;
-  expect(sixth.y + sixth.height).toBeLessThanOrEqual(box.y + box.height);
-  expect(seventh.y).toBeGreaterThanOrEqual(box.y + box.height - 2);
+  expect(Math.abs(seventh.y + seventh.height / 2 - (box.y + box.height))).toBeLessThanOrEqual(2);
+  await expect(page.getByRole('heading', { name: 'Files and folders 9' })).toBeVisible();
   const long = page.getByTitle(name);
-  expect(await long.evaluate((e) => e.scrollWidth > e.clientWidth && getComputedStyle(e).textOverflow)).toBe('ellipsis');
+  const [start, end] = await long.locator('span').all();
+  expect(await start.evaluate((e) => e.scrollWidth > e.clientWidth && getComputedStyle(e).textOverflow)).toBe('ellipsis');
+  await expect(end).toHaveText('e-2026.pdf');
+  const [nameBox, endBox] = [(await long.boundingBox())!, (await end.boundingBox())!];
+  expect(endBox.x + endBox.width).toBeLessThanOrEqual(nameBox.x + nameBox.width + 1);
+  // A short name is whole.
+  expect(await page.getByTitle('file-1.pdf').locator('span').first().evaluate((e) => e.scrollWidth - e.clientWidth)).toBeLessThanOrEqual(0);
   expect(await list.evaluate((e) => e.scrollWidth - e.clientWidth)).toBeLessThanOrEqual(0);
   await rows[8].scrollIntoViewIfNeeded();
   await expect(rows[8]).toBeInViewport();
   await rows[0].scrollIntoViewIfNeeded();
   await shot(page, 'share-files-3-many');
+});
+
+test('shows six rows whole, without scrolling', async ({ page }) => {
+  await open(page, { ...EMPTY, items: Array.from({ length: 6 }, (_, i) => ({ ...FILES[0], id: `bfile_${i}` })) });
+  await expect(page.getByRole('listitem')).toHaveCount(6);
+  await fits(page);
+  expect(await page.getByRole('list').evaluate((e) => e.scrollHeight - e.clientHeight)).toBe(0);
 });
 
 test('saves an empty list to stop sharing the files', async ({ page }) => {

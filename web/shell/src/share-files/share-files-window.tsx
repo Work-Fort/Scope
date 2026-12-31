@@ -7,7 +7,7 @@ import { websiteLabel } from '../new-browser/website';
 import {
   FILES_CHANGED, addFiles, addFolder, cancelFiles, fitShareFiles, getFiles, removeItem, saveFiles, type SharedFiles,
 } from './api';
-import { itemLabel, listLabel } from './size';
+import { itemLabel, listLabel, nameParts } from './size';
 
 /** How long after a change the window follows the height of its content. Later the user may have sized it. */
 const FIT_MS = 1000;
@@ -114,14 +114,20 @@ const ShareFilesWindow: Component = () => {
             </header>
 
             <section>
-              <h2 id="share-files-list">Files and folders</h2>
+              <h2 id="share-files-list">
+                Files and folders
+                <Show when={!empty()}>{' '}<span class="share-files__count">{files()!.items.length}</span></Show>
+              </h2>
               <Show when={!empty()}>
                 <ul class="share-files__list" aria-labelledby="share-files-list" tabindex={files()!.items.length > 6 ? 0 : undefined}>
                   <For each={files()!.items} keyed={(i) => i.id}>
                     {(item) => (
                       <li class="share-files__item">
                         <Icon name={item().folder ? 'folder' : 'file'} />
-                        <span class="share-files__name" title={item().name}>{item().name}</span>
+                        <span class="share-files__name" title={item().name} dir="auto">
+                          <span>{nameParts(item().name)[0]}</span>
+                          <span>{nameParts(item().name)[1]}</span>
+                        </span>
                         <span class="share-files__size">{itemLabel(item())}</span>
                         <Button
                           variant="ghost" size="sm" label={`Remove ${item().name}`} disabled={busy()}

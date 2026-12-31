@@ -65,7 +65,7 @@
   --row: 3rem;
 
   box-sizing: border-box;
-  max-height: calc(6 * var(--row) + 7px); /* six rows with their lines */
+  max-height: calc(6.5 * var(--row) + 8px); /* ends in the middle of the seventh row, so people see that there is more */
   margin: 0;
   padding: 0;
   overflow-y: auto;
@@ -93,11 +93,26 @@
 }
 
 .share-files__name {
+  display: flex;
   flex: 1;
   min-width: 0;
+  white-space: pre;
+}
+
+/* Only the start of a long name is cut off. */
+.share-files__name > :first-child {
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
+}
+
+.share-files__name > :last-child {
+  flex-shrink: 0;
+}
+
+.share-files__count {
+  margin-inline-start: var(--void-space-1, 0.25rem);
+  color: var(--void-color-text-secondary);
+  font-size: var(--void-text-sm);
 }
 
 .share-files__size {

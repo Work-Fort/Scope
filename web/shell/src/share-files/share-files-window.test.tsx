@@ -4,7 +4,7 @@ import { flush } from 'solid-js';
 import { render } from '@solidjs/web';
 import '@voidable/ui';
 import type { SharedFiles, SharedItem } from './api';
-import { itemLabel, listLabel, sizeLabel } from './size';
+import { itemLabel, listLabel, nameParts, sizeLabel } from './size';
 
 const app = vi.hoisted(() => ({
   getFiles: vi.fn(), fitShareFiles: vi.fn(), addFiles: vi.fn(), addFolder: vi.fn(), removeItem: vi.fn(), saveFiles: vi.fn(), cancelFiles: vi.fn(),
@@ -89,6 +89,7 @@ describe('ShareFilesWindow', () => {
     app.addFiles.mockResolvedValue(FILLED);
     await press('Add files');
     expect(app.addFolder).toHaveBeenCalledWith('tab_1');
+    expect(text('h2')).toBe('Files and folders 2');
     expect(texts('.share-files__name')).toEqual(['Product photos', 'logo.png']);
     expect(texts('.share-files__size')).toEqual(['48 files, 31 MB', '84 KB']);
     expect([...document.querySelectorAll('.share-files__item > svg')].map((s) => s.getAttribute('data-icon'))).toEqual(['folder', 'file']);
@@ -97,6 +98,7 @@ describe('ShareFilesWindow', () => {
     app.removeItem.mockResolvedValue({ ...EMPTY, items: [LOGO] });
     await press('Remove Product photos');
     expect(app.removeItem).toHaveBeenCalledWith('tab_1', 'bfolder_1');
+    expect(text('h2')).toBe('Files and folders 1');
     expect(texts('.share-files__name')).toEqual(['logo.png']);
     await press('Share files');
     expect(app.saveFiles).toHaveBeenCalledWith('tab_1', false);
@@ -159,4 +161,11 @@ it('writes sizes as people read them', () => {
   expect(itemLabel({ ...FOLDER, files: 1 })).toBe('1 file, 31 MB');
   expect(itemLabel({ ...FOLDER, files: 0, bytes: 0 })).toBe('0 files, 0 KB');
   expect(listLabel(['a', 'b', 'c'])).toBe('a, b and c');
+});
+
+it('keeps the ending of a name apart, without breaking letters up', () => {
+  expect(nameParts('')).toEqual(['', '']);
+  expect(nameParts('logo.png')).toEqual(['', 'logo.png']);
+  expect(nameParts('a-long-name.pdf')).toEqual(['a-lon', 'g-name.pdf']);
+  expect(nameParts('photo 👩‍👩‍👧23456.pdf')).toEqual(['photo ', '👩‍👩‍👧23456.pdf']);
 });
