@@ -25,8 +25,9 @@ type shelf struct {
 	*fileShare
 	t *testing.T
 
-	mainThread sync.Mutex
+	mainThread sync.Mutex // whoever has it is the main thread
 	state      sync.Mutex
+	posted     []func() // for the main thread, in the order they came
 	open       bool
 	fronts     int
 	told       int // of a change, without coming to the front
@@ -42,11 +43,15 @@ func newShelf(t *testing.T, tabs *sharedTabs) *shelf {
 		f()
 	}
 	s.fileShare = &fileShare{tabs: func() *sharedTabs { return tabs }, theme: func(context.Context) string { return "light" },
+		// Like webview.Do: later, and in order. Whichever goroutine is first takes the oldest.
 		main: func(f func()) {
+			with(func() { s.posted = append(s.posted, f) })
 			go func() {
 				s.mainThread.Lock()
 				defer s.mainThread.Unlock()
-				f()
+				var next func()
+				with(func() { next, s.posted = s.posted[0], s.posted[1:] })
+				next()
 			}()
 		},
 		show: func(front bool) error {
