@@ -72,6 +72,7 @@ describe('the zip for the Chrome Web Store', () => {
       'icons/16.png',
       'icons/32.png',
       'icons/48.png',
+      'icons/popup-48.png',
       'manifest.json',
       'popup.css',
       'popup.html',
