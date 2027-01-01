@@ -50,7 +50,7 @@ type Proxy interface {
 	// Forward passes r on. It returns an error when the backend gave no answer; the
 	// caller has one either way.
 	Forward(w http.ResponseWriter, r *http.Request, t domain.ProxyTarget) *domain.ProxyError
-	// WebSocket connects the caller to t until one side ends.
+	// WebSocket connects the caller to t until one side or r's context ends.
 	WebSocket(w http.ResponseWriter, r *http.Request, t domain.ProxyTarget, service string)
 	// Relay passes r and its answer on for a page that isn't trusted, WebSockets too,
 	// until r's context ends. No cookie goes either way.

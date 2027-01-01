@@ -5,7 +5,6 @@ package server
 import (
 	"context"
 	"io"
-	"log/slog"
 	"net/http"
 	"net/url"
 	"slices"
@@ -105,7 +104,7 @@ func (s *Server) tracked(w http.ResponseWriter, f func(http.ResponseWriter) *dom
 	if err := f(rec); err != nil {
 		failed = true
 		if err.Cause != nil {
-			slog.Warn("proxy: "+err.Text, "error", err.Cause)
+			s.log().Warn("proxy: "+err.Text, "error", err.Cause)
 		}
 	}
 }
@@ -304,7 +303,7 @@ func (s *Server) tokenSettings(w http.ResponseWriter, r *http.Request, fort stri
 	}
 	f, err := s.Lookup(r.Context(), fort)
 	if err != nil {
-		fail(w, err)
+		s.fail(w, err)
 		return
 	}
 	var issuer, keys string
@@ -312,7 +311,7 @@ func (s *Server) tokenSettings(w http.ResponseWriter, r *http.Request, fort stri
 		ctx, cancel := context.WithTimeout(r.Context(), signInTimeout)
 		defer cancel()
 		if issuer, keys, err = s.TokenSettings(ctx, f.PylonURL()); err != nil {
-			slog.Warn("token settings not found", "fort", fort, "error", err)
+			s.log().Warn("token settings not found", "fort", fort, "error", err)
 			httpx.Refuse(w, http.StatusBadGateway, "the fort doesn't answer")
 			return
 		}

@@ -5,6 +5,7 @@ package passport
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"io"
@@ -18,9 +19,17 @@ import (
 )
 
 // Client verifies sessions. It keeps nothing.
-type Client struct{ http *http.Client }
+type Client struct {
+	Log  *slog.Logger // nil: slog.Default()
+	http *http.Client
+}
 
-func New() *Client { return &Client{netx.Client(15 * time.Second)} }
+func New() *Client { return &Client{http: netx.Client(15 * time.Second)} }
+
+func (c *Client) log() *slog.Logger { return cmp.Or(c.Log, slog.Default()) }
+
+// CloseIdle closes the connections that no request uses.
+func (c *Client) CloseIdle() { c.http.CloseIdleConnections() }
 
 // ask sends the caller's cookie along. status 0: no usable answer.
 func (c *Client) ask(ctx context.Context, url, cookie string, out any) (status int) {
@@ -31,7 +40,7 @@ func (c *Client) ask(ctx context.Context, url, cookie string, out any) (status i
 	req.Header.Set("Cookie", cookie)
 	resp, err := c.http.Do(req)
 	if err != nil {
-		slog.Warn("sign-in service unreachable", "error", err)
+		c.log().Warn("sign-in service unreachable", "error", err)
 		return 0
 	}
 	defer resp.Body.Close()
@@ -74,7 +83,7 @@ func (c *Client) Token(ctx context.Context, signIn, cookie string) (string, erro
 		return answer.Token, nil
 	}
 	if status != 0 {
-		slog.Warn("token exchange failed", "status", status)
+		c.log().Warn("token exchange failed", "status", status)
 	}
 	if status == 0 || status >= 500 {
 		return "", domain.ErrUnavailable
@@ -93,12 +102,12 @@ func (c *Client) SignOut(ctx context.Context, signIn, cookie string) error {
 	req.Header.Set("Origin", (&url.URL{Scheme: req.URL.Scheme, Host: req.URL.Host}).String())
 	resp, err := c.http.Do(req)
 	if err != nil {
-		slog.Warn("sign-in service unreachable", "error", err)
+		c.log().Warn("sign-in service unreachable", "error", err)
 		return domain.ErrUnavailable
 	}
 	resp.Body.Close()
 	if resp.StatusCode/100 != 2 && resp.StatusCode != http.StatusUnauthorized {
-		slog.Warn("sign-out failed at the sign-in service", "status", resp.StatusCode)
+		c.log().Warn("sign-out failed at the sign-in service", "status", resp.StatusCode)
 		return domain.ErrUnavailable
 	}
 	return nil

@@ -5,7 +5,6 @@ package server
 import (
 	"context"
 	"errors"
-	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
@@ -115,7 +114,7 @@ func (s *Server) streams(ctx context.Context, u *user) {
 		}
 		for name, url := range wanted {
 			if _, ok := running[name]; !ok {
-				slog.Info("subscribing to notifications", "service", name)
+				s.log().Info("subscribing to notifications", "service", name)
 				sub, cancel := context.WithCancel(ctx)
 				running[name] = stream{url, cancel}
 				wg.Go(func() { s.follow(sub, u, name, url) })
@@ -195,7 +194,7 @@ func (s *Server) stream(ctx context.Context, u *user, service, url string) {
 	_, err := s.Notifications(store).Subscribe(ctx, service, url, domain.Subscription{Token: token, Since: since, Moved: func(cursor int64) {
 		// Also when ctx has ended: this is how coming back avoids a replay.
 		if err := store.UpdateNotificationCursor(context.WithoutCancel(ctx), fort, service, cursor); err != nil {
-			slog.Warn("notification cursor not saved", "service", service, "error", err)
+			s.log().Warn("notification cursor not saved", "service", service, "error", err)
 		}
 	}}, func(e domain.NotificationEvent) {
 		if ctx.Err() == nil {
@@ -205,7 +204,7 @@ func (s *Server) stream(ctx context.Context, u *user, service, url string) {
 	if err == nil || ctx.Err() != nil {
 		return
 	}
-	slog.Warn("notification stream failed", "service", service, "error", err)
+	s.log().Warn("notification stream failed", "service", service, "error", err)
 	if errors.Is(err, domain.ErrTokenRefused) && !s.App {
 		s.Auth.Refused(fort, token, session)
 		s.users.check(u)

@@ -33,6 +33,9 @@ type Client struct{ http *http.Client }
 
 func New() *Client { return &Client{netx.Client(15 * time.Second)} }
 
+// CloseIdle closes the connections that no request uses.
+func (c *Client) CloseIdle() { c.http.CloseIdleConnections() }
+
 // Config is a fort's public client.
 type Config struct {
 	ServerURL, IssuerURL, ClientID, RedirectURI string

@@ -5,6 +5,7 @@
 package discovery
 
 import (
+	"cmp"
 	"context"
 	"io"
 	"log/slog"
@@ -37,6 +38,7 @@ type hosted struct {
 // Discovery holds one fort's services. The fort-wide ones are the same for every
 // caller; hosted ones are kept per token and never shared.
 type Discovery struct {
+	Log    *slog.Logger // nil: slog.Default()
 	client *http.Client
 	errors atomic.Uint64
 
@@ -50,6 +52,11 @@ type Discovery struct {
 func New() *Discovery {
 	return &Discovery{client: netx.Client(5 * time.Second), hosted: map[string]hosted{}}
 }
+
+func (d *Discovery) log() *slog.Logger { return cmp.Or(d.Log, slog.Default()) }
+
+// CloseIdle closes the connections that no request uses.
+func (d *Discovery) CloseIdle() { d.client.CloseIdleConnections() }
 
 // Errors counts failed catalog refreshes.
 func (d *Discovery) Errors() uint64 { return d.errors.Load() }
@@ -156,7 +163,7 @@ func (d *Discovery) Hosted(ctx context.Context, f domain.Fort, token string) []d
 func (d *Discovery) catalog(ctx context.Context, f domain.Fort, token string) ([]domain.TrackedService, domain.DiscoveryOutcome, string) {
 	fail := func(why string, err error) ([]domain.TrackedService, domain.DiscoveryOutcome, string) {
 		d.errors.Add(1)
-		slog.Warn("pylon services: "+why, "fort", f.Name, "error", err)
+		d.log().Warn("pylon services: "+why, "fort", f.Name, "error", err)
 		return nil, domain.DiscoveryFailed, ""
 	}
 	base := f.PylonURL()
@@ -168,7 +175,7 @@ func (d *Discovery) catalog(ctx context.Context, f domain.Fort, token string) ([
 		return fail("request failed", err)
 	}
 	if status == http.StatusUnauthorized {
-		slog.Info("pylon refused the token", "fort", f.Name)
+		d.log().Info("pylon refused the token", "fort", f.Name)
 		return nil, domain.DiscoveryExpired, ""
 	}
 	o, err := wire.ParseObject(body)
@@ -226,7 +233,7 @@ func (d *Discovery) probeAll(ctx context.Context, services []domain.ServiceConfi
 			}
 			t, err := wire.ServiceFromManifest(body, base, status == http.StatusOK)
 			if err != nil {
-				slog.Debug("unparseable /ui/health", "service", base, "error", err)
+				d.log().Debug("unparseable /ui/health", "service", base, "error", err)
 				return
 			}
 			results[i] = &t

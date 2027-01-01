@@ -3,6 +3,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -55,6 +56,7 @@ type BrowserAuth struct {
 	now         func() time.Time
 	// secure: the page is on https, so that cookies without the prefix aren't ours.
 	secure bool
+	logger *slog.Logger // the server's
 
 	mu       sync.Mutex
 	attempts map[[32]byte]attempt // by hash of the cookie
@@ -97,6 +99,8 @@ func NewBrowserAuth(a *CookieAuth, identity IdentityProvider) *BrowserAuth {
 	return &BrowserAuth{CookieAuth: a, identity: identity, now: time.Now,
 		attempts: map[[32]byte]attempt{}, browsers: map[[32]byte]*browserSession{}}
 }
+
+func (a *BrowserAuth) log() *slog.Logger { return cmp.Or(a.logger, slog.Default()) }
 
 func secureOrigin(origin string) bool { return strings.HasPrefix(origin, "https://") }
 
@@ -326,14 +330,14 @@ func (a *BrowserAuth) revoke(b *browserSession) error {
 	if sharkfin != "" {
 		wg.Go(func() {
 			if errs[0] = a.identity.RevokeSession(ctx, base, sharkfin); errs[0] != nil {
-				slog.Warn("session not revoked at the server", "error", errs[0])
+				a.log().Warn("session not revoked at the server", "error", errs[0])
 			}
 		})
 	}
 	for i, token := range refresh {
 		wg.Go(func() {
 			if errs[i+1] = a.identity.Revoke(ctx, login, token); errs[i+1] != nil {
-				slog.Warn("refresh token not revoked", "error", errs[i+1])
+				a.log().Warn("refresh token not revoked", "error", errs[i+1])
 			}
 		})
 	}
@@ -439,7 +443,7 @@ func (a *BrowserAuth) renew(b *browserSession) error {
 	}
 	t, refused, err := a.identity.RefreshBrowser(b.ctx, b.login, old.RefreshToken)
 	if err != nil {
-		slog.Warn("browser session not refreshed", "error", err)
+		a.log().Warn("browser session not refreshed", "error", err)
 		a.mu.Lock()
 		b.tried = a.now()
 		a.mu.Unlock()
@@ -455,7 +459,7 @@ func (a *BrowserAuth) renew(b *browserSession) error {
 	if t.IDToken != "" {
 		sub, err := a.identity.Subject(b.login, t.IDToken, false)
 		if good = err == nil && sub == b.subject; !good {
-			slog.Warn("browser session ended: the refreshed token is not its user's", "error", err)
+			a.log().Warn("browser session ended: the refreshed token is not its user's", "error", err)
 		}
 	}
 	a.mu.Lock()
@@ -490,7 +494,7 @@ func (a *BrowserAuth) checkSharkfin(b *browserSession) error {
 	defer cancel()
 	now, valid, err := a.identity.CheckSession(ctx, base, s.Token)
 	if err != nil {
-		slog.Warn("browser session not checked", "error", err)
+		a.log().Warn("browser session not checked", "error", err)
 		return nil
 	}
 	if !valid {
@@ -537,7 +541,7 @@ func (a *BrowserAuth) sharkfinToken(b *browserSession, base string) string {
 	a.mu.Unlock()
 	s, err := a.identity.NewSession(b.ctx, base, tokens)
 	if err != nil {
-		slog.Warn("no Sharkfin session", "error", err)
+		a.log().Warn("no Sharkfin session", "error", err)
 		return ""
 	}
 	a.mu.Lock()

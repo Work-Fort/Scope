@@ -22,6 +22,7 @@ Rust server before it made.
 | `internal/webdist` | the built shell inside the programs, with the tag `embed_web` |
 | `internal/downloads` | files saved straight from the storage |
 | `internal/native` | where the desktop and mobile apps come in; like `cmd/`, it chooses the providers behind the ports |
+| `pkg/embed` | the web server as a module of another Go program, for one fort; `cmd/scope-server` runs it too |
 | `internal/domain` | Scope's own types and the storage port; standard library only |
 | `internal/server` | the shell's files, `/api`, `/forts/{fort}/api`, `/ws/shell`, notification streams, metrics |
 | `internal/proxy` | HTTP, upload, event-stream and WebSocket proxying to a fort's services |
@@ -90,10 +91,17 @@ the one they belong to. Email and password at the fort's own sign-in service rem
   itself.
 
 `server`, `account` and `host` reach the outside through ports only: `domain.Store`, `internal/server/ports.go` and
-`account.IdentityProvider`. `cmd/scope-server` and `internal/native` put the adapters (`store`, `oidc`, `passport`,
+`account.IdentityProvider`. `pkg/embed` and `internal/native` put the adapters (`store`, `oidc`, `passport`,
 `discovery`, `proxy`, `notify`) behind them. The desktop's parts get what they need as options from `cmd/scope-desktop`, and
 none imports another. `TestNothingGoesAroundThePorts` in `internal/boundaries` fails on an
 import that goes around a port; a new adapter or entry point has to be named there.
+
+### Inside another program
+
+`pkg/embed` is the only package for other Go modules. `embed.Start` opens the database and serves one fort; the module has
+a `Handler` for `/`, a `MetricsHandler` for a listener of its own, and `Close`. Unlike `scope-server`, it answers `404` below
+`/forts/` for any other fort, also for one that the database still has. The shell isn't in the repository, so a program that
+gets this module with `go get` can't use the tag `embed_web`: it has to pass the built shell as `Config.Web`.
 
 Packages of these programs: [`packaging/`](../../packaging/README.md).
 

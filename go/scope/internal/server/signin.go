@@ -5,7 +5,6 @@ package server
 import (
 	"context"
 	"errors"
-	"log/slog"
 	"net/http"
 	"net/url"
 	"slices"
@@ -98,7 +97,7 @@ func (s *Server) signInMethods(w http.ResponseWriter, r *http.Request, fort stri
 	w.Header().Set("Cache-Control", "no-store")
 	f, err := s.Lookup(r.Context(), fort)
 	if err != nil {
-		fail(w, err)
+		s.fail(w, err)
 		return
 	}
 	oidc := false
@@ -106,7 +105,7 @@ func (s *Server) signInMethods(w http.ResponseWriter, r *http.Request, fort stri
 		ctx, cancel := context.WithTimeout(r.Context(), signInTimeout)
 		defer cancel()
 		if oidc, err = s.Browser.identity.Offered(ctx, f.PylonURL()); err != nil {
-			slog.Warn("sign-in methods not found", "fort", fort, "error", err)
+			s.log().Warn("sign-in methods not found", "fort", fort, "error", err)
 			http.Error(w, "the fort doesn't answer", http.StatusBadGateway)
 			return
 		}
@@ -136,7 +135,7 @@ func (s *Server) startSignIn(w http.ResponseWriter, r *http.Request, fort string
 	defer cancel()
 	page, c, err := s.Browser.begin(ctx, f.PylonURL(), origin, localPath(body.ReturnTo))
 	if err != nil {
-		slog.Warn("sign-in not started", "fort", fort, "error", err)
+		s.log().Warn("sign-in not started", "fort", fort, "error", err)
 		http.Error(w, "the fort's sign-in doesn't answer", http.StatusBadGateway)
 		return
 	}
@@ -172,12 +171,12 @@ func (s *Server) signInCallback(w http.ResponseWriter, r *http.Request) {
 	clearCookie(w, attemptName, r.Header)
 	// RFC 9207: a provider that names itself must be the one that was asked.
 	if iss := q.Get("iss"); !ok || iss != "" && iss != t.login.Issuer {
-		slog.Warn("sign-in callback refused: it matches no attempt of this browser")
+		s.log().Warn("sign-in callback refused: it matches no attempt of this browser")
 		back(t.back, signInExpired)
 		return
 	}
 	if q.Get("error") != "" || q.Get("code") == "" {
-		slog.Info("the provider didn't sign the user in")
+		s.log().Info("the provider didn't sign the user in")
 		back(t.back, signInDeclined)
 		return
 	}
@@ -190,14 +189,14 @@ func (s *Server) signInCallback(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	c, err := a.complete(ctx, f.PylonURL(), t, q.Get("code"))
 	if err != nil {
-		slog.Warn("sign-in failed", "error", err)
+		s.log().Warn("sign-in failed", "error", err)
 		back(t.back, signInFailed)
 		return
 	}
 	// The browser's earlier login, maybe someone else's, ends with its shells. If the
 	// fort's sign-in service doesn't answer it still can't come back: see marked.
 	if err := errors.Join(s.endBrowser(r), s.endPassword(w, r)); err != nil {
-		slog.Warn("the browser's earlier login may go on elsewhere", "error", err)
+		s.log().Warn("the browser's earlier login may go on elsewhere", "error", err)
 	}
 	http.SetCookie(w, c)
 	s.Wake()
@@ -313,7 +312,7 @@ func (s *Server) signInRequest(w http.ResponseWriter, r *http.Request, fort stri
 	t.Bearer = "" // outgoing would put the earlier login's back on
 	return &passwordSwitch{w, func(set []*http.Cookie) {
 		if err := s.endBrowser(r); err != nil {
-			slog.Warn("the browser's earlier login may go on elsewhere", "error", err)
+			s.log().Warn("the browser's earlier login may go on elsewhere", "error", err)
 		}
 		clearCookie(w, sessionName, r.Header)
 		// An earlier password login may be under the other name.
@@ -345,7 +344,7 @@ func (s *Server) signOut(w http.ResponseWriter, r *http.Request, _ string) {
 		http.SetCookie(w, c)
 	}
 	if err := errors.Join(browser, password); err != nil {
-		slog.Warn("signed out here only", "error", err)
+		s.log().Warn("signed out here only", "error", err)
 		writeJSON(w, http.StatusOK, map[string]any{"signed_out": true, "upstream_ended": false})
 		return
 	}

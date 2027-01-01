@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"io"
-	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
@@ -147,7 +146,7 @@ func (s *Server) deletePreview(fort, id string) {
 	}
 	resp, perr := s.Proxy.Do(ctx, http.MethodDelete, domain.ProxyTarget{Base: f.PylonURL(), Path: "/v1/previews/" + url.PathEscape(id), Bearer: s.Auth.Token(ctx, fort, nil)}, http.Header{}, nil)
 	if perr != nil {
-		slog.Warn("a replaced preview goes on until it expires", "error", perr)
+		s.log().Warn("a replaced preview goes on until it expires", "error", perr)
 		return
 	}
 	resp.Body.Close()

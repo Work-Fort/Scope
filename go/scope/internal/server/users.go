@@ -5,7 +5,6 @@ package server
 import (
 	"context"
 	"errors"
-	"log/slog"
 	"net/http"
 	"slices"
 	"sync"
@@ -301,7 +300,7 @@ func (s *Server) recheck(u *user, c *conn) (role string, ok bool) {
 	default:
 		s.endUser(&u.owner, c.cookie)
 	}
-	slog.Info("closing a user's shells", "why", err)
+	s.log().Info("closing a user's shells", "why", err)
 	return "", false
 }
 
