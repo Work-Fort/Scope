@@ -22,11 +22,19 @@ type FieldName = 'host' | 'name' | 'access_code' | 'storage';
 /** The field that a problem shows at: what the printer said is about the access code. */
 const fieldOf = (p: Problem): FieldName | '' => (p === 'refused' || p === 'other' || p === 'busy' || p === 'unreachable' ? 'access_code' : p);
 
-/** Where a printer shows its access code, by its kind. */
-const CODE_HELP: Record<string, string> = {
-  elegoo_cc2: 'On the printer, open the Device screen. The code is under LAN-Only Mode.',
-};
-const codeHelp = (driver?: string) => CODE_HELP[driver ?? ''] ?? 'You find it in the network settings on the printer.';
+const BAMBU = 'bambu_lan';
+/**
+ * Where a printer shows its access code. Bambu Lab's menus differ by series, and these are the names in them
+ * (https://wiki.bambulab.com/en/knowledge-sharing/enable-lan-mode).
+ */
+function codeHelp(printer?: { driver: string; model: string }): string {
+  const model = printer?.driver === BAMBU ? printer.model.replace('Bambu Lab ', '') : '';
+  if (printer?.driver === 'elegoo_cc2') return 'On the printer, open the Device screen. The code is under LAN-Only Mode.';
+  if (/^P1/.test(model)) return 'On the printer, open Settings, then WLAN. The code is under LAN Only Mode.';
+  if (/^A/.test(model)) return 'On the printer, open Settings. The code is under LAN Only Mode.';
+  if (/^(X|H|P2)/.test(model)) return 'On the printer, open Settings. The code is under LAN Only.';
+  return 'You find it in the network settings on the printer.';
+}
 
 const Field: Component<{
   name: FieldName; label: string; value: string; problem: Problem; hint?: string; warning?: string; code?: boolean;
@@ -153,7 +161,7 @@ const AddPrinter: Component = () => {
       <Field name="host" label="Printer address" code value={host()} problem={of.problem()} onInput={(v) => { setHost(v); of.clear(); }} />
       <Field name="name" label="Name" value={name()} problem={of.problem()} onInput={(v) => { setName(v); of.clear(); }} />
       <Field
-        name="access_code" label="Access code" code hint={codeHelp(chosen()?.driver)} value={code()} problem={of.problem()}
+        name="access_code" label="Access code" code hint={codeHelp(chosen())} value={code()} problem={of.problem()}
         onInput={(v) => { setCode(v); of.clear(); }}
       />
     </Ask>
@@ -165,6 +173,8 @@ const EditPrinter: Component<{ printer: PrinterInWindow }> = (props) => {
   const [control, setControl] = createSignal(props.printer.allow_control);
   const [storage, setStorage] = createSignal(props.printer.storage.join(', '));
   const save = () => void of.run(() => editPrinter(control(), control() ? storage().split(/[\s,]+/).filter(Boolean) : []));
+  const printCaption = () =>
+    `Also send prints, pause them and stop the printer.${control() && props.printer.driver === BAMBU ? ' This Bambu Lab printer needs Developer Mode for that. Turn it on at the printer.' : ''}`;
   return (
     <Ask
       title={`What the Fort can do with ${props.printer.name}`} about={`Fort: ${props.printer.fort_name}`} of={of} submit={save}
@@ -175,7 +185,7 @@ const EditPrinter: Component<{ printer: PrinterInWindow }> = (props) => {
         ref={voidOn('void-radio-group', 'void-change', (e) => { setControl(e.detail.value === 'control'); of.clear(); })}
       >
         <Choice value="watch" label="Watch only" caption="See what the printer is doing." />
-        <Choice value="control" label="Print and stop" caption="Also send prints, pause them and stop the printer." />
+        <Choice value="control" label="Print and stop" caption={printCaption()} />
       </void-radio-group>
       <Show when={control()}>
         <Field
@@ -217,7 +227,7 @@ const AccessCode: Component<{ printer: PrinterInWindow; reconnect: boolean }> = 
         <p class="printer-window__text">A different printer answered. Only continue if you reset or replaced this printer yourself.</p>
       </Show>
       <Field
-        name="access_code" label={props.reconnect ? 'Access code' : 'New access code'} code hint={codeHelp(props.printer.driver)} value={code()} problem={of.problem()}
+        name="access_code" label={props.reconnect ? 'Access code' : 'New access code'} code hint={codeHelp(props.printer)} value={code()} problem={of.problem()}
         warning={!offline() ? '' : props.reconnect
           ? 'Printer not reachable. Turn it on and try again.'
           : 'Printer not reachable. Turn it on and try again, or save the code now. It is used as soon as the printer is back.'}

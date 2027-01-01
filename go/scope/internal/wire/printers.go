@@ -21,6 +21,7 @@ type (
 	PrinterTelemetry = replicatorv1.BridgeTelemetry
 	PrinterCommand   = replicatorv1.BridgeCommand
 	PrinterUpload    = replicatorv1.BridgeUploadCommand
+	PrinterStart     = replicatorv1.BridgeStartCommand
 	PrinterReply     = replicatorv1.BridgeCommandReply
 )
 
@@ -29,17 +30,42 @@ func PrinterLinkUp(l *PrinterLink) bool {
 	return l.GetLink().GetPhase() == replicatorv1.LinkPhase_LINK_PHASE_UP
 }
 
+// PrinterModeOff: the user allows control, which the printer refuses as its Developer Mode
+// is off.
+func PrinterModeOff(l *PrinterLink) bool {
+	return l.GetControlAvailability() == replicatorv1.PrinterControlAvailability_PRINTER_CONTROL_AVAILABILITY_DEVELOPER_MODE_OFF
+}
+
+// PrinterLinkWith is the driver's l for Replicator, with what the user allows. The two never
+// contradict each other: a printer that is only watched has no other availability.
+func PrinterLinkWith(l *PrinterLink, allowControl bool) *PrinterLink {
+	out := &PrinterLink{LocalLinkGen: l.GetLocalLinkGen(), Link: l.GetLink(), AllowControl: allowControl, ControlAvailability: l.GetControlAvailability()}
+	if !allowControl {
+		out.ControlAvailability = replicatorv1.PrinterControlAvailability_PRINTER_CONTROL_AVAILABILITY_WATCH_ONLY
+	}
+	return out
+}
+
+// PrinterDriver is the kind of a printer, to Replicator.
+type PrinterDriver = replicatorv1.PrinterDriver
+
+const (
+	PrinterElegooCC2 = replicatorv1.PrinterDriver_PRINTER_DRIVER_ELEGOO_CC2
+	PrinterBambuLab  = replicatorv1.PrinterDriver_PRINTER_DRIVER_BAMBU_LAN
+)
+
 // PrinterHello registers a printer. It has no field for an address, a serial number or an
 // access code, as the contract has none.
 type PrinterHello struct {
 	ID, Name     string
+	Driver       PrinterDriver
 	AllowControl bool
 	LocalLinkGen uint64
 }
 
 func (h PrinterHello) Frame() ([]byte, error) {
 	return protowire.Marshal(&replicatorv1.BridgeClientFrame{Payload: &replicatorv1.BridgeClientFrame_Hello{Hello: &replicatorv1.BridgeHello{
-		PrinterId: h.ID, DisplayName: h.Name, Driver: replicatorv1.PrinterDriver_PRINTER_DRIVER_ELEGOO_CC2, AllowControl: h.AllowControl, LocalLinkGen: h.LocalLinkGen,
+		PrinterId: h.ID, DisplayName: h.Name, Driver: h.Driver, AllowControl: h.AllowControl, LocalLinkGen: h.LocalLinkGen,
 	}}})
 }
 

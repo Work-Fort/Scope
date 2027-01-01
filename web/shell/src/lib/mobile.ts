@@ -1284,7 +1284,7 @@ export function installHostPage(): void {
 export type PrinterState =
   | 'off' | 'connecting' | 'connected'
   | 'printer_offline' | 'printer_access_code' | 'printer_busy' | 'printer_changed'
-  // For a maker whose printers only take commands in that mode. The Centauri Carbon 2 has none.
+  // For a maker whose printers only take commands in that mode. Only with `allow_control`. The Centauri Carbon 2 has none.
   | 'developer_mode_off'
   | 'fort_offline' | 'signed_out' | 'no_service' | 'not_allowed' | 'replaced';
 

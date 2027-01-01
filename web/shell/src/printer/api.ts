@@ -7,6 +7,8 @@ export interface PrinterInWindow {
   name: string;
   /** The kind of printer, for its help texts. */
   driver: string;
+  /** The maker and the model. */
+  model: string;
   fort_name: string;
   allow_control: boolean;
   storage: string[];

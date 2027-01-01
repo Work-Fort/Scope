@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Work-Fort/Replicator/pkg/driver/cc2"
+	"github.com/Work-Fort/Replicator/pkg/driver"
 	"github.com/gorilla/websocket"
 
 	"github.com/Work-Fort/Scope/go/scope/internal/wire"
@@ -62,7 +62,7 @@ func (l *line) serve(ctx context.Context, ws *websocket.Conn) error {
 	ws.SetReadLimit(maxMessage)
 	t := l.b.o.timing
 	link, _ := l.now()
-	hello, err := wire.PrinterHello{ID: l.p.ID, Name: l.p.Name, AllowControl: link.GetAllowControl(), LocalLinkGen: link.GetLocalLinkGen()}.Frame()
+	hello, err := wire.PrinterHello{ID: l.p.ID, Name: l.p.Name, Driver: l.p.wireDriver(), AllowControl: link.GetAllowControl(), LocalLinkGen: link.GetLocalLinkGen()}.Frame()
 	if err != nil {
 		return err
 	}
@@ -192,6 +192,7 @@ func (s *session) tell(gen uint64) {
 		}
 		link, now := s.l.now()
 		if told == nil || told.GetLocalLinkGen() != link.GetLocalLinkGen() || told.GetAllowControl() != link.GetAllowControl() ||
+			told.GetControlAvailability() != link.GetControlAvailability() ||
 			told.GetLink().GetPhase() != link.GetLink().GetPhase() || told.GetLink().GetReason() != link.GetLink().GetReason() {
 			if !send(wire.PrinterLinkFrame(link)) {
 				return
@@ -299,9 +300,9 @@ func (s *session) take(f wire.PrinterFrame) error {
 func (s *session) emergencyStop(c *wire.PrinterCommand) {
 	s.give.Lock()
 	defer s.give.Unlock()
-	p, err := s.l.driver.EmergencyStop(c.GetLocalLinkGen())
+	p, err := s.l.driver.Give(c)
 	if err != nil {
-		s.reply(cc2.Reply(c.GetCommandId(), err)) // for another connection: it overtakes nothing
+		s.reply(driver.Reply(c.GetCommandId(), err)) // for another connection: it overtakes nothing
 		return
 	}
 	for _, w := range s.waiting {
@@ -317,8 +318,8 @@ func (s *session) emergencyStop(c *wire.PrinterCommand) {
 
 // await replies when the printer has answered. Once the session is over nobody can be told,
 // and what has not left is taken back.
-func (s *session) await(c *wire.PrinterCommand, p *cc2.Pending) {
-	s.work.Go(func() { s.reply(cc2.Reply(c.GetCommandId(), p.Wait(s.ctx))) })
+func (s *session) await(c *wire.PrinterCommand, p pending) {
+	s.work.Go(func() { s.reply(driver.Reply(c.GetCommandId(), p.Wait(s.ctx))) })
 }
 
 func (s *session) runCommands() {
@@ -353,26 +354,9 @@ func (s *session) runNext() bool {
 		return true
 	}
 	defer s.give.Unlock()
-	gen, d := c.GetLocalLinkGen(), s.l.driver
-	var p *cc2.Pending
-	var err error
-	switch {
-	case c.GetSetAutoRefill() != nil:
-		p, err = d.SetAutoRefill(gen, c.GetSetAutoRefill().GetEnabled())
-	case c.GetStart() != nil:
-		p, err = d.Start(gen, c.GetStart())
-	case c.GetPause() != nil:
-		p, err = d.Pause(gen)
-	case c.GetResume() != nil:
-		p, err = d.Resume(gen)
-	case c.GetCancel() != nil:
-		p, err = d.Cancel(gen)
-	default:
-		s.notSent(c, wire.NotSentOther, codeInvalid)
-		return true
-	}
+	p, err := s.l.driver.Give(c)
 	if err != nil {
-		s.reply(cc2.Reply(c.GetCommandId(), err))
+		s.reply(driver.Reply(c.GetCommandId(), err))
 		return true
 	}
 	s.await(c, p)
@@ -391,7 +375,10 @@ func (s *session) upload(ctx context.Context, c *wire.PrinterCommand) *wire.Prin
 	if !control {
 		return wire.PrinterNotSent(id, wire.NotSentReadOnly, codeReadOnly)
 	}
-	file, err := cc2.Fetch(ctx, up, cc2.FetchOptions{TrustedStorage: storage})
+	if wire.PrinterModeOff(link) { // the driver would refuse it after the download
+		return wire.PrinterNotSent(id, wire.NotSentOther, driver.CodeDeveloperModeOff)
+	}
+	file, err := driver.Fetch(ctx, up, driver.FetchOptions{TrustedStorage: storage})
 	s.give.Lock()
 	stopped := ctx.Err() != nil
 	s.preempt = nil
@@ -403,7 +390,7 @@ func (s *session) upload(ctx context.Context, c *wire.PrinterCommand) *wire.Prin
 		return wire.PrinterNotSent(id, wire.NotSentOther, codeStop)
 	}
 	if err != nil {
-		r := cc2.Reply(id, err)
+		r := driver.Reply(id, err)
 		if r.GetNotSentReason() == wire.NotSentUntrusted {
 			s.l.set(func() { s.l.untrusted = true })
 		}
@@ -412,5 +399,5 @@ func (s *session) upload(ctx context.Context, c *wire.PrinterCommand) *wire.Prin
 	s.l.set(func() { s.l.untrusted = false })
 	// The driver checks the session, control and the generation again before its first
 	// write: see line.mayWrite.
-	return cc2.Reply(id, s.l.driver.Upload(s.ctx, gen, file, file.Filename, file.Size))
+	return driver.Reply(id, s.l.driver.Upload(s.ctx, gen, file, file.Filename, file.Size))
 }

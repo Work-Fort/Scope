@@ -810,7 +810,7 @@ func TestConnectAgain(t *testing.T) {
 	r.printer.set(func() { r.printer.serial, r.printer.code = other, next })
 	r.printer.kick()
 	r.state(PrinterChanged)
-	if ask, err := r.Ask(r.id); err != nil || ask.State != PrinterChanged || ask.Driver != "elegoo_cc2" {
+	if ask, err := r.Ask(r.id); err != nil || ask.State != PrinterChanged || ask.Driver != "elegoo_cc2" || ask.Model != "Elegoo Centauri Carbon 2" {
 		t.Errorf("asked: %+v, %v", ask, err)
 	}
 	if err := r.ConnectAgain(t.Context(), r.id, "wrongcode"); !errors.Is(err, ErrCodeRefused) {

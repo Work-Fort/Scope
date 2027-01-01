@@ -231,6 +231,7 @@ type printerWindowState struct {
 type printerInWindow struct {
 	Name     string   `json:"name"`
 	Driver   string   `json:"driver"`
+	Model    string   `json:"model"`
 	FortName string   `json:"fort_name"`
 	Control  bool     `json:"allow_control"`
 	Storage  []string `json:"storage"`
@@ -269,7 +270,7 @@ func (w *printerWindow) invoke(ctx context.Context, command string, args json.Ra
 	case command == "printer_window_state":
 		s := printerWindowState{Theme: w.theme(ctx), Task: w.task}
 		if w.task != taskAdd {
-			s.Printer = &printerInWindow{Name: w.ask.Name, Driver: w.ask.Driver, FortName: w.ask.FortName, Control: w.ask.Control, Storage: append([]string{}, w.ask.Storage...)}
+			s.Printer = &printerInWindow{Name: w.ask.Name, Driver: w.ask.Driver, Model: w.ask.Model, FortName: w.ask.FortName, Control: w.ask.Control, Storage: append([]string{}, w.ask.Storage...)}
 		}
 		return s, nil
 	case command == "printer_window_find" && w.task == taskAdd:

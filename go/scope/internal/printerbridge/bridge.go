@@ -5,8 +5,8 @@
 // Replicator can ask for its seven verbs only: there is no way to reach another address,
 // port or function through the bridge.
 //
-// What stays on this computer: the printer's address, its serial number and its access
-// code. What the user decides: whether a printer is shared, which is off at first, and
+// What stays on this computer: the printer's address, its serial number, its certificate's
+// fingerprint and its access code. What the user decides: whether a printer is shared, which is off at first, and
 // whether the fort may move it, which is off whenever sharing starts.
 package printerbridge
 
@@ -19,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Work-Fort/Replicator/pkg/driver/bambu"
 	"github.com/Work-Fort/Replicator/pkg/driver/cc2"
 	"github.com/gorilla/websocket"
 )
@@ -41,7 +42,10 @@ const (
 	PrinterOffline State = "printer_offline"
 	PrinterCode    State = "printer_access_code" // missing, or the printer refuses it
 	PrinterBusy    State = "printer_busy"        // too many programs are connected to it
-	PrinterChanged State = "printer_changed"     // another device has its address
+	PrinterChanged State = "printer_changed"     // another device has its address, or it another certificate
+	// DeveloperModeOff: all is connected, and the user lets the fort move the printer, which
+	// takes no command before its Developer Mode is on.
+	DeveloperModeOff State = "developer_mode_off"
 	// The fort's side.
 	FortOffline State = "fort_offline"
 	SignedOut   State = "signed_out"
@@ -102,7 +106,8 @@ type Options struct {
 	Log  *slog.Logger
 
 	timing timing     // tests are faster,
-	driver cc2.Config // and their printer is elsewhere
+	driver cc2.Config // and their printers are elsewhere
+	bambu  bambu.Config
 }
 
 type Bridge struct {
@@ -115,8 +120,9 @@ type Bridge struct {
 	printers []printer
 	lines    map[string]*line // of the shared printers, once Run was called
 	trials   map[string]*trial
-	ctx      context.Context // Run's; nil before it
-	broken   error           // the file can't be read, and must not be replaced
+	heard    map[string]bambu.DiscoveredPrinter // by address, in the last search
+	ctx      context.Context                    // Run's; nil before it
+	broken   error                              // the file can't be read, and must not be replaced
 }
 
 // New reads the printers; nothing else happens before Run.
@@ -237,7 +243,7 @@ func (b *Bridge) Status() Status {
 	defer b.mu.Unlock()
 	s := Status{Printers: []PrinterStatus{}}
 	for _, p := range b.printers {
-		out := PrinterStatus{ID: p.ID, Name: p.Name, Model: p.kind().model, Shared: p.Shared, AllowControl: p.Control, State: Off}
+		out := PrinterStatus{ID: p.ID, Name: p.Name, Model: p.model(), Shared: p.Shared, AllowControl: p.Control, State: Off}
 		if p.Shared {
 			out.Fort, out.FortName, out.State = p.Fort, b.o.FortName(p.Fort), Connecting
 			out.Bridged = true
@@ -383,35 +389,22 @@ type Found struct {
 	Driver string `json:"driver"`
 }
 
-// Find asks the local network for printers for a few seconds. It sends no credential.
-func (b *Bridge) Find(ctx context.Context) ([]Found, error) {
-	ctx, cancel := context.WithTimeout(ctx, b.o.timing.find)
-	defer cancel()
-	found, err := cc2.Discover(ctx, b.o.driver.Discovery)
-	out := []Found{}
-	for _, p := range found {
-		if p.SerialNumber != "" {
-			out = append(out, Found{Host: p.Host, Name: p.Name, Model: elegooCC2.model, Driver: elegooCC2.driver})
-		}
-	}
-	return out, err
-}
-
-// Add pairs the printer at host, from then on known by its serial number, which it is
-// asked for without the access code. It is not shared. A printer that is paired already
-// keeps its ID, and gets the new name, address and access code.
+// Add pairs the printer at host, from then on known by its serial number, and a Bambu Lab
+// printer by its certificate. It is asked for these without the access code. It is not
+// shared. A printer that is paired already keeps its ID, and gets the new name, address and
+// access code, but never another certificate: that is for ConnectAgain.
 func (b *Bridge) Add(ctx context.Context, host, name, code string) error {
 	if code == "" {
 		return ErrAccessCode
 	}
-	who, err := cc2.ProbeHost(ctx, host, b.o.driver.Discovery)
-	if err != nil || who.SerialNumber == "" {
-		return ErrNotFound // without the cause, which has the address
-	}
-	if name, err = checkName(name, host, who.SerialNumber, code); err != nil {
+	p, err := b.identify(ctx, host)
+	if err != nil {
 		return err
 	}
-	p := printer{ID: newPrinterID(), ClientID: newClientID(), Serial: who.SerialNumber, Driver: elegooCC2.driver}
+	if name, err = checkName(name, host, p.Serial, code); err != nil {
+		return err
+	}
+	p.ID, p.ClientID, p.Name = newPrinterID(), newClientID(), name
 	b.saving.Lock()
 	defer b.saving.Unlock()
 	b.mu.Lock()
@@ -419,13 +412,21 @@ func (b *Bridge) Add(ctx context.Context, host, name, code string) error {
 		defer b.mu.Unlock()
 		return b.broken
 	}
-	if i := slices.IndexFunc(b.printers, func(o printer) bool { return o.Serial == p.Serial }); i >= 0 {
+	if i := slices.IndexFunc(b.printers, func(o printer) bool { return o.Driver == p.Driver && o.Serial == p.Serial }); i >= 0 {
+		now := p
 		p = b.printers[i]
+		if p.CertSHA256 != now.CertSHA256 || p.SPKISHA256 != now.SPKISHA256 {
+			b.mu.Unlock()
+			return ErrOther
+		}
+		p.Name, p.Host = now.Name, now.Host
+		if now.Model != "" {
+			p.Model = now.Model
+		}
 	}
 	b.mu.Unlock()
-	p.Name, p.Host = name, who.Host
-	if _, err := cc2.New(cc2.Config{PinnedSerial: p.Serial}); err != nil {
-		return err // not a serial number
+	if _, err := b.newDevice(p, code, 0, nil); err != nil {
+		return err // not a serial number, or not an access code
 	}
 	if err := b.o.Secrets.Set(secretKey(p.ID), code); err != nil {
 		return err
@@ -444,6 +445,7 @@ func (b *Bridge) Add(ctx context.Context, host, name, code string) error {
 // Asked is what a window about one printer shows.
 type Asked struct {
 	ID, Name, Driver string
+	Model            string // the maker and the model
 	State            State
 	// Shared, and with which fort.
 	Shared         bool
@@ -458,7 +460,7 @@ func (b *Bridge) Ask(id string) (Asked, error) {
 	if !ok {
 		return Asked{}, ErrNoPrinter
 	}
-	out := Asked{ID: id, Name: p.Name, Driver: p.kind().driver, State: Off, Shared: p.Shared, Control: p.Control, Storage: p.Storage}
+	out := Asked{ID: id, Name: p.Name, Driver: p.Driver, Model: p.model(), State: Off, Shared: p.Shared, Control: p.Control, Storage: p.Storage}
 	if p.Shared {
 		out.Fort, out.FortName = p.Fort, b.o.FortName(p.Fort)
 	}
@@ -499,7 +501,9 @@ func (b *Bridge) moved(id, host string) {
 
 // timing is shorter in tests.
 type timing struct {
-	find time.Duration
+	// find is how long printers are asked for, and listen how long those are listened for
+	// that announce themselves every few seconds.
+	find, listen time.Duration
 	// try is how long an access code is tried at most, and retry the wait before the
 	// second attempt.
 	try, retry time.Duration
@@ -513,5 +517,5 @@ type timing struct {
 	healthy, recheck       time.Duration
 }
 
-var defaultTiming = timing{find: 4 * time.Second, try: 20 * time.Second, retry: time.Second, display: 2 * time.Second, same: 20 * time.Second, beat: 25 * time.Second, silence: time.Minute,
+var defaultTiming = timing{find: 4 * time.Second, listen: bambu.DefaultDiscoveryTimeout, try: 20 * time.Second, retry: time.Second, display: 2 * time.Second, same: 20 * time.Second, beat: 25 * time.Second, silence: time.Minute,
 	minBackoff: 2 * time.Second, maxBackoff: time.Minute, healthy: 30 * time.Second, recheck: 10 * time.Second}

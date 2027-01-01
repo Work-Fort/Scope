@@ -32,7 +32,7 @@ const choose = async (value: string) => {
 const heading = () => document.querySelector('h1')!.textContent;
 const CC2 = 'On the printer, open the Device screen. The code is under LAN-Only Mode.';
 const printer = (over: Partial<PrinterInWindow> = {}): PrinterInWindow =>
-  ({ name: 'Workshop', driver: 'elegoo_cc2', fort_name: 'Home', allow_control: false, storage: [], ...over });
+  ({ name: 'Workshop', driver: 'elegoo_cc2', model: 'Elegoo Centauri Carbon 2', fort_name: 'Home', allow_control: false, storage: [], ...over });
 
 describe('PrinterWindow', () => {
   let dispose: () => void;
@@ -62,6 +62,29 @@ describe('PrinterWindow', () => {
     await type('access_code', ' Ab3d ');
     await press('Add printer');
     expect(app.addPrinter.mock.calls).toEqual([['192.0.2.7', 'Elegoo Centauri Carbon 2', 'Ab3d']]);
+  });
+
+  it('lists the printers of every maker, and says where the chosen one shows its code', async () => {
+    const at = (n: number) => `192.0.2.${n}`;
+    const models = ['P1S', 'A1', 'X1 Carbon', 'H2D', 'P2S'].map((m) => `Bambu Lab ${m}`).concat('Bambu Lab');
+    app.findPrinters.mockResolvedValue([
+      ...models.map((model, i) => ({ host: at(i), name: '', model, driver: 'bambu_lan' })),
+      { host: at(7), name: '', model: 'Elegoo Centauri Carbon 2', driver: 'elegoo_cc2' },
+    ]);
+    await mount();
+    expect([...document.querySelectorAll('[data-choice]')].map((c) => c.textContent!.trim())).toEqual([...models, 'Elegoo Centauri Carbon 2']);
+    const lanOnly = 'On the printer, open Settings. The code is under LAN Only.';
+    for (const [i, help] of [
+      'On the printer, open Settings, then WLAN. The code is under LAN Only Mode.',
+      'On the printer, open Settings. The code is under LAN Only Mode.',
+      lanOnly, lanOnly, lanOnly,
+      'You find it in the network settings on the printer.',
+    ].entries()) {
+      await choose(at(i));
+      expect(field('access_code').textContent).toContain(help);
+    }
+    await choose(at(7));
+    expect(field('access_code').textContent).toContain(CC2);
   });
 
   it('shows what is wrong at its field until that changes', async () => {
@@ -101,6 +124,20 @@ describe('PrinterWindow', () => {
     await choose('watch');
     await press('Save');
     expect(app.editPrinter.mock.calls).toEqual([[true, ['10.0.0.5:9000', '10.0.0.6']], [false, []]]);
+  });
+
+  it("says that a Bambu Lab printer needs Developer Mode, only for 'Print and stop'", async () => {
+    const note = 'This Bambu Lab printer needs Developer Mode for that. Turn it on at the printer.';
+    await mount('edit', printer({ driver: 'bambu_lan', model: 'Bambu Lab P1S' }));
+    expect(document.body.textContent).not.toContain('Developer Mode');
+    await choose('control');
+    expect(document.querySelector('#about-control')!.textContent).toBe(`Also send prints, pause them and stop the printer. ${note}`);
+    await choose('watch');
+    expect(document.body.textContent).not.toContain('Developer Mode');
+    dispose();
+    document.body.replaceChildren();
+    await mount('edit', printer({ allow_control: true }));
+    expect(document.body.textContent).not.toContain('Developer Mode');
   });
 
   it('tries a new access code, and offers to save it only when the printer is off', async () => {
