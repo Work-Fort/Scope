@@ -516,7 +516,7 @@ describe('DeviceBridgeSettings', () => {
     expect(menuOf('two')!.querySelector('[data-action="remove"]')!.textContent!.trim()).toBe('Remove');
     await pick('two');
     expect(warning()!.open).toBe(true);
-    expect(warning()!.querySelector('void-dialog-title')!.textContent).toBe('Remove this browser?');
+    expect(warning()!.querySelector('void-dialog-title')!.textContent).toBe('Remove Isolated browser 2?');
     expect(warning()!.querySelector('void-dialog-description')!.textContent!.replace(/\s+/g, ' ').trim())
       .toBe("This browser can open two.example. It closes right away, and agents can't use it anymore.");
     await answer('Cancel');
@@ -530,6 +530,7 @@ describe('DeviceBridgeSettings', () => {
     expect(menuOf('two')).toBeNull();
     desktop.removeBrowser.mockRejectedValue('The disk is full.');
     await pick('one');
+    expect(warning()!.querySelector('void-dialog-title')!.textContent).toBe('Remove Isolated browser 1?');
     await answer('Remove');
     expect(toasts().some((t) => t.message === 'Could not remove Isolated browser 1. The disk is full.')).toBe(true);
   });

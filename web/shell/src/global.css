@@ -269,6 +269,12 @@ void-nav-bar {
   .device-bridge__phone > void-switch {
     margin-inline-start: auto;
   }
+
+  /* A browser in use: its switch stays beside the name, and the state and its buttons go below. */
+  .device-bridge__phone--stacks > void-actions {
+    order: 1;
+    flex-basis: 100%;
+  }
 }
 
 /* --- Dialogs about a shared device --- */

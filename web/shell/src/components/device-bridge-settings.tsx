@@ -175,6 +175,8 @@ const DeviceBridgeSettings: Component<{ open?: boolean }> = (props) => {
   }
 
   const inUse = (d: DeviceBridgeDevice) => !!d.lease || d.streaming;
+  /** Who uses a browser, and Disconnect, don't fit beside its name and switch on a phone. */
+  const stacks = (d: DeviceBridgeDevice) => isBrowser(d) && d.enabled && inUse(d);
 
   /** By name, so that "Isolated browser 2" is before "Isolated browser 10". The app lists them by ID, which is random. */
   const browsersOf = (s: DeviceBridgeStatus) =>
@@ -182,7 +184,7 @@ const DeviceBridgeSettings: Component<{ open?: boolean }> = (props) => {
 
   const deviceRow = (d: () => DeviceBridgeDevice) => (
     <>
-      <void-row class="device-bridge__phone" data-device-bridge-device={d().local_id}>
+      <void-row class={['device-bridge__phone', { 'device-bridge__phone--stacks': stacks(d()) }]} data-device-bridge-device={d().local_id}>
         <void-row-text>
           <span>{d().label}</span>
           <Show when={d().browser}>
@@ -317,7 +319,7 @@ const DeviceBridgeSettings: Component<{ open?: boolean }> = (props) => {
                 prop:open={asks()}
                 ref={voidOn('void-dialog', 'void-close', () => setAsking(false))}
               >
-                <void-dialog-title>Remove this browser?</void-dialog-title>
+                <void-dialog-title>Remove {removing()?.label ?? 'this browser'}?</void-dialog-title>
                 <void-dialog-description>
                   <Show when={removing()?.browser}>
                     {(browser) => (
