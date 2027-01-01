@@ -13,8 +13,8 @@
 	<key>CFBundleIconFile</key><string>icon.icns</string>
 	<key>CFBundleShortVersionString</key><string>@VERSION@</string>
 	<key>CFBundleVersion</key><string>@VERSION@</string>
-	<!-- Go 1.26 needs macOS 12. -->
-	<key>LSMinimumSystemVersion</key><string>12.0</string>
+	<!-- Go 1.27 needs macOS 13. -->
+	<key>LSMinimumSystemVersion</key><string>13.0</string>
 	<!-- The question that macOS asks. The signature allows the camera too: WorkFort.entitlements. -->
 	<key>NSCameraUsageDescription</key><string>WorkFort uses the camera to take photos to attach in Chat.</string>
 	<key>NSHighResolutionCapable</key><true/>

@@ -1279,3 +1279,36 @@ export function installHostPage(): void {
   if (isAndroid()) installFileLinkHandler();
   else if (hostHas('start_media_download')) installFileLinkHandler(startMediaDownload);
 }
+
+/** How a 3D printer's connection is (`go/scope/internal/printerbridge`). */
+export type PrinterState =
+  | 'off' | 'connecting' | 'connected'
+  | 'printer_offline' | 'printer_access_code' | 'printer_busy' | 'printer_changed'
+  | 'fort_offline' | 'signed_out' | 'no_service' | 'not_allowed' | 'replaced';
+
+/** A 3D printer on the user's network. The app keeps its address and access code to itself. */
+export interface Printer {
+  id: string;
+  name: string;
+  shared: boolean;
+  allow_control: boolean;
+  state: PrinterState;
+  /** The fort it is shared with. */
+  fort?: string;
+  fort_name?: string;
+  /** The last file was on the user's own network, at an address they have not trusted. */
+  untrusted_storage?: boolean;
+}
+export interface PrintersStatus { printers: Printer[] }
+
+export const PRINTERS_STATUS = 'printers_status';
+export const PRINTERS_STATUS_EVENT = 'workfort://printers-status';
+
+export const getPrinters = (): Promise<PrintersStatus> => invokeHost(PRINTERS_STATUS);
+/** Opens the app's window to add one (`src/printer`). */
+export const openAddPrinter = (): Promise<PrintersStatus> => invokeHost('printers_add');
+/** On shares it with the fort that is open, read-only. Off closes its connections at once. */
+export const sharePrinter = (id: string, enabled: boolean): Promise<PrintersStatus> => invokeHost('printers_share', { id, enabled });
+/** On only opens the app's window, where the user decides. Off is at once. */
+export const controlPrinter = (id: string, enabled: boolean): Promise<PrintersStatus> => invokeHost('printers_control', { id, enabled });
+export const removePrinter = (id: string): Promise<PrintersStatus> => invokeHost('printers_remove', { id });

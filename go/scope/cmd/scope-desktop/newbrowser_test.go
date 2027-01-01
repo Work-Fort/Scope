@@ -100,7 +100,7 @@ func TestCreateABrowser(t *testing.T) {
 	for term, want := range map[string]browserbridge.Policy{
 		`"term":"session"`: browserbridge.ThisSession(),
 		fmt.Sprintf(`"term":"until","until":%q`, date.Format(local)): browserbridge.UntilTime(date),
-		`"term":"until_revoked"`:                                     browserbridge.UntilRevoked(),
+		`"term":"until_revoked"`: browserbridge.UntilRevoked(),
 	} {
 		for _, anyWebsite := range []bool{false, true} {
 			for _, downloads := range []bool{false, true} {

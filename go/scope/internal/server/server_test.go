@@ -245,3 +245,27 @@ func TestServiceNames(t *testing.T) {
 		}
 	}
 }
+
+// TestWSPath: only what the fort's own service advertises is dialled.
+func TestWSPath(t *testing.T) {
+	_, _, s := setup(t)
+	project := "prj_1"
+	own := domain.TrackedService{Name: "replicator", BaseURL: "https://fort.example/replicator", FromPylon: true, Connected: true,
+		WSPaths: []string{"/v1/events", "/v1/bridge"}}
+	hosted, other, without := own, own, own
+	hosted.ProjectID, other.Name, without.WSPaths = &project, "flow", nil
+	for name, c := range map[string]struct {
+		services []domain.TrackedService
+		want     string
+	}{
+		"advertised":        {[]domain.TrackedService{hosted, other, own}, "/v1/bridge"},
+		"not advertised":    {[]domain.TrackedService{without}, ""},
+		"a hosted app's":    {[]domain.TrackedService{hosted}, ""},
+		"another service's": {[]domain.TrackedService{other}, ""},
+	} {
+		s.state(s.main()).Discovery = found{services: c.services}
+		if got := s.WSPath(t.Context(), s.main(), "replicator", "/bridge"); got != c.want {
+			t.Errorf("%s: %q", name, got)
+		}
+	}
+}

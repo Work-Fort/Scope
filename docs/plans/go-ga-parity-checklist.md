@@ -69,7 +69,7 @@ Hardware is used through Nexus jobs only. Use the `go-candidate-*` artifacts of 
 
 ### macOS
 
-- [ ] macOS 12 (the oldest that Go 1.26 supports) and the current one; Apple Silicon and Intel.
+- [ ] macOS 13 (the oldest that Go 1.27 supports) and the current one; Apple Silicon and Intel.
 - [ ] First start from the disk image. It is signed ad hoc, so macOS warns until it is signed and notarized.
 - [ ] The page loads from `http://127.0.0.1` in the installed app. App Transport Security applies there, but not in the tests.
 - [ ] The hardware-key windows, which nobody has looked at.

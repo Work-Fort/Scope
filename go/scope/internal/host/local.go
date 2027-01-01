@@ -80,5 +80,10 @@ func (h *Host) HasService(ctx context.Context, fort, name string) bool {
 	return h.server.HasService(ctx, fort, name)
 }
 
+// WSPath is the advertised WebSocket of a fort's service that ends in suffix, or "".
+func (h *Host) WSPath(ctx context.Context, fort, name, suffix string) string {
+	return h.server.WSPath(ctx, fort, name, suffix)
+}
+
 // RefreshServices looks for the main fort's services again, soon.
 func (h *Host) RefreshServices() { h.server.Wake() }

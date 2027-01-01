@@ -35,7 +35,7 @@ private server). Only the time zone's offsets decide whether the shell overrides
 
 | Platform | Artifact on the GitHub Release | Notes |
 |---|---|---|
-| macOS Apple Silicon | `workfort-desktop-macos-arm64.dmg` | macOS 12 or later |
+| macOS Apple Silicon | `workfort-desktop-macos-arm64.dmg` | macOS 13 or later |
 | macOS Intel | `workfort-desktop-macos-x64.dmg` | cross-built on the same Apple Silicon runner |
 | Windows x64 | `workfort-desktop-windows-x64-setup.exe` | NSIS, **per-user**: installs under `%LOCALAPPDATA%`, no administrator rights, which corporate users usually lack |
 | Linux x64, arm64 | `workfort-desktop-linux-<amd64\|arm64>.tar.xz` | with `install.sh` and an AppArmor profile; on Arch Linux use the AUR package |

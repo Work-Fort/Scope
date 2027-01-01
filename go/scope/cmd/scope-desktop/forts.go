@@ -55,6 +55,7 @@ func (a *app) startSudo() {
 func (a *app) fortsChanged() {
 	if a.ready.Load() && a.bridge != nil {
 		a.unshareRemoved()
+		a.printers.unshareRemoved()
 	}
 	go func() {
 		if !a.ready.Load() || a.ctx.Err() != nil {
