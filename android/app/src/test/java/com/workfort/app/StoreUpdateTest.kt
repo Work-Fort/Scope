@@ -24,7 +24,7 @@ class StoreUpdateTest {
 
     @Test
     fun `the shell gets what there is to say`() {
-        assertEquals(setOf("supported", "available", "downloaded"), StoreUpdateState(supported = false).json().keySet())
+        assertEquals(setOf("supported", "available", "downloaded"), StoreUpdateState(supported = false).json().keys().asSequence().toSet())
         assertFalse(StoreUpdateState(supported = false).json().getBoolean("supported"))
         assertEquals(46_000, available.json().getInt("availableVersionCode"))
         assertEquals("timeout", current.copy(error = "timeout").json().getString("error"))

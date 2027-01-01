@@ -45,10 +45,10 @@ jobs:
       # machine's hosts file and measure again as a separate, labelled row.
       PROBE_HOSTS_DIAGNOSTIC: ${{ startsWith(matrix.os, 'macos') && '1' || '0' }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
       - name: Allow Safari automation

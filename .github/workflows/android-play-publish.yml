@@ -85,7 +85,7 @@ jobs:
             echo "version_code=$code"
           } | tee -a "$GITHUB_OUTPUT" "$GITHUB_STEP_SUMMARY"
 
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: refs/tags/${{ steps.release.outputs.tag }}
           fetch-depth: 0
@@ -141,21 +141,21 @@ jobs:
           fi
 
       # The commit checked above, even if the tag has moved since.
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.decide.outputs.commit }}
           persist-credentials: false
 
       # Also exports ANDROID_HOME, ANDROID_SDK_ROOT and NDK_HOME from mise.toml, in
       # place of the runner's own SDK. No cache: other workflows could write to it.
-      - uses: jdx/mise-action@5228313ee0372e111a38da051671ca30fc5a96db # v3
+      - uses: jdx/mise-action@186c1e6956aee58542de6e7351b962c1cfdb5f59 # v5.9.0
         with:
           cache: false
 
       - name: Install the Android SDK packages
         run: |
           printf 'y\n%.0s' {1..50} | mise exec -- sdkmanager --sdk_root="$ANDROID_HOME" \
-            "platforms;android-36" "build-tools;35.0.0" "build-tools;36.0.0" "ndk;27.0.12077973" > /dev/null
+            "platforms;android-36" "build-tools;36.0.0" "ndk;30.0.16248370" > /dev/null
           test -d "$NDK_HOME"
           # The runner points these at its own, newer NDK.
           for name in ANDROID_NDK ANDROID_NDK_HOME ANDROID_NDK_ROOT; do
@@ -204,7 +204,7 @@ jobs:
         working-directory: dist/go
         run: sha256sum workfort-play.aab workfort-play-mapping.txt | tee workfort-play-SHA256SUMS.txt
 
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: android-play-${{ needs.decide.outputs.tag }}
           path: |
@@ -217,7 +217,7 @@ jobs:
       # On a dry run too, to prove that the sign-in works.
       - name: Sign in to Google
         id: auth
-        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3.1.0
         with:
           workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ${{ vars.PLAY_PUBLISH_SERVICE_ACCOUNT }}

@@ -11,7 +11,7 @@ mise run test-android-go      # Kotlin unit tests, and Go's JNI library in this 
 The bundle for Google Play: `SCOPE_VERSION=vX.Y.Z mise run build:go-android-play`, with the upload
 key or `WORKFORT_TEST_KEY=1`. See [the Google Play document](../docs/android-play-store.md).
 
-All need `ANDROID_HOME` with `platforms;android-36`, `build-tools;35.0.0` and `ndk;27.0.12077973`.
+All need `ANDROID_HOME` with `platforms;android-36`, `build-tools;36.0.0` and `ndk;30.0.16248370`.
 
 | Gradle property | Meaning |
 |---|---|

@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 plugins {
     id("com.android.application")
-    id("org.jetbrains.kotlin.android")
 }
 
 val repo: File = rootProject.file("..")
@@ -37,7 +36,7 @@ val releaseKeystore = providers.environmentVariable("WORKFORT_KEYSTORE").orNull?
 
 android {
     compileSdk = 36
-    ndkVersion = "27.0.12077973"
+    ndkVersion = "30.0.16248370"
     // The package of the Kotlin code, and of the JNI names in Go. Not the app ID below.
     namespace = "com.workfort.app"
     defaultConfig {
@@ -81,11 +80,8 @@ android {
         }
     }
     compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_1_8
-        targetCompatibility = JavaVersion.VERSION_1_8
-    }
-    kotlinOptions {
-        jvmTarget = "1.8"
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
     }
     buildFeatures {
         buildConfig = true
@@ -130,7 +126,7 @@ val goLibraries = abis.map { abi ->
             "GOOS" to "android",
             "GOARCH" to target.goArch,
             "GOARM" to "7",
-            "CC" to "${android.ndkDirectory}/toolchains/llvm/prebuilt/${ndkHost()}/bin/${target.clang}${android.defaultConfig.minSdk}-clang",
+            "CC" to "${androidComponents.sdkComponents.ndkDirectory.get()}/toolchains/llvm/prebuilt/${ndkHost()}/bin/${target.clang}${android.defaultConfig.minSdk}-clang",
         )
         commandLine(
             "go", "build", "-trimpath", "-buildmode=c-shared", "-tags", "sqlite_omit_load_extension",
@@ -151,14 +147,15 @@ if (store == "play") {
     for (type in listOf("debug", "release")) {
         android.sourceSets.getByName(type).manifest.srcFile("src/play/AndroidManifest.xml")
     }
-    dependencies.add("implementation", "com.google.firebase:firebase-messaging:25.0.1")
+    dependencies.add("implementation", "com.google.firebase:firebase-messaging:26.0.3")
     dependencies.add("implementation", "com.google.android.play:app-update:2.1.0")
 }
-android.sourceSets.getByName("main").java.srcDir(if (store == "play") "src/play/java" else "src/selfhosted/java")
+android.sourceSets.getByName("main").kotlin.directories += if (store == "play") "src/play/java" else "src/selfhosted/java"
 android.sourceSets {
     getByName("main") {
-        assets.srcDir(layout.buildDirectory.dir("shared/assets"))
-        jniLibs.srcDir(layout.buildDirectory.dir("go"))
+        // The tasks that fill them: see dependsOn below.
+        assets.directories += layout.buildDirectory.dir("shared/assets").get().asFile.path
+        jniLibs.directories += layout.buildDirectory.dir("go").get().asFile.path
     }
 }
 // Unit tests need neither the shell nor Go.
@@ -169,13 +166,13 @@ tasks.configureEach {
 }
 
 dependencies {
-    implementation("androidx.webkit:webkit:1.14.0")
-    implementation("androidx.appcompat:appcompat:1.7.1")
-    implementation("androidx.activity:activity-ktx:1.10.1")
-    implementation("androidx.browser:browser:1.8.0")
-    implementation("com.google.android.material:material:1.12.0")
-    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("androidx.webkit:webkit:1.18.0")
+    implementation("androidx.appcompat:appcompat:1.8.0")
+    implementation("androidx.activity:activity-ktx:1.13.1")
+    implementation("androidx.browser:browser:1.10.0")
+    implementation("com.google.android.material:material:1.14.0")
+    implementation("com.squareup.okhttp3:okhttp:5.4.0")
     testImplementation("junit:junit:4.13.2")
-    testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
-    testImplementation("org.json:json:20240303")
+    testImplementation("com.squareup.okhttp3:mockwebserver:5.4.0")
+    testImplementation("org.json:json:20261213")
 }

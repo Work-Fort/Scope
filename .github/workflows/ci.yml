@@ -18,7 +18,7 @@ jobs:
     name: Breaking-change authorization
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - name: Reject unauthorized breaking-change commits
@@ -41,7 +41,7 @@ jobs:
     name: AUR .SRCINFO generator
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - name: Compare aur/srcinfo.sh with makepkg output
         run: bash .mise/tasks/test-aur-srcinfo
       - name: Check that aur/publish.sh never downgrades AUR
@@ -51,8 +51,8 @@ jobs:
     name: Proto types of service calls
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: lts/*
       - name: Test the check
@@ -64,15 +64,15 @@ jobs:
     name: Third-party notices
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go/scope/go.mod
           cache-dependency-path: go/scope/go.sum
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
         with:
           package_json_file: web/package.json
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: lts/*
           cache: pnpm
@@ -85,8 +85,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go/scope/go.mod
           cache-dependency-path: go/scope/go.sum
@@ -103,7 +103,7 @@ jobs:
     name: Re-run script for jobs without a runner
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - name: Check that only jobs without a runner are re-run
         run: bash .mise/tasks/test-rerun-unassigned
 
@@ -111,7 +111,7 @@ jobs:
     name: 16 KB page check for Android libraries
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - name: Test the check
         run: python3 .mise/tasks/test-android-bundle
 
@@ -120,8 +120,8 @@ jobs:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/cache@v4
+      - uses: actions/checkout@v7
+      - uses: actions/cache@v6
         with:
           path: ~/.cache/aur-build/pnpm
           key: aur-build-${{ hashFiles('web/pnpm-lock.yaml') }}
@@ -133,8 +133,8 @@ jobs:
     name: Container engine tests (Docker and Podman)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go/scope/go.mod
           cache-dependency-path: go/scope/go.sum
@@ -150,9 +150,22 @@ jobs:
   go-scope:
     name: Go core and web server
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:19
+        env:
+          POSTGRES_USER: scope
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U scope"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go/scope/go.mod
           cache-dependency-path: go/scope/go.sum
@@ -160,6 +173,8 @@ jobs:
       - name: Let only root change the folders in PATH
         run: sudo chmod go-w /usr/local /usr/local/bin /usr/local/sbin
       - name: go vet and go test -race
+        env:
+          SCOPE_TEST_POSTGRES: postgres://scope@127.0.0.1:5432/scope?sslmode=disable
         run: bash .mise/tasks/test-go-scope
       - name: Demo fort for the store pictures
         run: bash .mise/tasks/test-demo-fort
@@ -176,8 +191,8 @@ jobs:
           - { name: macos, runner: blacksmith-6vcpu-macos-15 }
           - { name: windows, runner: windows-latest }
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go/scope/go.mod
           cache-dependency-path: go/scope/go.sum
@@ -206,26 +221,28 @@ jobs:
     name: Android app on the Go core
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: "21"
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go/scope/go.mod
           cache-dependency-path: go/scope/go.sum
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
         with:
           package_json_file: web/package.json
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: lts/*
           cache: pnpm
           cache-dependency-path: web/pnpm-lock.yaml
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-provider: basic # the default one is proprietary
       - name: Install the Android SDK packages
-        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;35.0.0" "ndk;27.0.12077973" >/dev/null
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0" "ndk;30.0.16248370" >/dev/null
       - name: Kotlin and JNI tests
         run: bash .mise/tasks/test-android-go
       - name: Debug and release APKs
@@ -242,11 +259,11 @@ jobs:
     name: Chrome co-pilot extension
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
-      - uses: pnpm/action-setup@v4
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
         with:
           package_json_file: extensions/chrome/package.json
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: lts/*
           cache: pnpm
@@ -263,11 +280,11 @@ jobs:
       run:
         working-directory: web
     steps:
-      - uses: actions/checkout@v6
-      - uses: pnpm/action-setup@v4
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
         with:
           package_json_file: web/package.json
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: lts/*
           cache: pnpm
@@ -286,7 +303,7 @@ jobs:
         run: pnpm exec playwright test --project chromium --project webkit
       - name: Upload Playwright report
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: playwright-report
           path: |
