@@ -12,11 +12,13 @@ enum {
 	WIDTH = 560,
 	APART = 16,
 	MAX_DETAILS = 480, // so that the whole window fits on a screen with 768 lines
+	BRIEF_DETAILS = 260,
 };
 
 struct hk_review {
 	uintptr_t id;
-	char *title, *intro, *key_label, *pin_label;
+	char *title, *agree, *intro, *key_label, *pin_label;
+	int brief;
 	GPtrArray *names, *values, *keys;
 	GArray *codes, *aparts; // of each line: whether its value is monospaced, and whether it has more space above
 	int key, asks_pin, front;
@@ -26,9 +28,11 @@ struct hk_review {
 	guint timer;
 };
 
-hk_review *hk_review_new(const char *title, const char *intro, const char *key_label, const char *pin_label) {
+hk_review *hk_review_new(const char *title, const char *agree, int brief, const char *intro, const char *key_label, const char *pin_label) {
 	hk_review *r = g_new0(hk_review, 1);
 	r->title = g_strdup(title);
+	r->agree = g_strdup(agree);
+	r->brief = brief;
 	r->intro = g_strdup(intro);
 	r->key_label = g_strdup(key_label);
 	r->pin_label = g_strdup(pin_label);
@@ -60,6 +64,7 @@ static gboolean end_review(gpointer data) {
 	g_array_unref(r->codes);
 	g_array_unref(r->aparts);
 	g_free(r->title);
+	g_free(r->agree);
 	g_free(r->intro);
 	g_free(r->key_label);
 	g_free(r->pin_label);
@@ -165,7 +170,7 @@ static gboolean ask(gpointer data) {
 	r->dialog = new_dialog(r->title, r->front);
 	GtkDialog *dialog = GTK_DIALOG(r->dialog);
 	add_button(dialog, "Cancel", GTK_RESPONSE_CANCEL);
-	add_button(dialog, r->title, GTK_RESPONSE_ACCEPT);
+	add_button(dialog, r->agree, GTK_RESPONSE_ACCEPT);
 	gtk_dialog_set_default_response(dialog, GTK_RESPONSE_ACCEPT);
 	gtk_dialog_set_response_sensitive(dialog, GTK_RESPONSE_ACCEPT, FALSE);
 
@@ -223,7 +228,7 @@ static gboolean ask(gpointer data) {
 	// GTK may open the window at its minimum height, so that has to be enough.
 	int height = 0;
 	gtk_widget_get_preferred_height_for_width(details, WIDTH, &height, NULL);
-	gtk_scrolled_window_set_min_content_height(GTK_SCROLLED_WINDOW(scroll), MIN(height, MAX_DETAILS));
+	gtk_scrolled_window_set_min_content_height(GTK_SCROLLED_WINDOW(scroll), MIN(height, r->brief ? BRIEF_DETAILS : MAX_DETAILS));
 
 	if (r->list != NULL)
 		g_signal_connect(r->list, "changed", G_CALLBACK(other_key), r);

@@ -27,6 +27,11 @@ type renewalRecord struct {
 	Entries        []renewalSigned `json:"entries,omitempty"`
 	// State is the last word for web content.
 	State Status `json:"state,omitempty"`
+	// Stopped: the issuer doesn't go on installing by itself.
+	Stopped bool `json:"stopped,omitempty"`
+	// NotAfter is when the first certificate of the last completed renewal ends, in Unix
+	// seconds. It outlives the records of later renewals.
+	NotAfter int64 `json:"not_after,omitempty"`
 }
 
 // renewalSigned is bound to the operation and generation of its record, and by the
@@ -45,6 +50,20 @@ func (e renewalSigned) request() RequestID {
 
 func (r *renewalRecord) signed() bool {
 	return len(r.Entries) > 0 && !slices.ContainsFunc(r.Entries, func(e renewalSigned) bool { return len(e.Certificate) == 0 })
+}
+
+// ends is when the first of the signed certificates ends, or 0 if one isn't here.
+func (r *renewalRecord) ends() (first int64) {
+	for _, e := range r.Entries {
+		c, err := readCertificate(e.Certificate)
+		if err != nil {
+			return 0
+		}
+		if t := c.tbs.notAfter.Unix(); first == 0 || t < first {
+			first = t
+		}
+	}
+	return first
 }
 
 func (r renewalRecord) clone() renewalRecord {

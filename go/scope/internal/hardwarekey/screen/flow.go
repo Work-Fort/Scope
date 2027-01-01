@@ -86,14 +86,42 @@ func Show(s Screen, c *hardwarekey.Ceremony, id hardwarekey.RequestID) {
 	}()
 }
 
-// ShowRenewal is Show for the renewal of a fort's CA certificates.
-func ShowRenewal(s Screen, r *hardwarekey.Renewal) {
+// RenewalPlan is a renewal as far as it could be checked without a hardware key, and
+// before anyone signs in for it.
+type RenewalPlan struct {
+	// Keys may sign.
+	Keys []hardwarekey.RenewalKey
+	// NeedsKey: one of them has to be connected before it goes on.
+	NeedsKey bool
+	// Question is what the person has to agree to first, if it isn't nil.
+	Question func(connected hardwarekey.RenewalKey) hardwarekey.Review
+	// Start is called after that. Until then nothing has been sent to the issuer.
+	Start func() (*hardwarekey.Renewal, error)
+}
+
+// Pinned is the plan for a renewal whose pins the person has agreed to before.
+func Pinned(r *hardwarekey.Renewal) *RenewalPlan {
+	return &RenewalPlan{Keys: r.Pins().Keys, NeedsKey: r.NeedsKey(), Start: func() (*hardwarekey.Renewal, error) { return r, nil }}
+}
+
+// ShowRenewal is Show for the renewal of a fort's CA certificates. ended, if it isn't nil,
+// is called after the last window, with the renewal if it got as far as that.
+func ShowRenewal(s Screen, plan func(context.Context) (*RenewalPlan, error), ended func(*hardwarekey.Renewal)) {
 	if !open.CompareAndSwap(false, true) {
 		return
 	}
 	go func() {
-		defer open.Store(false)
-		runRenewal(s, r)
+		var r *hardwarekey.Renewal
+		defer func() {
+			open.Store(false)
+			if ended != nil {
+				ended(r)
+			}
+		}()
+		front := false
+		if r = startRenewal(s, plan, &front); r != nil {
+			runRenewal(s, r, front)
+		}
 	}()
 }
 
@@ -110,44 +138,106 @@ func Confirm(s Screen, question hardwarekey.Review) (agreed, asked bool) {
 	return answer.Kind == Agreed, true
 }
 
-// cancelCheck is how soon a cancel ends a call to the issuer.
+// cancelCheck is how soon a cancel ends a call to the fort or the issuer.
 const cancelCheck = 100 * time.Millisecond
 
+// wait shows a text while work runs. A cancel ends its context.
+func wait(s Screen, text string, work func(ctx context.Context, window uintptr)) {
+	cancel := &hardwarekey.Cancel{}
+	s.Wait(text, cancel, func(window uintptr) {
+		ctx, stop := context.WithCancel(context.Background())
+		defer stop()
+		go func() {
+			tick := time.NewTicker(cancelCheck)
+			defer tick.Stop()
+			for !cancel.Cancelled() {
+				select {
+				case <-ctx.Done():
+					return
+				case <-tick.C:
+				}
+			}
+			stop()
+		}()
+		work(ctx, window)
+	})
+}
+
+// startRenewal checks the plan, then the key, and asks the person if it has to. nil: it
+// ended here.
+func startRenewal(s Screen, find func(context.Context) (*RenewalPlan, error), front *bool) *hardwarekey.Renewal {
+	var plan *RenewalPlan
+	var key hardwarekey.RenewalKey
+	var err error
+	wait(s, renewalText, func(ctx context.Context, window uintptr) {
+		if plan, err = find(ctx); err != nil || !plan.NeedsKey {
+			return
+		}
+		if ctx.Err() != nil {
+			err = hardwarekey.ErrCancelled
+			return
+		}
+		err = s.WithKey(false, window, func(k hardwarekey.Key) (err error) {
+			key, err = hardwarekey.FindRenewalKey(k.PIV, plan.Keys)
+			return err
+		})
+	})
+	if err != nil {
+		var keys []hardwarekey.RenewalKey
+		if plan != nil {
+			keys = plan.Keys
+		}
+		reportRenewal(s, err, keys, *front)
+		return nil
+	}
+	if plan.Question != nil {
+		answer := s.Ask(plan.Question(key), false, *front)
+		answer.PIN.Wipe()
+		if answer.Kind != Agreed {
+			return nil
+		}
+		*front = true
+	}
+	r, err := plan.Start()
+	if err != nil {
+		reportRenewal(s, err, plan.Keys, *front)
+		return nil
+	}
+	return r
+}
+
 // runRenewal shows one certificate after the other. Each has its own review, PIN and touch.
-func runRenewal(s Screen, r *hardwarekey.Renewal) {
-	for front := false; ; front = true {
+func runRenewal(s Screen, r *hardwarekey.Renewal, front bool) {
+	for ; ; front = true {
 		var entry hardwarekey.RequestID
 		var done bool
 		var err error
-		cancel := &hardwarekey.Cancel{}
-		s.Wait(renewalText, cancel, func(uintptr) {
-			ctx, stop := context.WithCancel(context.Background())
-			defer stop()
-			go func() {
-				tick := time.NewTicker(cancelCheck)
-				defer tick.Stop()
-				for !cancel.Cancelled() {
-					select {
-					case <-ctx.Done():
-						return
-					case <-tick.C:
-					}
-				}
-				stop()
-			}()
-			entry, done, err = r.Next(ctx)
-		})
+		wait(s, renewalText, func(ctx context.Context, _ uintptr) { entry, done, err = r.Next(ctx) })
 		if err != nil || done {
-			report(s, err, front)
+			reportRenewal(s, err, nil, front)
 			return
 		}
 		signed, err := carryOut(s, r.Ceremony(), entry, &front)
 		if err != nil {
-			report(s, err, true)
+			reportRenewal(s, err, r.ExpectedKeys(), true)
 		}
 		if !signed {
 			return
 		}
+	}
+}
+
+const noYubiKey = "No YubiKey found. Plug in your YubiKey, then try again."
+
+// reportRenewal is report, with what to do about the key. keys are those that would do.
+func reportRenewal(s Screen, err error, keys []hardwarekey.RenewalKey, front bool) {
+	switch {
+	case errors.Is(err, hardwarekey.ErrNoDevice):
+		s.Report(noYubiKey, true, front)
+	case errors.Is(err, hardwarekey.ErrWrongKey) && len(keys) > 0:
+		s.Report(hardwarekey.WrongRenewalKey(keys), true, front)
+	default:
+		report(s, err, front)
 	}
 }
 

@@ -12,16 +12,20 @@ import (
 	"github.com/Work-Fort/Scope/go/scope/internal/hardwarekey"
 )
 
+type noRenewal struct{}
+
+func (noRenewal) Status(context.Context) (hardwarekey.Status, bool) { return "", false }
+func (noRenewal) ShowMain(context.Context) bool                     { return false }
+
 // The page gives an ID and gets a word. Until a service is connected, nothing runs.
 func TestThePageGetsOneWordAboutAHardwareKey(t *testing.T) {
 	var shown []string
-	none := func(context.Context) *hardwarekey.Renewal { return nil }
-	answer, err := hardwareKeys(t.TempDir(), none, hardwarekey.NotConnected{}, func(c *hardwarekey.Ceremony, id hardwarekey.RequestID) {
+	answer, err := hardwareKeys(t.TempDir(), noRenewal{}, hardwarekey.NotConnected{}, func(c *hardwarekey.Ceremony, id hardwarekey.RequestID) {
 		shown = append(shown, id.String())
 		if _, err := c.Prepare(id, 0); err == nil {
 			t.Error("a request without a service")
 		}
-	}, func(*hardwarekey.Renewal) { t.Error("a renewal without an issuer") })
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

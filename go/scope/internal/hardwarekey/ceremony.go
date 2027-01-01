@@ -4,6 +4,7 @@ package hardwarekey
 
 import (
 	"bytes"
+	"cmp"
 	"fmt"
 	"maps"
 	"slices"
@@ -65,6 +66,10 @@ type Line struct {
 // Review is what the native screen shows: all of it, as plain text.
 type Review struct {
 	Title string
+	// Agree is the label of the button that agrees, if it isn't the title.
+	Agree string
+	// Short: the lines after the first few are details. They scroll in a low window.
+	Short bool
 	// Intro is a sentence above the lines, if there is one. It doesn't scroll with them.
 	Intro string
 	Lines []Line
@@ -86,6 +91,9 @@ type Prepared struct {
 	review      Review
 	used        atomic.Bool
 }
+
+// Button is the label of the button that agrees.
+func (r Review) Button() string { return cmp.Or(r.Agree, r.Title) }
 
 func (p *Prepared) Review() Review {
 	r := p.review

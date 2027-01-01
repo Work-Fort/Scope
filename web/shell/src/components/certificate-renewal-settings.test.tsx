@@ -2,12 +2,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flush } from 'solid-js';
 import { render } from '@solidjs/web';
-import type { RenewalPins } from '../lib/mobile';
+import type { CertificateRenewal } from '../lib/mobile';
 
 const host = vi.hoisted(() => ({
   desktop: true,
   can: true,
-  getRenewalPins: vi.fn(),
+  getCertificateRenewals: vi.fn(),
+  discoverCertificateRenewals: vi.fn(),
   importRenewalPins: vi.fn(),
   openCertificateRenewal: vi.fn(),
 }));
@@ -16,7 +17,12 @@ vi.mock('../lib/mobile', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../lib/mobile')>()),
   isDesktopApp: () => host.desktop,
   hostHas: () => host.can,
-  getRenewalPins: host.getRenewalPins,
+  listenHost: async (event: string, handler: () => void) => {
+    window.addEventListener(event, handler);
+    return () => window.removeEventListener(event, handler);
+  },
+  getCertificateRenewals: host.getCertificateRenewals,
+  discoverCertificateRenewals: host.discoverCertificateRenewals,
   importRenewalPins: host.importRenewalPins,
   openCertificateRenewal: host.openCertificateRenewal,
 }));
@@ -24,8 +30,12 @@ vi.mock('../lib/mobile', async (importOriginal) => ({
 const { default: CertificateRenewalSettings } = await import('./certificate-renewal-settings');
 const { toasts } = await import('../stores/toasts');
 
-const HOME: RenewalPins = { fort: 'https://home.example', issuer: 'home-ca', keys: ['YubiKey 1', 'Spare key'], shown: true };
-const OTHER: RenewalPins = { fort: 'https://other.example', issuer: 'other-ca', keys: ['Spare key'], shown: false };
+const DAY = 86_400;
+const at = (days: number) => Math.floor(Date.now() / 1000) + days * DAY + 60;
+const HOME: CertificateRenewal = {
+  fort: 'https://home.example', name: 'Home', issuer: 'home-ca', imported: false, state: '', following: false, not_after: at(2),
+};
+const OTHER: CertificateRenewal = { ...HOME, fort: 'https://other.example', name: 'Work', issuer: 'other-ca', not_after: at(40) };
 
 describe('CertificateRenewalSettings', () => {
   let dispose: (() => void) | undefined;
@@ -39,17 +49,28 @@ describe('CertificateRenewalSettings', () => {
     dispose = render(() => <CertificateRenewalSettings />, root);
     await settle();
   };
-  const button = (text: string) => [...document.querySelectorAll('void-button')].find((b) => b.textContent === text);
-  const press = async (text: string) => {
-    button(text)!.dispatchEvent(new CustomEvent('void-click', { bubbles: true }));
+  const row = (fort: string) => document.querySelector(`[data-renewal-fort="${fort}"]`)!;
+  const line = (fort: string) => {
+    const el = row(fort).querySelector('[data-renewal-expiry]');
+    return el && [el.textContent, el.getAttribute('data-renewal-expiry')];
+  };
+  const renew = (fort: string) => row(fort).querySelector('void-button') as HTMLElement & { disabled: boolean };
+  const press = async (el: Element) => {
+    el.dispatchEvent(new CustomEvent('void-click', { bubbles: true }));
     await settle();
   };
-  const issuers = () => [...document.querySelectorAll('[data-renewal-issuer]')].map((r) => r.getAttribute('data-renewal-issuer'));
+  const importItem = () => document.querySelector('[data-action="import-renewal-pins"]')!;
+  const importPins = async () => {
+    importItem().dispatchEvent(new CustomEvent('void-select', { bubbles: true }));
+    await settle();
+  };
+  const forts = () => [...document.querySelectorAll('[data-renewal-fort]')].map((r) => r.getAttribute('data-renewal-fort'));
 
   beforeEach(() => {
     host.desktop = true;
     host.can = true;
-    host.getRenewalPins.mockReset().mockResolvedValue([HOME, OTHER]);
+    host.getCertificateRenewals.mockReset().mockResolvedValue([HOME, OTHER]);
+    host.discoverCertificateRenewals.mockReset().mockResolvedValue([HOME, OTHER]);
     host.importRenewalPins.mockReset().mockResolvedValue(null);
     host.openCertificateRenewal.mockReset().mockResolvedValue(null);
   });
@@ -69,46 +90,71 @@ describe('CertificateRenewalSettings', () => {
     host.can = false;
     await mount();
     expect(document.querySelector('[data-group]')).toBeNull();
-    expect(host.getRenewalPins).not.toHaveBeenCalled();
+    expect(host.getCertificateRenewals).not.toHaveBeenCalled();
   });
 
-  it('offers only the import while nothing is pinned', async () => {
-    host.getRenewalPins.mockResolvedValue([]);
+  it('offers the import also while no Fort is listed', async () => {
+    host.getCertificateRenewals.mockResolvedValue([]);
     await mount();
-    expect(button('Import renewal pins')!.getAttribute('variant')).toBe('outline');
-    expect(button('Renew CA certificates')).toBeUndefined();
+    expect(document.querySelector('.settings-group__title')!.textContent).toBe('Certificate renewal');
+    expect(importItem().textContent).toBe('Import renewal pins');
+    expect(document.querySelector('[data-group="certificate-renewal"] void-panel')).toBeNull();
   });
 
-  it('names issuer, Fort and keys, and renews for the open Fort only', async () => {
+  it('names the Forts and the end of their certificates, and renews any of them', async () => {
     await mount();
-    expect(issuers()).toEqual(['home-ca', 'other-ca']);
-    expect(document.querySelector('[data-renewal-issuer="home-ca"]')!.textContent).toContain('https://home.example');
-    expect(document.querySelector('[data-renewal-keys]')!.textContent).toBe('YubiKey 1, Spare key');
-    expect(document.querySelector('[data-renewal-issuer="other-ca"] void-button')).toBeNull();
-    await press('Renew CA certificates');
-    expect(host.openCertificateRenewal).toHaveBeenCalledTimes(1);
+    expect(forts()).toEqual([HOME.fort, OTHER.fort]);
+    expect(row(HOME.fort).querySelector('void-row-text')!.textContent).toBe('HomeExpires in 2 days');
+    expect(line(HOME.fort)).toEqual(['Expires in 2 days', 'soon']);
+    expect(line(OTHER.fort)).toEqual(['Expires in 40 days', 'normal']);
+    expect(document.body.textContent).not.toMatch(/home-ca|home\.example|Open this Fort/);
+    expect(renew(OTHER.fort).textContent).toBe('Renew CA certificates');
+    expect(renew(OTHER.fort).getAttribute('variant')).toBe('outline');
+    await press(renew(OTHER.fort));
+    expect(host.openCertificateRenewal.mock.calls).toEqual([[OTHER.fort]]);
   });
 
-  it('says why the Renew button is absent, only for Forts that are not open', async () => {
-    host.getRenewalPins.mockResolvedValue([HOME, OTHER, { ...HOME, fort: 'https://broken.example', issuer: 'broken-ca', shown: false, open: true }]);
+  it('shows what the app knows at once, and then what the Forts said', async () => {
+    let answer!: () => void;
+    host.getCertificateRenewals.mockResolvedValue([HOME]);
+    host.discoverCertificateRenewals.mockReturnValue(new Promise<void>((done) => { answer = done; }));
     await mount();
-    const caption = (issuer: string) => document.querySelector(`[data-renewal-issuer="${issuer}"] [data-renewal-closed]`)?.textContent;
-    expect(caption('home-ca')).toBeUndefined();
-    expect(caption('other-ca')).toBe('Open this Fort to renew its CA certificates.');
-    expect(caption('broken-ca')).toBeUndefined();
+    expect(forts()).toEqual([HOME.fort]);
+    host.getCertificateRenewals.mockResolvedValue([HOME, OTHER]);
+    answer();
+    await settle();
+    expect(forts()).toEqual([HOME.fort, OTHER.fort]);
+  });
+
+  it('follows an install: no second click while the app waits for its end', async () => {
+    host.getCertificateRenewals.mockResolvedValue([{ ...HOME, state: 'installing', following: true }, OTHER]);
+    await mount();
+    expect(line(HOME.fort)).toEqual(['Installing new certificates…', 'normal']);
+    expect(renew(HOME.fort).disabled).toBe(true);
+    expect(renew(OTHER.fort).disabled).toBe(false);
+    const changed = async (r: Partial<CertificateRenewal>) => {
+      host.getCertificateRenewals.mockResolvedValue([{ ...HOME, ...r }, OTHER]);
+      window.dispatchEvent(new CustomEvent('workfort:certificate-renewal'));
+      await settle();
+    };
+    await changed({ state: 'stopped' });
+    expect(line(HOME.fort)).toEqual(['Installation did not finish. Choose Renew CA certificates to retry installing.', 'failed']);
+    expect(renew(HOME.fort).disabled).toBe(false);
+    await changed({ not_after: at(14) });
+    expect(line(HOME.fort)).toEqual(['Expires in 14 days', 'normal']);
   });
 
   it('shows the imported pins, and keeps the earlier ones when none are chosen or the app refuses', async () => {
     await mount();
-    await press('Import renewal pins');
-    expect(issuers()).toEqual(['home-ca', 'other-ca']);
+    await importPins();
+    expect(forts()).toEqual([HOME.fort, OTHER.fort]);
     host.importRenewalPins.mockRejectedValue(new Error('Refused for a test.'));
-    await press('Import renewal pins');
-    expect(issuers()).toEqual(['home-ca', 'other-ca']);
+    await importPins();
+    expect(forts()).toEqual([HOME.fort, OTHER.fort]);
     expect(toasts().some((t) => t.message === 'Refused for a test.')).toBe(true);
-    host.importRenewalPins.mockResolvedValue([{ ...HOME, issuer: 'test-ca' }]);
-    await press('Import renewal pins');
-    expect(issuers()).toEqual(['test-ca']);
+    host.importRenewalPins.mockResolvedValue([{ ...HOME, issuer: 'test-ca', imported: true, not_after: undefined }, OTHER]);
+    await importPins();
+    expect(line(HOME.fort)).toBeNull();
     expect(toasts().filter((t) => t.variant === 'success').map((t) => t.message)).toEqual(['Imported renewal pins: test-ca']);
   });
 });

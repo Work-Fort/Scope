@@ -6,8 +6,14 @@ package screen
 
 import (
 	"bytes"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"fmt"
 	"image/png"
+	"math/big"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -236,6 +242,94 @@ func TestAQuestionWithoutAKey(t *testing.T) {
 			t.Fatal("no answer")
 		}
 		if !w.Wait(false) || Open() {
+			t.Error("the window stays")
+		}
+	}
+}
+
+// firstRenewal is what the first renewal of a fort asks.
+func firstRenewal(t *testing.T, changed ...string) hardwarekey.Review {
+	t.Helper()
+	certificate := func(cn string, path int) (der, public []byte) {
+		key, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{Organization: []string{"Example"}, CommonName: cn}, NotBefore: time.Unix(1_780_000_000, 0), NotAfter: time.Unix(1_880_000_000, 0),
+			IsCA: true, BasicConstraintsValid: true, MaxPathLen: path, MaxPathLenZero: path == 0, KeyUsage: x509.KeyUsageCertSign, SignatureAlgorithm: x509.ECDSAWithSHA384}
+		if der, err = x509.CreateCertificate(rand.Reader, c, c, &key.PublicKey, key); err != nil {
+			t.Fatal(err)
+		}
+		if public, err = x509.MarshalPKIXPublicKey(&key.PublicKey); err != nil {
+			t.Fatal(err)
+		}
+		return der, public
+	}
+	root, _ := certificate("Example Root CA", 2)
+	d := &hardwarekey.DiscoveredRenewal{Issuer: hardwarekey.RenewalIssuer{Fort: "https://fort.example", API: "https://renew.fort.example", Issuer: "fort-issuing-ca"}}
+	signer, _ := certificate("Example Offline CA", 1)
+	for _, name := range []string{"online", "agent"} {
+		der, public := certificate("Example "+name+" CA", 0)
+		c, err := x509.ParseCertificate(der)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d.Issuer.Profiles = append(d.Issuer.Profiles, hardwarekey.Profile{Name: name, Root: root, Issuers: [][]byte{signer}, Subject: c.RawSubject, SubjectPublicKey: public, MaxValiditySecs: 14 * 86400})
+		d.Ends = append(d.Ends, 1_798_912_800)
+	}
+	return hardwarekey.ReviewRenewal("Home", d, hardwarekey.RenewalKey{Label: "YubiKey 1", Serial: 12345678}, changed)
+}
+
+// The first renewal of a fort: what matters is in sight at once, and the rest below it. It
+// says "Continue", because nothing is renewed by that.
+func TestTheFirstRenewalOfAFort(t *testing.T) {
+	for name, changed := range map[string][]string{"renewal-first": nil, "renewal-changed": {"YubiKeys", "renewal server"}} {
+		r := firstRenewal(t, changed...)
+		w, answer := ask(t, r, false)
+		for _, l := range r.Lines {
+			if !w.Shows(l.Name) || !w.Shows(l.Value) {
+				t.Errorf("%q isn't shown", l.Name)
+			}
+		}
+		if w.Shows(pinLabel) || w.Type("1") || w.Click(r.Title) {
+			t.Error("it asks for more than to go on")
+		}
+		time.Sleep(pauseForTest + 300*time.Millisecond)
+		picture(t, w, name)
+		if !w.Click("Continue") {
+			t.Error("no button to go on")
+		}
+		if a := got(t, answer); a.Kind != Agreed {
+			t.Errorf("%+v", a)
+		}
+		w.Wait(false)
+	}
+}
+
+func TestTheRenewalWithoutItsKey(t *testing.T) {
+	keys := []hardwarekey.RenewalKey{{Label: "YubiKey 1", Serial: 12345678}, {Label: "YubiKey 2", Serial: 23456789}}
+	for name, x := range map[string]struct {
+		err  error
+		keys []hardwarekey.RenewalKey
+		want string
+	}{
+		"renewal-no-yubikey":       {hardwarekey.ErrNoDevice, keys, "No YubiKey found. Plug in your YubiKey, then try again."},
+		"renewal-wrong-yubikey":    {hardwarekey.ErrWrongKey, keys[:1], "Wrong YubiKey. Plug in YubiKey 1 (serial 12345678), then try again."},
+		"renewal-wrong-of-several": {hardwarekey.ErrWrongKey, keys, "Wrong YubiKey. Plug in YubiKey 1 (serial 12345678) or YubiKey 2 (serial 23456789), then try again."},
+	} {
+		w, done := screentest.Window(reportTitle+" - WorkFort"), make(chan struct{})
+		go func() { defer close(done); reportRenewal(Native{}, x.err, x.keys, true) }()
+		if !w.Wait(true) {
+			t.Fatal("no window")
+		}
+		time.Sleep(300 * time.Millisecond)
+		if !w.Shows(x.want) {
+			t.Errorf("%s: it doesn't say so", name)
+		}
+		picture(t, w, name)
+		w.Click("Close")
+		<-done
+		if !w.Wait(false) {
 			t.Error("the window stays")
 		}
 	}

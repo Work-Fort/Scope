@@ -4,6 +4,7 @@ package server
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
 	"io"
 	"net/http"
@@ -104,4 +105,59 @@ func (s *Server) DialFort(ctx context.Context, fort, service, path string) (*web
 // HasService tells native code whether a fort has a service.
 func (s *Server) HasService(ctx context.Context, fort, name string) bool {
 	return slices.ContainsFunc(s.services(ctx, fort), func(svc domain.TrackedService) bool { return svc.Name == name && !svc.Hosted() })
+}
+
+// PylonAnswer is an answer of a fort's Pylon, for native code.
+type PylonAnswer struct {
+	Body []byte
+	// Roots are the roots that the connection was verified with. None on plain http.
+	Roots []*x509.Certificate
+}
+
+// errRefused: see AskPylon.
+var errRefused = errors.New("the fort didn't give an answer")
+
+// AskPylon reads path of a fort's Pylon, for native code. asUser sends the user's token,
+// and fails without one. A redirect isn't followed.
+func (s *Server) AskPylon(ctx context.Context, fort, path string, asUser bool) (PylonAnswer, error) {
+	f, err := s.Lookup(ctx, fort)
+	if err != nil {
+		return PylonAnswer{}, err
+	}
+	if f.PylonURL() == "" {
+		return PylonAnswer{}, errNoService
+	}
+	refused := ""
+	for {
+		t := domain.ProxyTarget{Base: f.PylonURL(), Path: path}
+		if asUser {
+			if t.Bearer = s.Auth.Token(ctx, fort, nil); t.Bearer == "" || t.Bearer == refused {
+				return PylonAnswer{}, errNoService
+			}
+		}
+		resp, perr := s.Proxy.Do(ctx, http.MethodGet, t, http.Header{"Accept": {"application/json"}}, nil)
+		if perr != nil {
+			return PylonAnswer{}, perr
+		}
+		if resp.StatusCode == http.StatusUnauthorized && asUser && refused == "" {
+			resp.Body.Close()
+			s.Auth.Refused(fort, t.Bearer, nil) // once more, if there is a newer token
+			refused = t.Bearer
+			continue
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			return PylonAnswer{}, errRefused
+		}
+		out := PylonAnswer{}
+		if out.Body, err = io.ReadAll(io.LimitReader(resp.Body, maxServiceList+1)); err != nil || len(out.Body) > maxServiceList {
+			return PylonAnswer{}, errRefused
+		}
+		if resp.TLS != nil {
+			for _, chain := range resp.TLS.VerifiedChains {
+				out.Roots = append(out.Roots, chain[len(chain)-1])
+			}
+		}
+		return out, nil
+	}
 }

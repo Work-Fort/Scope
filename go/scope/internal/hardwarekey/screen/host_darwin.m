@@ -10,12 +10,14 @@ static const NSTimeInterval PAUSE = 1;
 static const CGFloat WIDTH = 560, MARGIN = 20, NAMES = 140, ROW_GAP = 8, APART = 16, FIELD = 26, BUTTON = 32;
 static const CGFloat VALUES = 560 - 3 * 20 - 140;
 static const CGFloat MAX_DETAILS = 480; // so that the whole window fits on a screen with 768 lines
+static const CGFloat BRIEF_DETAILS = 260;
 
 static NSString *text(const char *s) { return [NSString stringWithUTF8String:s] ?: @""; }
 
 // HKReview is a review being put together.
 @interface HKReview : NSObject
-@property(nonatomic, copy) NSString *title, *intro, *keyLabel, *pinLabel;
+@property(nonatomic, copy) NSString *title, *agree, *intro, *keyLabel, *pinLabel;
+@property(nonatomic) BOOL brief;
 @property(nonatomic, strong) NSMutableArray<NSString *> *names, *values, *keys;
 @property(nonatomic, strong) NSMutableArray<NSNumber *> *codes, *aparts; // of each line: whether its value is monospaced, and whether it has more space above
 @end
@@ -146,7 +148,7 @@ static NSScrollView *details(HKReview *r) {
 		place(content, row[1], 2 * MARGIN + NAMES, y, VALUES, b);
 		y += MAX(a, b) + ROW_GAP;
 	}
-	CGFloat shown = MIN(all, MAX_DETAILS);
+	CGFloat shown = MIN(all, r.brief ? BRIEF_DETAILS : MAX_DETAILS);
 	NSScrollView *scroll = [[NSScrollView alloc] initWithFrame:NSMakeRect(0, 0, WIDTH, shown)];
 	scroll.scrollerStyle = NSScrollerStyleLegacy; // always visible if there is more to read
 	scroll.hasVerticalScroller = all > shown;
@@ -199,9 +201,11 @@ static void show(HKWindow *w, BOOL front) {
 	}
 }
 
-hk_review *hk_review_new(const char *title, const char *intro, const char *key_label, const char *pin_label) {
+hk_review *hk_review_new(const char *title, const char *agree, int brief, const char *intro, const char *key_label, const char *pin_label) {
 	HKReview *r = [HKReview new];
 	r.title = text(title);
+	r.agree = text(agree);
+	r.brief = brief != 0;
 	r.intro = text(intro);
 	r.keyLabel = text(key_label);
 	r.pinLabel = text(pin_label);
@@ -262,7 +266,7 @@ static void ask(uintptr_t number, HKReview *r, int key, BOOL asks_pin, BOOL fron
 	}
 	// On macOS the action is on the right.
 	CGFloat right = WIDTH - MARGIN;
-	w.accept = button(w, r.title, @selector(accept:), @"\r", &right);
+	w.accept = button(w, r.agree, @selector(accept:), @"\r", &right);
 	w.accept.enabled = NO;
 	w.close = button(w, @"Cancel", @selector(close:), @"\033", &right);
 	[w performSelector:@selector(pauseIsOver) withObject:nil afterDelay:PAUSE];

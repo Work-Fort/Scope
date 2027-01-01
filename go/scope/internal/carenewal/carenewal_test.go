@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//go:build desktop && (linux || darwin || windows)
-
-package main
+package carenewal
 
 import (
 	"bytes"
@@ -22,14 +20,15 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/Work-Fort/Scope/go/scope/internal/hardwarekey"
 	"github.com/Work-Fort/Scope/go/scope/internal/hardwarekey/screen"
+	"github.com/Work-Fort/Scope/go/scope/internal/host"
+	"github.com/Work-Fort/Scope/go/scope/internal/server"
 )
-
-const openRenewal = `{"requestId":"certificate-renewal"}`
 
 func syntheticIssuer(t *testing.T) hardwarekey.RenewalIssuer {
 	t.Helper()
@@ -62,24 +61,22 @@ func settingsText(t *testing.T, issuers ...hardwarekey.RenewalIssuer) []byte {
 	return text
 }
 
-// renewalApp is the part of the app for renewals, with a user who picks a file.
+const home = "https://fort.test.invalid"
+
+// renewalApp is the app with one fort and a user who picks a file.
 type renewalApp struct {
-	*renewals
+	*Renewals
 	t     *testing.T
 	pick  string
 	busy  bool
-	shows int
-	keys  invoke
+	shows atomic.Int32
 	// asked is every confirmation. The user agrees, unless answer says something else.
 	asked  []hardwarekey.Review
 	answer func() screen.AnswerKind
 }
 
-// confirmation is the native windows, with only the one that these tests need.
-type confirmation struct {
-	screen.Screen
-	a *renewalApp
-}
+// confirmation is the native windows, without a hardware key.
+type confirmation struct{ a *renewalApp }
 
 func (c confirmation) Ask(r hardwarekey.Review, asksPIN, _ bool) screen.Answer {
 	c.a.asked = append(c.a.asked, r)
@@ -91,27 +88,38 @@ func (c confirmation) Ask(r hardwarekey.Review, asksPIN, _ bool) screen.Answer {
 	}
 	return screen.Answer{Kind: screen.Agreed}
 }
+func (c confirmation) Wait(_ string, _ *hardwarekey.Cancel, work func(uintptr)) { work(0) }
+func (c confirmation) Report(string, bool, bool)                                { c.a.shows.Add(1) }
+func (c confirmation) SystemAsksFIDOPIN() bool                                  { return false }
+func (c confirmation) WithKey(bool, uintptr, func(hardwarekey.Key) error) error {
+	return hardwarekey.ErrNoDevice
+}
 
 func newRenewalApp(t *testing.T, config string) *renewalApp {
 	t.Helper()
 	a := &renewalApp{t: t}
-	a.renewals = openRenewals(t.Context(), renewalOptions{Config: config, Data: t.TempDir(),
+	var err error
+	a.Renewals, err = Open(t.Context(), Options{Config: config, Data: t.TempDir(),
 		Browse: func(string) error { t.Error("the browser opened"); return nil },
-		Fort:   func(context.Context) string { return "https://fort.test.invalid" },
+		Forts: func(context.Context) ([]host.KnownFort, error) {
+			return []host.KnownFort{{Name: "home", Label: "Home", Address: home}}, nil
+		},
+		Main: func() string { return "home" },
+		Ask: func(context.Context, string, string, bool) (server.PylonAnswer, error) {
+			t.Error("a fort without a sign-in was asked")
+			return server.PylonAnswer{}, errors.New("down")
+		},
+		Clock: func() uint64 { return uint64(time.Now().Unix()) },
 		Pick: func(context.Context) ([]string, error) {
 			if a.pick == "" {
 				return nil, nil
 			}
 			return []string{a.pick}, nil
 		},
-		Confirm: confirmRenewalPins(confirmation{a: a}),
-		Busy:    func() bool { return a.busy }})
-	keys, err := hardwareKeys(a.Data, a.shown, hardwarekey.NotConnected{},
-		func(*hardwarekey.Ceremony, hardwarekey.RequestID) {}, func(*hardwarekey.Renewal) { a.shows++ })
+		Screen: confirmation{a}, Busy: func() bool { return a.busy }, Emit: func(string, any) {}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	a.keys = a.guard(keys)
 	return a
 }
 
@@ -122,42 +130,59 @@ func (a *renewalApp) choose(text []byte) (string, error) {
 	if err := os.WriteFile(a.pick, text, 0o644); err != nil {
 		a.t.Fatal(err)
 	}
-	got, err := a.invoke(a.t.Context(), importRenewalPins, json.RawMessage(`{"path":"/not/for/the/page"}`))
+	got, err := a.Invoke(a.t.Context(), importPins, json.RawMessage(`{"path":"/not/for/the/page"}`))
 	answer, _ := json.Marshal(got)
 	return string(answer), err
 }
 
-// dispatched: "Renew CA certificates" opens the renewal's own window.
+// dispatched: "Renew CA certificates" opens the renewal's own window. Nobody signs in
+// before the key is there.
 func (a *renewalApp) dispatched() bool {
 	a.t.Helper()
-	before := a.shows
-	if got, err := a.keys(a.t.Context(), "hardware_key_open", json.RawMessage(openRenewal)); err != nil || got != nil {
-		a.t.Errorf("%v, %v", got, err)
+	before := a.shows.Load()
+	got, err := a.Invoke(a.t.Context(), openOne, json.RawMessage(`{"fort":"`+home+`"}`))
+	if got != nil {
+		a.t.Errorf("%v", got)
 	}
-	return a.shows == before+1
+	for range 500 {
+		if !screen.Open() {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	return err == nil && a.shows.Load() == before+1
+}
+
+func (a *renewalApp) pins() []Row {
+	a.t.Helper()
+	got, err := a.Invoke(a.t.Context(), list, nil)
+	if err != nil {
+		a.t.Fatal(err)
+	}
+	return got.([]Row)
 }
 
 func TestTheIssuerOfARenewalComesFromTheSettings(t *testing.T) {
 	config, issuer := t.TempDir(), syntheticIssuer(t)
-	if a := newRenewalApp(t, config); len(a.byFort) != 0 || a.dispatched() {
+	if a := newRenewalApp(t, config); len(a.active) != 0 || a.dispatched() {
 		t.Error("an issuer without settings")
 	}
 	write := func() {
-		if err := os.WriteFile(filepath.Join(config, renewalSettings), settingsText(t, issuer), 0o600); err != nil {
+		if err := os.WriteFile(filepath.Join(config, importedFile), settingsText(t, issuer), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
 	write()
 	a := newRenewalApp(t, config)
-	if len(a.byFort) != 1 || !a.dispatched() {
-		t.Errorf("%d issuers", len(a.byFort))
+	if len(a.active) != 1 || !a.dispatched() {
+		t.Errorf("%d issuers", len(a.active))
 	}
-	if word, err := a.keys(t.Context(), "hardware_key_status", json.RawMessage(openRenewal)); err != nil || word != hardwarekey.StatusNone {
-		t.Errorf("%v, %v", word, err)
+	if word, known := a.Status(t.Context()); !known || word != hardwarekey.StatusNone {
+		t.Errorf("%v, %v", word, known)
 	}
 	issuer.Scopes = []string{"renew", "openid"}
 	write()
-	if a := newRenewalApp(t, config); len(a.byFort) != 0 {
+	if a := newRenewalApp(t, config); len(a.active) != 0 {
 		t.Error("settings that ask for a sign-in token were accepted")
 	}
 }
@@ -173,15 +198,16 @@ func TestImportedPinsCountAtOnceAndArePrivate(t *testing.T) {
 	// Also the layout of the file stays.
 	text := append(settingsText(t, issuer, elsewhere), '\n')
 	answer, err := a.choose(text)
-	want := `[{"fort":"https://fort.test.invalid/","issuer":"synthetic","keys":["One"],"shown":true,"open":true},` +
-		`{"fort":"https://other.test.invalid","issuer":"other","keys":["One"],"shown":false,"open":false}]`
+	// Without the certificates in use, nobody knows when they end.
+	want := `[{"fort":"https://fort.test.invalid","name":"Home","issuer":"synthetic","imported":true,"state":"","following":false},` +
+		`{"fort":"https://other.test.invalid","name":"other.test.invalid","issuer":"other","imported":true,"state":"","following":false}]`
 	if err != nil || answer != want {
 		t.Fatalf("%s, %v", answer, err)
 	}
 	if !a.dispatched() {
 		t.Error("no renewal with the new pins")
 	}
-	path := filepath.Join(config, renewalSettings)
+	path := filepath.Join(config, importedFile)
 	if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, text) {
 		t.Errorf("saved: %q, %v", got, err)
 	}
@@ -193,7 +219,7 @@ func TestImportedPinsCountAtOnceAndArePrivate(t *testing.T) {
 	if answer, err := a.choose(settingsText(t, issuer)); err != nil || !strings.Contains(answer, `"throwaway"`) || strings.Contains(answer, "other") {
 		t.Errorf("%s, %v", answer, err)
 	}
-	if again := newRenewalApp(t, config).pins(t.Context()); len(again) != 1 || again[0].Issuer != "throwaway" || again[0].Keys[0] != "Spare" || !again[0].Shown {
+	if again := newRenewalApp(t, config).pins(); len(again) != 1 || again[0].Issuer != "throwaway" {
 		t.Errorf("after a restart: %+v", again)
 	}
 	if files, _ := os.ReadDir(config); len(files) != 1 {
@@ -211,7 +237,7 @@ func TestRenewalPinImportRequiresNativeConfirm(t *testing.T) {
 	if len(a.asked) != 1 || a.asked[0].Intro != "WorkFort has no pins yet. These will be added." {
 		t.Errorf("without earlier pins: %+v", a.asked)
 	}
-	path := filepath.Join(config, renewalSettings)
+	path := filepath.Join(config, importedFile)
 	saved := func() string {
 		text, err := os.ReadFile(path)
 		if err != nil {
@@ -219,7 +245,7 @@ func TestRenewalPinImportRequiresNativeConfirm(t *testing.T) {
 		}
 		return string(text)
 	}
-	inUse := func() string { return a.pins(t.Context())[0].Issuer }
+	inUse := func() string { return a.pins()[0].Issuer }
 
 	next := syntheticIssuer(t)
 	next.Issuer, next.Keys[0].Label = "next\u202e", "Spare"
@@ -292,7 +318,7 @@ func TestARefusedImportChangesNothing(t *testing.T) {
 	}
 	unchanged := func(name string) {
 		t.Helper()
-		if got, err := os.ReadFile(filepath.Join(config, renewalSettings)); err != nil || !bytes.Equal(got, good) {
+		if got, err := os.ReadFile(filepath.Join(config, importedFile)); err != nil || !bytes.Equal(got, good) {
 			t.Errorf("%s: the file changed, %v", name, err)
 		}
 		if files, _ := os.ReadDir(config); len(files) != 1 || !a.dispatched() {
@@ -315,7 +341,7 @@ func TestARefusedImportChangesNothing(t *testing.T) {
 		"no key":           changed(func(i *hardwarekey.RenewalIssuer) { i.Keys = nil }),
 		"a sign-in scope":  changed(func(i *hardwarekey.RenewalIssuer) { i.Scopes = []string{"openid"} }),
 		"a fort twice":     settingsText(t, issuer, issuer),
-		"too large":        bytes.Repeat([]byte(" "), renewalSettingsLimit+1),
+		"too large":        bytes.Repeat([]byte(" "), settingsLimit+1),
 	} {
 		answer, err := a.choose(text)
 		if err == nil || answer != "null" || strings.Contains(err.Error(), "private") || strings.Contains(err.Error(), a.pick) {
@@ -343,7 +369,7 @@ func TestARefusedImportChangesNothing(t *testing.T) {
 
 	for name, pick := range map[string]string{"cancelled": "", "a folder": t.TempDir(), "no such file": filepath.Join(t.TempDir(), "x")} {
 		a.pick = pick
-		if got, err := a.invoke(t.Context(), importRenewalPins, nil); got != nil || (err == nil) != (pick == "") {
+		if got, err := a.Invoke(t.Context(), importPins, nil); got != nil || (err == nil) != (pick == "") {
 			t.Errorf("%s: %v, %v", name, got, err)
 		}
 		unchanged(name)
@@ -353,12 +379,12 @@ func TestARefusedImportChangesNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.Pick = func(context.Context) ([]string, error) { return []string{another, another}, nil }
-	if got, err := a.invoke(t.Context(), importRenewalPins, nil); got != nil || err == nil || strings.Contains(err.Error(), another) {
+	if got, err := a.Invoke(t.Context(), importPins, nil); got != nil || err == nil || strings.Contains(err.Error(), another) {
 		t.Errorf("several files: %v, %v", got, err)
 	}
 	unchanged("several files")
 	a.Pick = func(context.Context) ([]string, error) { return nil, errors.New("private words") }
-	if _, err := a.invoke(t.Context(), importRenewalPins, nil); err == nil || strings.Contains(err.Error(), "private") {
+	if _, err := a.Invoke(t.Context(), importPins, nil); err == nil || strings.Contains(err.Error(), "private") {
 		t.Errorf("no dialog: %v", err)
 	}
 }

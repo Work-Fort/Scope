@@ -355,26 +355,37 @@ export const removeBrowser = (localId: string): Promise<void> => invokeHost(REMO
 /** Only where the app can renew a fort's CA certificates (`docs/hardware-key.md`). */
 export const CERTIFICATE_RENEWAL_IMPORT = 'certificate_renewal_import';
 
-/** Whose CA certificates this device can renew: names only. */
-export interface RenewalPins {
-  /** The fort's address. */
+/** A Fort whose CA certificates this device can renew. */
+export interface CertificateRenewal {
+  /** The Fort's address. */
   fort: string;
+  /** What the user calls the Fort. */
+  name: string;
   issuer: string;
-  /** What the hardware keys that may sign are called. */
-  keys: string[];
-  /** It is the issuer of the fort that the app shows, and can renew. */
-  shown: boolean;
-  /** Its fort is the one that the app shows. If not `shown`, the app can't renew. Older apps don't say. */
-  open?: boolean;
+  /** From a file that the user imported, which counts instead of what the Fort says. */
+  imported: boolean;
+  /** `stopped`: the install goes on only if the user renews again. That needs no new signature. */
+  state: 'installing' | 'stopped' | '';
+  /** The app waits for the end of the install, and says so with `CERTIFICATE_RENEWAL_EVENT`. */
+  following: boolean;
+  /** When the first certificate ends, in Unix seconds. Absent until the app has verified it. */
+  not_after?: number;
 }
 
-export const getRenewalPins = (): Promise<RenewalPins[]> => invokeHost('certificate_renewal_pins');
+/** The list may have changed. */
+export const CERTIFICATE_RENEWAL_EVENT = 'workfort:certificate-renewal';
+
+/** What the app knows by itself. */
+export const getCertificateRenewals = (): Promise<CertificateRenewal[]> => invokeHost('certificate_renewal_pins');
+
+/** The same after the app has asked every Fort, which can take a while. */
+export const discoverCertificateRenewals = (): Promise<CertificateRenewal[]> => invokeHost('certificate_renewal_discover');
 
 /** The user chooses the file in the system's dialog and confirms it in a native window. `null`: they did not. */
-export const importRenewalPins = (): Promise<RenewalPins[] | null> => invokeHost(CERTIFICATE_RENEWAL_IMPORT);
+export const importRenewalPins = (): Promise<CertificateRenewal[] | null> => invokeHost(CERTIFICATE_RENEWAL_IMPORT);
 
-/** Opens the app's native window for the renewal of the fort that it shows. */
-export const openCertificateRenewal = (): Promise<void> => invokeHost('hardware_key_open', { requestId: 'certificate-renewal' });
+/** Opens the app's native windows for the renewal of the Fort at this address. */
+export const openCertificateRenewal = (fort: string): Promise<void> => invokeHost('certificate_renewal_open', { fort });
 
 /** What the tray menu tells the window about a phone. */
 export type DeviceBridgeRequest = { action: 'failed'; message: string };

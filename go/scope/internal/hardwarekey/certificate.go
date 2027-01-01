@@ -35,11 +35,13 @@ var (
 
 // The extensions of a CA certificate, by the last number of 2.5.29.x.
 const (
-	subjectKeyID     = 14
-	keyUsage         = 15
-	basicConstraints = 19
-	nameConstraints  = 30
-	authorityKeyID   = 35
+	subjectKeyID      = 14
+	keyUsage          = 15
+	basicConstraints  = 19
+	nameConstraints   = 30
+	authorityKeyID    = 35
+	policyConstraints = 36
+	extendedKeyUsage  = 37
 )
 
 // Profile is what a certificate has to be. Pinned in the app or its managed settings,
@@ -53,7 +55,8 @@ type Profile struct {
 	Subject          []byte `json:"subject"`
 	SubjectPublicKey []byte `json:"subject_public_key"`
 	MaxValiditySecs  uint64 `json:"max_validity_secs"`
-	PathLen          uint8  `json:"path_len"`
+	// PathLen is the longest path. A certificate without one is refused.
+	PathLen uint8 `json:"path_len"`
 	// NameConstraints is the DER of the exact extension, or nil: there must be none.
 	NameConstraints []byte `json:"name_constraints"`
 }
@@ -92,6 +95,7 @@ type tbsCertificate struct {
 	publicKey          []byte // SubjectPublicKeyInfo
 	extensions         map[int]extension
 	unknown, duplicate bool // extensions
+	unknownCritical    bool
 }
 
 type certificate struct {
@@ -171,7 +175,7 @@ func readTBS(der []byte) (*tbsCertificate, error) {
 		}
 		e.value = value
 		if len(oid) != 3 || oid[0] != 0x55 || oid[1] != 0x1d {
-			t.unknown = true
+			t.unknown, t.unknownCritical = true, t.unknownCritical || e.critical
 			continue
 		}
 		number := int(oid[2])
@@ -254,10 +258,7 @@ func checkCertificate(request CertificateRequest, profile *Profile, now uint64) 
 		return nil, err
 	}
 
-	mayIssue := "end certificates only, no further CAs"
-	if profile.PathLen > 0 {
-		mayIssue = fmt.Sprintf("certificates, with up to %d CAs below it", profile.PathLen)
-	}
+	length, _ := pathLen(tbs.extensions[basicConstraints].value)
 	limits := "none"
 	if profile.NameConstraints != nil {
 		if limits, err = nameLimits(profile.NameConstraints); err != nil {
@@ -277,13 +278,20 @@ func checkCertificate(request CertificateRequest, profile *Profile, now uint64) 
 		{Name: "Signed by", Value: issuerName},
 		{Name: "Valid from", Value: tbs.notBefore.Format(time.RFC3339)},
 		{Name: "Valid until", Value: tbs.notAfter.Format(time.RFC3339)},
-		{Name: "May issue", Value: mayIssue},
+		{Name: "May issue", Value: mayIssue(length)},
 		{Name: "Key usage", Value: "sign certificates and revocation lists"},
 		{Name: "Fingerprint", Value: fingerprint(tbs.publicKey)},
 		{Name: "Serial number", Value: hex.EncodeToString(tbs.serial)},
 		{Name: "Name limits", Value: limits},
 		{Name: "Checked against", Value: profile.Name},
 	}}, nil
+}
+
+func mayIssue(pathLen uint8) string {
+	if pathLen == 0 {
+		return "end certificates only, no further CAs"
+	}
+	return fmt.Sprintf("certificates, with up to %d CAs below it", pathLen)
 }
 
 func (c *checkedCertificate) digest() [48]byte { return sha512.Sum384(c.tbs) }
@@ -424,12 +432,8 @@ func checkExtensions(tbs *tbsCertificate, issuer *certificate, profile *Profile)
 		critical := true
 		switch number {
 		case basicConstraints:
-			var b cryptobyte.Builder
-			b.AddASN1(tags.SEQUENCE, func(b *cryptobyte.Builder) {
-				b.AddASN1Boolean(true)
-				b.AddASN1Uint64(uint64(profile.PathLen))
-			})
-			if !bytes.Equal(e.value, b.BytesOrPanic()) {
+			// A shorter path than the pinned one allows less.
+			if length, ok := pathLen(e.value); !ok || length > profile.PathLen {
 				return Rejected("the CA limits aren't the approved ones")
 			}
 		case keyUsage: // keyCertSign and cRLSign, and nothing else

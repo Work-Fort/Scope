@@ -37,9 +37,13 @@ const BRIDGE = {
 };
 const POLICY = { capabilities: ['workfort.policy.v1'], capability_base_paths: { 'workfort.policy.v1': '/v1/policy' } };
 const SOUNDS = { notification_path: '/n', notification_sounds: { default: '/ui/sounds/chime.wav' } };
-const RENEWAL_PINS = [
-  { fort: 'https://home.example', issuer: 'home-ca', keys: ['YubiKey 1', 'Spare key'], shown: true },
-  { fort: 'https://staging.example', issuer: 'staging-ca', keys: ['Spare key'], shown: false },
+const HOUR = 3_600;
+const DAY = 24 * HOUR;
+type Renewal = Record<string, unknown> & { ends?: number };
+/** What the app says about two Forts. `ends` is in seconds from now. */
+const renewals = (home: Renewal = {}, staging: Renewal = {}): Renewal[] => [
+  { fort: 'https://home.example', name: 'Home', issuer: 'home-ca', imported: false, state: '', following: false, ends: 2 * DAY + HOUR, ...home },
+  { fort: 'https://staging.example', name: 'Staging', issuer: 'staging-ca', imported: false, state: '', following: false, ends: 40 * DAY + HOUR, ...staging },
 ];
 /** Apps with and without a sound of their own, and services that share their permissions. */
 const APPS = [
@@ -84,19 +88,22 @@ async function openSettings(page: Page, scheme: 'dark' | 'light', down = ''): Pr
     (route) => route.fulfill({ json: FORT_API[new URL(route.request().url()).pathname.replace('/forts/default/api', '')] }),
   );
   await page.addInitScript(
-    ([updates, bridge, unreachable, pins]) => {
+    ([updates, bridge, unreachable, listed]) => {
       const w = window as any;
+      w.__listed = listed;
+      w.__renewals = () => w.__listed.map(({ ends, ...r }: any) => ({ ...r, ...(ends !== undefined && { not_after: Math.floor(Date.now() / 1000) + ends }) }));
       w.__WORKFORT_HOST__.capabilities.push('switch_fort', 'add_fort', 'rename_fort', 'remove_fort', 'check_fort', 'new_browser_open', 'certificate_renewal_import');
       Object.assign(w.__host.commands, {
         switch_fort: () => null,
         check_fort: ({ fort }: { fort: string }) => ({ reachable: fort !== unreachable }),
         get_local_stack_updates: () => updates,
         get_device_bridge_status: () => bridge,
-        certificate_renewal_pins: () => pins,
+        certificate_renewal_pins: () => w.__renewals(),
+        certificate_renewal_discover: () => w.__renewals(),
         desktop_prefs_get: () => ({ close_to_tray: true, tray: true, background: false }),
       });
     },
-    [stackUpdates({}), BRIDGE, down, RENEWAL_PINS] as const,
+    [stackUpdates({}), BRIDGE, down, renewals()] as const,
   );
   await page.goto(CHAT_PATH);
   await h.waitForShell();
@@ -212,32 +219,48 @@ test('General has no devices, and a long tab scrolls beside a thin scroll bar', 
   if (browserName === 'chromium') expect(bar).toMatchObject({ width: 8, standard: ['auto', 'auto'], track: 'rgba(0, 0, 0, 0)' });
 });
 
-test('the Forts tab imports renewal pins and opens the renewal of the open Fort', async ({ page }) => {
+/** The app's list changes, as after a renewal. */
+async function listed(page: Page, list: Renewal[]): Promise<void> {
+  await page.evaluate((next) => {
+    (window as any).__listed = next;
+    window.dispatchEvent(new CustomEvent('workfort:certificate-renewal'));
+  }, list);
+}
+const renewalGroup = (page: Page) => dialog(page).locator('[data-group="certificate-renewal"]');
+const openRenewalMenu = (page: Page) => renewalGroup(page).getByRole('button', { name: 'More actions for Certificate renewal' }).click();
+
+test('the Forts tab renews the certificates of any Fort, and imports pins from its menu', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await openSettings(page, 'dark');
   await show(page, 'forts');
-  const group = dialog(page).locator('[data-group="certificate-renewal"]');
-  const issuers = group.locator('[data-renewal-issuer]');
+  const group = renewalGroup(page);
+  const rows = group.locator('[data-renewal-fort]');
   await expect(group.getByRole('heading', { name: 'Certificate renewal' })).toBeVisible();
-  await expect(issuers).toHaveCount(2);
-  await expect(issuers.first()).toContainText('home-ca');
-  await expect(issuers.first().locator('[data-renewal-keys]')).toHaveText('YubiKey 1, Spare key');
-  // Only the open Fort's certificates can be renewed.
-  const renew = group.getByRole('button', { name: 'Renew CA certificates' });
-  await expect(renew).toHaveCount(1);
-  await expect(group.locator('[data-renewal-closed]')).toHaveText(['Open this Fort to renew its CA certificates.']);
+  await expect(rows).toHaveCount(2);
+  await expect(rows.first()).toContainText('Home');
+  await expect(rows.first()).toContainText('Expires in 2 days');
+  await expect(rows.last()).toContainText('Expires in 40 days');
+  const color = (i: number) => rows.nth(i).locator('[data-renewal-expiry]').evaluate((e) => getComputedStyle(e).color);
+  expect(await color(0)).not.toBe(await color(1));
   const calls = (cmd: string) => page.evaluate((c) => (window as any).__host.calls.filter((x: any) => x.cmd === c), cmd);
-  await renew.click();
-  await expect.poll(() => calls('hardware_key_open')).toEqual([{ cmd: 'hardware_key_open', args: { requestId: 'certificate-renewal' } }]);
+  // Staging isn't the Fort that is open.
+  await rows.last().getByRole('button', { name: 'Renew CA certificates' }).click();
+  await expect.poll(() => calls('certificate_renewal_open')).toEqual([{ cmd: 'certificate_renewal_open', args: { fort: 'https://staging.example' } }]);
 
-  const importPins = group.getByRole('button', { name: 'Import renewal pins' });
+  await listed(page, renewals({}, { state: 'installing', following: true }));
+  await expect(rows.last()).toContainText('Installing new certificates…');
+  await expect(rows.last().locator('void-button')).toHaveJSProperty('disabled', true);
+
   await page.evaluate(() => {
-    (window as any).__host.commands.certificate_renewal_import = () => [{ fort: 'https://home.example', issuer: 'test-ca', keys: ['Test key'], shown: true }];
+    const w = window as any;
+    w.__host.commands.certificate_renewal_import = () => {
+      w.__listed = [{ ...w.__listed[0], issuer: 'test-ca', imported: true }];
+      return w.__renewals();
+    };
   });
-  await importPins.click();
-  await expect(issuers).toHaveCount(1);
-  await expect(issuers).toContainText('test-ca');
-  await expect(issuers).toContainText('Test key');
+  await openRenewalMenu(page);
+  await group.locator('[data-action="import-renewal-pins"]').click();
+  await expect(rows).toHaveCount(1);
   await expect(page.locator('void-toast').filter({ hasText: 'Imported renewal pins: test-ca' })).toBeVisible();
 
   await page.evaluate(() => {
@@ -245,9 +268,16 @@ test('the Forts tab imports renewal pins and opens the renewal of the open Fort'
       throw "The file wasn't imported: it isn't valid JSON. Your existing pins are still in use.";
     };
   });
-  await importPins.click();
+  await openRenewalMenu(page);
+  await group.locator('[data-action="import-renewal-pins"]').click();
   await expect(page.locator('void-toast').filter({ hasText: "it isn't valid JSON. Your existing pins are still in use." })).toBeVisible();
-  await expect(issuers).toContainText('test-ca');
+
+  // The import stays within reach.
+  await listed(page, []);
+  await expect(rows).toHaveCount(0);
+  await expect(group.locator('void-panel')).toHaveCount(0);
+  await openRenewalMenu(page);
+  await expect(group.locator('[data-action="import-renewal-pins"]')).toBeVisible();
 });
 
 for (const scheme of ['dark', 'light'] as const) {
@@ -261,9 +291,19 @@ for (const scheme of ['dark', 'light'] as const) {
       await page.screenshot({ path: `${SHOTS}/settings-${value}-1440-${scheme}.png` });
     }
     await show(page, 'forts');
-    await dialog(page).locator('[data-renewal-import]').scrollIntoViewIfNeeded();
-    await page.waitForTimeout(400);
-    await page.screenshot({ path: `${SHOTS}/settings-certificate-renewal-1440-${scheme}.png` });
+    for (const [name, list] of Object.entries({
+      'two-forts': renewals(),
+      installing: renewals({ state: 'installing', following: true }),
+      failed: renewals({ state: 'stopped' }),
+      expired: renewals({ ends: -HOUR }),
+      menu: renewals(),
+    })) {
+      await listed(page, list);
+      await renewalGroup(page).locator('[data-renewal-fort]').last().scrollIntoViewIfNeeded();
+      if (name === 'menu') await openRenewalMenu(page);
+      await page.waitForTimeout(400);
+      await page.screenshot({ path: `${SHOTS}/settings-certificate-renewal-${name}-1440-${scheme}.png` });
+    }
   });
 }
 

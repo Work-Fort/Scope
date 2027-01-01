@@ -111,6 +111,7 @@
     {"file": "go/scope/internal/server/fort.go", "call": "adminCatalogSources: .pylon(w, r, fort)", "none": "Passes requests and answers through unchanged."},
     {"file": "go/scope/internal/server/metrics.go", "call": "route \"GET /metrics\"", "none": "Prometheus text."},
     {"file": "go/scope/internal/server/native.go", "call": "DownloadLink: .Do(ctx, http.MethodGet, t)", "none": "Passes requests and answers through unchanged."},
+    {"file": "go/scope/internal/server/nativecall.go", "call": "AskPylon: .Do(ctx, http.MethodGet, t)", "types": ["ServiceList@go/scope/internal/wire/wire.go", "CertificateRenewalDescriptor@go/scope/internal/wire/renewal.go", "DiscoveryResponse@go/scope/internal/wire/wire.go"]},
     {"file": "go/scope/internal/server/nativecall.go", "call": "Call: .CallFort(ctx, s.main(), service)", "none": "Passes requests and answers through unchanged."},
     {"file": "go/scope/internal/server/nativecall.go", "call": "CallFort: .call(ctx, fort, service)", "none": "Passes requests and answers through unchanged.", "count": 2},
     {"file": "go/scope/internal/server/nativecall.go", "call": "call: .Do(ctx, method, t)", "none": "Passes requests and answers through unchanged."},

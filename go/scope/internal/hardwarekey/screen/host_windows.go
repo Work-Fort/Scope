@@ -40,6 +40,7 @@ const (
 	fieldHeight  = 26
 	buttonHeight = 30
 	maxDetails   = 480 // so that the whole window fits on a screen with 768 lines
+	briefDetails = 260
 )
 
 const maxPIN = 64 // more than the longest PIN of any key: 63 bytes
@@ -350,7 +351,7 @@ func (s *shown) text(parent uintptr, text string, id, x, y, width, height int32)
 
 // addDetails adds the rows of the review below top and returns where they end. Only they
 // scroll.
-func (s *shown) addDetails(lines []hardwarekey.Line, top int32) int32 {
+func (s *shown) addDetails(lines []hardwarekey.Line, top, most int32) int32 {
 	names, values, gap, edge := s.px(namesWidth), s.px(valuesWidth), s.px(rowGap), s.px(margin)
 	all := 2*edge - gap
 	var heights []int32
@@ -368,7 +369,7 @@ func (s *shown) addDetails(lines []hardwarekey.Line, top int32) int32 {
 			all += s.px(apart)
 		}
 	}
-	visible := min(all, s.px(maxDetails))
+	visible := min(all, s.px(most))
 	s.details = s.add(s.window, detailsClassName, "", wsVScroll|wsClipChildren, 0, 0, top, s.px(windowWidth), visible)
 	// The bar hides if everything fits.
 	i := scrollInfo{mask: sifRange | sifPage, max: all - 1, page: uint32(visible)}
@@ -504,7 +505,11 @@ func (Native) Ask(r hardwarekey.Review, asksPIN, front bool) Answer {
 		s.text(s.window, r.Intro, 0, edge, edge, width, height)
 		top = edge + height
 	}
-	x, y := 2*edge+names, s.addDetails(r.Lines, top)+edge
+	most := int32(maxDetails)
+	if r.Short {
+		most = briefDetails
+	}
+	x, y := 2*edge+names, s.addDetails(r.Lines, top, most)+edge
 
 	var keys uintptr
 	if len(r.Keys) > 0 {
@@ -527,7 +532,7 @@ func (Native) Ask(r hardwarekey.Review, asksPIN, front bool) Answer {
 		s.text(s.window, systemPIN, 0, x, y+s.px(4), values, field)
 		y += field + edge
 	}
-	s.finish(s.px(windowWidth), y, front, button{id: acceptID, label: r.Title, disabled: true}, button{id: closeID, label: "Cancel"})
+	s.finish(s.px(windowWidth), y, front, button{id: acceptID, label: r.Button(), disabled: true}, button{id: closeID, label: "Cancel"})
 	if front && asksPIN {
 		s.focus(pinID)
 	} else if front && keys != 0 {

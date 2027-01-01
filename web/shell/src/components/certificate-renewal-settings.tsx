@@ -1,32 +1,64 @@
 // SPDX-License-Identifier: Apache-2.0
 import { For, Show, createSignal, onSettled, type Component } from 'solid-js';
-import { Button } from '../access/parts';
+import { Button, MenuAction, MoreActions } from '../access/parts';
+import { expiry, type Expiry } from '../lib/certificate-expiry';
 import {
+  CERTIFICATE_RENEWAL_EVENT,
   CERTIFICATE_RENEWAL_IMPORT,
-  getRenewalPins,
+  discoverCertificateRenewals,
+  getCertificateRenewals,
   hostHas,
   importRenewalPins,
   isDesktopApp,
+  listenHost,
   openCertificateRenewal,
-  type RenewalPins,
+  type CertificateRenewal,
 } from '../lib/mobile';
 import { addToast } from '../stores/toasts';
 import SettingsGroup from './settings-group';
 
+const TICK_MS = 60_000;
+
+const TONE: Record<Expiry['tone'], string | undefined> = {
+  normal: undefined,
+  soon: 'certificate-renewal__soon',
+  failed: 'certificate-renewal__failed',
+};
+
 /**
- * Settings > Forts (desktop only): whose CA certificates this device can renew, and with which
- * hardware keys. The file is chosen, checked, confirmed and kept by the app, and the renewal has native
- * windows of its own: this page only opens them.
+ * Settings > Forts (desktop only): when the CA certificates of each Fort end, and a button to renew them. The app
+ * asks the Forts, verifies what they say and renews in native windows of its own: this page only opens them.
  */
 const CertificateRenewalSettings: Component = () => {
-  const [pins, setPins] = createSignal<RenewalPins[] | null>(null);
+  const [rows, setRows] = createSignal<CertificateRenewal[] | null>(null);
   const [busy, setBusy] = createSignal(false);
+  const [now, setNow] = createSignal(Date.now());
 
   onSettled(() => {
     if (!isDesktopApp() || !hostHas(CERTIFICATE_RENEWAL_IMPORT)) return;
-    getRenewalPins()
-      .then((list) => setPins(list))
-      .catch(() => setPins(null));
+    let gone = false;
+    let stop = () => {};
+    const read = async () => {
+      try {
+        const list = await getCertificateRenewals();
+        if (!gone) setRows(list);
+      } catch {
+        // What is shown stays.
+      }
+    };
+    void read(); // at once, also without a connection
+    // Read again, because the list may have changed while the Forts were asked.
+    discoverCertificateRenewals().then(read, () => {});
+    void listenHost(CERTIFICATE_RENEWAL_EVENT, () => void read()).then((unlisten) => {
+      if (gone) unlisten();
+      else stop = unlisten;
+    });
+    const tick = setInterval(() => setNow(Date.now()), TICK_MS);
+    return () => {
+      gone = true;
+      stop();
+      clearInterval(tick);
+    };
   });
 
   /** The app's refusals are for people to read. */
@@ -46,39 +78,48 @@ const CertificateRenewalSettings: Component = () => {
     run(async () => {
       const list = await importRenewalPins();
       if (!list) return; // no file was chosen, or not confirmed
-      setPins(list);
-      addToast('success', `Imported renewal pins: ${list.map((p) => p.issuer).join(', ')}`);
+      setRows(list);
+      addToast('success', `Imported renewal pins: ${list.filter((r) => r.imported).map((r) => r.issuer).join(', ')}`);
     });
 
   return (
-    <Show when={pins()}>
+    <Show when={rows()}>
       {(list) => (
-        <SettingsGroup label="Certificate renewal" heading name="certificate-renewal">
+        <SettingsGroup
+          label="Certificate renewal"
+          heading
+          name="certificate-renewal"
+          empty={list().length === 0}
+          actions={
+            <MoreActions name="Certificate renewal">
+              <MenuAction value="import-renewal-pins" disabled={busy()} onSelect={() => void importPins()}>Import renewal pins</MenuAction>
+            </MoreActions>
+          }
+        >
           <void-rows>
-            <For each={list()} keyed={(p: RenewalPins) => p.fort}>
-              {(p) => (
-                <void-row data-renewal-issuer={p().issuer}>
+            <For each={list()} keyed={(r: CertificateRenewal) => r.fort}>
+              {(r) => (
+                <void-row data-renewal-fort={r().fort}>
                   <void-row-text>
-                    <span>{p().issuer}</span>
-                    <span data-void-type="caption">{p().fort}</span>
-                    <span data-void-type="caption" data-renewal-keys>{p().keys.join(', ')}</span>
-                    <Show when={!p().shown && !p().open}>
-                      <span data-void-type="caption" data-renewal-closed>Open this Fort to renew its CA certificates.</span>
+                    <span>{r().name}</span>
+                    <Show when={expiry(r(), now())}>
+                      {(line) => (
+                        <span data-void-type="caption" class={TONE[line().tone]} data-renewal-expiry={line().tone}>{line().text}</span>
+                      )}
                     </Show>
                   </void-row-text>
-                  <Show when={p().shown}>
-                    <void-actions>
-                      <Button disabled={busy()} onPress={() => void run(openCertificateRenewal)}>Renew CA certificates</Button>
-                    </void-actions>
-                  </Show>
+                  <void-actions>
+                    <Button
+                      label={`Renew CA certificates of ${r().name}`}
+                      disabled={busy() || r().following}
+                      onPress={() => void run(() => openCertificateRenewal(r().fort))}
+                    >
+                      Renew CA certificates
+                    </Button>
+                  </void-actions>
                 </void-row>
               )}
             </For>
-            <void-row data-renewal-import>
-              <void-actions>
-                <Button disabled={busy()} onPress={() => void importPins()}>Import renewal pins</Button>
-              </void-actions>
-            </void-row>
           </void-rows>
         </SettingsGroup>
       )}

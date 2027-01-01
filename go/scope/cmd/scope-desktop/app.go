@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/Work-Fort/Scope/go/scope/internal/browserbridge"
+	"github.com/Work-Fort/Scope/go/scope/internal/carenewal"
 	"github.com/Work-Fort/Scope/go/scope/internal/clock"
 	"github.com/Work-Fort/Scope/go/scope/internal/desktop"
 	"github.com/Work-Fort/Scope/go/scope/internal/desktop/toast"
@@ -37,6 +38,7 @@ import (
 	"github.com/Work-Fort/Scope/go/scope/internal/netx"
 	"github.com/Work-Fort/Scope/go/scope/internal/providersignin"
 	"github.com/Work-Fort/Scope/go/scope/internal/serialbridge"
+	"github.com/Work-Fort/Scope/go/scope/internal/server"
 	"github.com/Work-Fort/Scope/go/scope/internal/sudoapproval"
 	"github.com/Work-Fort/Scope/go/scope/internal/webview"
 )
@@ -191,14 +193,24 @@ func (a *app) start(launch *update.Launch) error {
 	})
 
 	// Only certificate renewals have a service. Every other hardware-key request is refused.
-	renewals := openRenewals(a.ctx, renewalOptions{Config: a.at.config, Data: a.at.data, Browse: webview.Browse,
-		Fort: func(ctx context.Context) string { return a.host.Address(ctx, a.host.Main()) }, Pick: pickRenewalPins, Confirm: confirmRenewalPins(screen.Native{}), Busy: screen.Open})
-	keys, err := hardwareKeys(a.at.data, renewals.shown, hardwarekey.NotConnected{}, showHardwareKey, showRenewal)
+	renewals, err := carenewal.Open(a.ctx, carenewal.Options{Config: a.at.config, Data: a.at.data, Browse: webview.Browse,
+		Forts: func(ctx context.Context) ([]host.KnownFort, error) { return a.host.KnownForts(ctx) }, Main: func() string { return a.host.Main() },
+		Ask: func(ctx context.Context, fort, path string, asUser bool) (server.PylonAnswer, error) {
+			return a.host.AskPylon(ctx, fort, path, asUser)
+		},
+		Trusted: netx.TLSConfig().RootCAs, Clock: hardwarekey.SystemClock, Screen: screen.Native{}, Busy: screen.Open, Emit: a.emit,
+		Pick: func(ctx context.Context) ([]string, error) {
+			return picked(ctx, carenewal.ImportTitle, webview.PickFiles)
+		}})
+	var keys invoke
+	if err == nil {
+		keys, err = hardwareKeys(a.at.data, renewals, hardwarekey.NotConnected{}, showHardwareKey)
+	}
 	if err != nil {
 		slog.Warn("no hardware keys", "error", err)
 	} else {
-		a.route(hardwareKeyCommands, renewals.guard(keys))
-		a.route(renewalCommands, renewals.invoke)
+		a.route(hardwareKeyCommands, keys)
+		a.route(carenewal.Commands, renewals.Invoke)
 	}
 
 	var names []string

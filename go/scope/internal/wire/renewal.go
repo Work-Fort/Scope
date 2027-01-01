@@ -2,7 +2,32 @@
 
 package wire
 
-import issuerv1 "github.com/Work-Fort/Proto/gen/go/workfort/issuer/v1"
+import (
+	commonv1 "github.com/Work-Fort/Proto/gen/go/workfort/common/v1"
+	issuerv1 "github.com/Work-Fort/Proto/gen/go/workfort/issuer/v1"
+	pylonv1 "github.com/Work-Fort/Proto/gen/go/workfort/pylon/v1"
+)
+
+// What a fort says about the renewal of its CA certificates. It is checked before use:
+// see hardwarekey.VerifyRenewalDescriptor.
+type (
+	RenewalDescriptor        = commonv1.CertificateRenewalDescriptor
+	RenewalSigningKey        = commonv1.CertificateRenewalSigningKey
+	RenewalProfileDescriptor = commonv1.CertificateRenewalProfileDescriptor
+)
+
+// FortRenewal is the descriptor in Pylon's GET /api/services, or nil if it has none.
+func FortRenewal(body []byte) (*RenewalDescriptor, error) {
+	o, err := ParseObject(body)
+	if err != nil || !o.Has("certificate_renewal") {
+		return nil, err
+	}
+	var l pylonv1.ServiceList
+	if err := (Object{"certificate_renewal": o["certificate_renewal"]}).into(&l); err != nil {
+		return nil, err
+	}
+	return l.GetCertificateRenewal(), nil
+}
 
 // The messages of a certificate renewal, between the app and the issuer.
 type (
