@@ -88,7 +88,7 @@ const tab = (over: Partial<DeviceBridgeDevice> = {}) => pixel({
   page_title: 'Cart', page_origin: 'https://shop.example', ...over,
 });
 const isolated = (n: number, over: Partial<DeviceBridgeDevice> = {}) => pixel({
-  local_id: `browser:b${n}`, kind: 'browser', serial: `b${n}`, label: `Isolated browser ${n}`, device_id: `rdev_b${n}`,
+  local_id: `browser:b${n}`, kind: 'browser', serial: `b${n}`, label: `Browser ${n}`, device_id: `rdev_b${n}`,
   browser: { origins: [`https://s${n}.example`], allow_any_origin: false, term: 'session' }, ...over,
 });
 const used = (over: Partial<DeviceBridgeDevice> = {}) => pixel({ lease: { lease_id: 'l1', lessee: 'scope-dev' }, ...over });
@@ -261,7 +261,8 @@ describe('SharingSettings', () => {
     await mount();
     await show(used(), pixel({ local_id: 'usb:B', serial: 'B', label: 'Pixel 8', last_error: 'Can’t open the phone' }), serial({ session_only: true }));
     expect([part('usb:A', 'state'), part('usb:A', 'who')]).toEqual(['In use by scope-dev', 'ada, +1']);
-    expect([part('usb:B', 'state'), part('usb:B', 'error')]).toEqual(['Ready', 'Can’t open the phone']);
+    // Not "Ready" as well.
+    expect([part('usb:B', 'state'), part('usb:B', 'error')]).toEqual([undefined, 'Can’t open the phone']);
     await showKind('serial');
     expect(part('serial:X', 'who')).toBe('bob');
     // By its ID in Nexus, and not by its serial in Hive.
@@ -373,6 +374,31 @@ describe('SharingSettings', () => {
     expect(dialog()).not.toBeNull();
   });
 
+  it('says that a list can’t be loaded, and tries again', async () => {
+    const answer = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async () => new Response('{}', { status: 502 }));
+    await mount();
+    await show(pixel());
+    expect(part('usb:A', 'who')).toBe('Could not load the list.');
+    expect(button('Edit who can use Pixel 5')).toBeUndefined();
+    vi.mocked(fetch).mockImplementation(answer);
+    await press('Try again: Pixel 5');
+    expect(part('usb:A', 'who')).toBe('Only you');
+    expect(button('Edit who can use Pixel 5')).toBeDefined();
+  });
+
+  it('says in few words in a narrow list that another program has a phone, and all of it on its page', async () => {
+    narrow.is = true;
+    const last_error = 'Another program is using this phone. Close it to share the phone.';
+    desktop.status = base({ devices: [pixel({ busy: true, last_error })] });
+    await mount();
+    await showKind('adb');
+    expect(row('usb:A')!.querySelector('void-row-text')!.textContent).toBe('Pixel 5Used by another program');
+    row('usb:A')!.querySelector('button')!.click();
+    await settle();
+    expect(document.querySelector('[data-device-error]')!.textContent).toBe(last_error);
+  });
+
   it('removes a browser after a warning, which closes when the browser ends by itself', async () => {
     const warning = () => document.querySelector('[data-dialog="remove-browser"]') as HTMLElement & { open: boolean };
     const pick = async (n: number) => {
@@ -383,7 +409,7 @@ describe('SharingSettings', () => {
     await showKind('browser');
     await show(isolated(1), isolated(2));
     await pick(2);
-    expect(warning().querySelector('void-dialog-title')!.textContent).toBe('Remove Isolated browser 2?');
+    expect(warning().querySelector('void-dialog-title')!.textContent).toBe('Remove Browser 2?');
     expect(warning().querySelector('void-dialog-description')!.textContent!.replace(/\s+/g, ' ').trim())
       .toBe("This browser can open s2.example. It closes right away, and agents can't use it anymore.");
     await press('Cancel');
@@ -392,7 +418,7 @@ describe('SharingSettings', () => {
     await pick(2);
     await press('Remove');
     expect(desktop.removeBrowser).toHaveBeenCalledExactlyOnceWith('browser:b2');
-    expect(said('Could not remove Isolated browser 2. The disk is full.')).toBe(true);
+    expect(said('Could not remove Browser 2. The disk is full.')).toBe(true);
     await pick(1);
     expect(warning().open).toBe(true);
     await show(isolated(2));

@@ -32,7 +32,7 @@ const BRIDGE = {
       lease: { lease_id: 'l1', lessee: 'hive', vm_id: 'vm-0', lent_by: 'kazw', expires_at: '2099-01-01T00:00:00Z' },
     },
     { local_id: 'serial:S', kind: 'serial', serial: 'S', label: 'CP2102 (ttyUSB0)', enabled: true, device_id: 'rdev_S', streaming: false, last_error: null, busy: false },
-    { local_id: 'browser:bgr_1', kind: 'browser', serial: 'bgr_1', label: 'Isolated browser 1', enabled: true, device_id: 'rdev_B', streaming: false, last_error: null, busy: false },
+    { local_id: 'browser:bgr_1', kind: 'browser', serial: 'bgr_1', label: 'Browser 1', enabled: true, device_id: 'rdev_B', streaming: false, last_error: null, busy: false },
   ],
 };
 const POLICY = { capabilities: ['workfort.policy.v1'], capability_base_paths: { 'workfort.policy.v1': '/v1/policy' } };

@@ -110,7 +110,7 @@ export interface SharingPage {
   remove?: () => void;
 }
 
-/** Devices in use first, then by name, so that "Isolated browser 2" is before "Isolated browser 10". */
+/** Devices in use first, then by name, so that "Browser 2" is before "Browser 10". */
 const byUse = (a: DeviceBridgeDevice, b: DeviceBridgeDevice) =>
   Number(inUse(b)) - Number(inUse(a)) || nameOf(a).localeCompare(nameOf(b), 'en', { numeric: true });
 
@@ -196,6 +196,19 @@ const SharingSettings: Component<{
     if (narrow()) return inside() && d ? [d] : [];
     return kind() === 'browser' ? ofList(list()) : ofKind(kind());
   };
+  function readGrants(d: DeviceBridgeDevice) {
+    const key = grantsKey(d);
+    const mine = reads.get(key) ?? 0;
+    const isNewest = () => (reads.get(key) ?? 0) === mine;
+    loadGrants(d).then(
+      (value) => { if (isNewest()) showGrants(key, value); },
+      (e) => { if (isNewest()) setGrants((all) => ({ ...all, [key]: { state: 'failed', message: reason(e) } })); },
+    );
+  }
+  function retry(d: DeviceBridgeDevice) {
+    setGrants((all) => ({ ...all, [grantsKey(d)]: { state: 'loading' } }));
+    readGrants(d);
+  }
   const asked = new Set<string>();
   createEffect(
     () => [opening(), props.active ? seen().filter(canEdit).map((d) => ({ ...d, key: grantsKey(d) })) : []] as const,
@@ -203,18 +216,14 @@ const SharingSettings: Component<{
       for (const d of devices) {
         if (asked.has(d.key)) continue;
         asked.add(d.key);
-        const mine = reads.get(d.key) ?? 0;
-        loadGrants(d).then(
-          (value) => { if ((reads.get(d.key) ?? 0) === mine) showGrants(d.key, value); },
-          (e) => { if ((reads.get(d.key) ?? 0) === mine) setGrants((all) => ({ ...all, [d.key]: { state: 'failed', message: reason(e) } })); },
-        );
+        readGrants(d);
       }
     },
   );
   const who = (d: DeviceBridgeDevice): string => {
     named();
     const g = grants()[grantsKey(d)];
-    return !g || g.state === 'loading' ? 'Loading…' : g.state === 'failed' ? 'Could not load them.' : grantsSummary(g.value);
+    return !g || g.state === 'loading' ? 'Loading…' : g.state === 'failed' ? 'Could not load the list.' : grantsSummary(g.value);
   };
   const whyNot = (d: DeviceBridgeDevice) => { const g = grants()[grantsKey(d)]; return canEdit(d) && g?.state === 'failed' ? g.message : undefined; };
 
@@ -356,14 +365,22 @@ const SharingSettings: Component<{
 
   /** Who is using a device, with a dot while someone is. */
   const State: Component<{ device: DeviceBridgeDevice }> = (p) => (
-    <span data-void-type="caption" class="sharing__state" data-device-state>
-      <Show when={inUse(p.device)}><void-status-dot status="online" /></Show>
-      {(named(), phoneCaption(p.device))}
-    </span>
+    // A device with an error isn't ready.
+    <Show when={!p.device.last_error || inUse(p.device)}>
+      <span data-void-type="caption" class="sharing__state" data-device-state>
+        <Show when={inUse(p.device)}><void-status-dot status="online" /></Show>
+        {(named(), phoneCaption(p.device))}
+      </span>
+    </Show>
   );
-  const LastError: Component<{ device: DeviceBridgeDevice }> = (p) => (
+  /** `short`: for a list with little room, whose device has a page with all of it. */
+  const LastError: Component<{ device: DeviceBridgeDevice; short?: boolean }> = (p) => (
     <Show when={p.device.last_error}>
-      {(error) => <span data-void-type="caption" class="sharing__error" data-device-error={p.device.local_id}>{error()}</span>}
+      {(error) => (
+        <span data-void-type="caption" class="sharing__error" data-device-error={p.device.local_id}>
+          {p.short && p.device.busy ? 'Used by another program' : error()}
+        </span>
+      )}
     </Show>
   );
   const KindSwitch: Component<{ kind: Kind }> = (p) => (
@@ -417,7 +434,12 @@ const SharingSettings: Component<{
       <Show when={canEdit(p.device)} fallback={<><div role="cell" /><div role="cell" /></>}>
         <div role="cell" class="sharing-list__who" title={whyNot(p.device)} data-device-who>{who(p.device)}</div>
         <div role="cell">
-          <Button label={`Edit who can use ${nameOf(p.device)}`} onPress={() => setEditing(p.device.local_id)}>Edit…</Button>
+          <Show
+            when={whyNot(p.device)}
+            fallback={<Button label={`Edit who can use ${nameOf(p.device)}`} onPress={() => setEditing(p.device.local_id)}>Edit…</Button>}
+          >
+            <Button label={`Try again: ${nameOf(p.device)}`} onPress={() => retry(p.device)}>Try again</Button>
+          </Show>
         </div>
       </Show>
       <div role="cell"><UseButton device={p.device} /></div>
@@ -438,6 +460,7 @@ const SharingSettings: Component<{
       <void-row-text>
         <button type="button" onClick={() => setPage(p.device.local_id)}>{nameOf(p.device)}</button>
         <State device={p.device} />
+        <LastError device={p.device} short />
       </void-row-text>
       <Chevron />
     </void-row>
@@ -469,7 +492,7 @@ const SharingSettings: Component<{
             }
           >
             <div
-              class={['sharing-list__scroll', 'sharing-list__table', { 'sharing-list__table--menu': p.list === 'browser', 'sharing-list__table--local': local() }]}
+              class={['sharing-list__scroll', 'sharing-list__table', { 'sharing-list__table--menu': p.list === 'browser', 'sharing-list__table--local': local(), 'sharing-list__table--failed': shown().some((d) => whyNot(d)) }]}
               role="table" aria-label={KIND[kind()].title}
             >
               <Show when={shown().some(canEdit)}>
@@ -599,10 +622,17 @@ const SharingSettings: Component<{
           <Show when={canEdit(p.device)}>
             <void-row data-device-who>
               <void-row-text>
-                <button type="button" onClick={() => setEditing(p.device.local_id)}>Who can use it</button>
+                <Show
+                  when={whyNot(p.device)}
+                  fallback={<button type="button" onClick={() => setEditing(p.device.local_id)}>Who can use it</button>}
+                >
+                  <span>Who can use it</span>
+                </Show>
                 <span data-void-type="caption" title={whyNot(p.device)}>{who(p.device)}</span>
               </void-row-text>
-              <Chevron />
+              <Show when={whyNot(p.device)} fallback={<Chevron />}>
+                <Button label={`Try again: ${nameOf(p.device)}`} onPress={() => retry(p.device)}>Try again</Button>
+              </Show>
             </void-row>
           </Show>
         </void-rows>

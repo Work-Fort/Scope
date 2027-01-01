@@ -24,7 +24,7 @@ const port = (serial: string, label: string, over?: object) => device('serial', 
 const tab = (serial: string, title: string, host: string, over?: object) =>
   device('browser', 'browser', serial, 'Shared tab', { session_only: true, page_title: title, page_origin: `https://${host}`, ...over });
 const browser = (n: number, over?: object) =>
-  device('browser', 'browser', `bgr_${n}`, `Isolated browser ${n}`, { browser: { origins: ['https://shop.example'], allow_any_origin: false, term: 'until_revoked' }, ...over });
+  device('browser', 'browser', `bgr_${n}`, `Browser ${n}`, { browser: { origins: ['https://shop.example'], allow_any_origin: false, term: 'until_revoked' }, ...over });
 
 const BUSY = 'Another program is using this phone (for example adb on this computer). Close it to share the phone.';
 const DEVICES: Device[] = [
@@ -190,6 +190,7 @@ test.describe('in a wide window', () => {
     await expect(row(page, 'usb:P4')).toHaveText(/^Moto G7\s*Not shared$/);
     await expect(row(page, 'usb:P4').getByRole('button')).toHaveCount(0);
     await expect(row(page, 'usb:P5')).toContainText(BUSY);
+    await expect(row(page, 'usb:P5')).not.toContainText('Ready');
     // Of a device that is off the fort isn't asked, as that would name it.
     expect((await grantCalls(page)).map((c) => c.path).filter((p) => /P1\/|P4/.test(p))).toEqual([]);
 
@@ -411,7 +412,7 @@ test.describe('on a phone', () => {
     await dialog(page).locator('.sharing__lists void-tabs-trigger[value="browser"]').click();
     await expect(dialog(page).getByRole('button', { name: 'New browser' })).toBeVisible();
     await row(page, 'browser:bgr_1').click();
-    await dialog(page).getByRole('button', { name: 'More actions for Isolated browser 1' }).click();
+    await dialog(page).getByRole('button', { name: 'More actions for Browser 1' }).click();
     await page.locator('void-dropdown-menu-item[value="remove"]').click();
     await page.locator('[data-action="confirm-remove"]').click();
     await expect(title(page)).toHaveText('Browsers and tabs');
@@ -453,6 +454,17 @@ for (const scheme of ['dark', 'light'] as const) {
           if (kind === 'browser') {
             await dialog(page).locator('.sharing__lists void-tabs-trigger[value="browser"]').click();
             await take(page, 'list-browsers');
+          }
+          if (kind === 'browser' && narrow) {
+            await row(page, 'browser:bgr_10').click();
+            await dialog(page).getByRole('button', { name: /More actions/ }).click();
+            await take(page, 'browser-page-menu');
+            await page.keyboard.press('Escape');
+            await dialog(page).getByRole('button', { name: 'Back' }).click();
+          } else if (kind === 'browser') {
+            await row(page, 'browser:bgr_1').getByRole('button', { name: /More actions/ }).click();
+            await take(page, 'browser-menu');
+            await page.keyboard.press('Escape');
           }
           if (narrow && kind !== 'adb') await dialog(page).getByRole('button', { name: 'Back' }).click();
         }

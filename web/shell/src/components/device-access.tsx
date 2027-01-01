@@ -158,30 +158,32 @@ export const DeviceAccessDialog: Component<{
           )}
         </Show>
         <Show when={!failure(t)}>
-          <div
-            class="who-dialog__list" role="group" aria-label={t === 'allowed' ? 'Allowed agents and teams' : t === 'agent' ? 'Agents' : 'Teams'}
-            ref={(el) => { list = el; }}
-            onScroll={(e) => {
-              const el = e.currentTarget;
-              if (limit() < found[t]().length && el.scrollHeight - el.scrollTop < 2 * el.clientHeight) setLimit((n) => n + ROWS);
-            }}
-          >
-            <For each={found[t]().slice(0, limit())} keyed={granteeKey}>
-              {(g) => (
-                <div class="who-dialog__entry">
-                  <void-checkbox
-                    data-grantee={granteeKey(g())} prop:checked={ticked(t).has(granteeKey(g()))} prop:disabled={busy()}
-                    ref={voidOn('void-checkbox', 'void-change', (e) => tick(t, [g()], e.detail.checked))}
-                  >
-                    <void-row-text>
-                      <span class="who-dialog__name">{g().name}</span>
-                      <Show when={about(t, g())}><span data-void-type="caption">{about(t, g())}</span></Show>
-                    </void-row-text>
-                  </void-checkbox>
-                </div>
-              )}
-            </For>
-            <Show when={none(t)}><p class="who-dialog__none" aria-live="polite" data-access-none>{none(t)}</p></Show>
+          <div class="who-dialog__frame">
+            <div
+              class="who-dialog__list" role="group" aria-label={t === 'allowed' ? 'Allowed agents and teams' : t === 'agent' ? 'Agents' : 'Teams'}
+              ref={(el) => { list = el; }}
+              onScroll={(e) => {
+                const el = e.currentTarget;
+                if (limit() < found[t]().length && el.scrollHeight - el.scrollTop < 2 * el.clientHeight) setLimit((n) => n + ROWS);
+              }}
+            >
+              <For each={found[t]().slice(0, limit())} keyed={granteeKey}>
+                {(g) => (
+                  <div class="who-dialog__entry">
+                    <void-checkbox
+                      data-grantee={granteeKey(g())} prop:checked={ticked(t).has(granteeKey(g()))} prop:disabled={busy()}
+                      ref={voidOn('void-checkbox', 'void-change', (e) => tick(t, [g()], e.detail.checked))}
+                    >
+                      <void-row-text>
+                        <span class="who-dialog__name">{g().name}</span>
+                        <Show when={about(t, g())}><span data-void-type="caption">{about(t, g())}</span></Show>
+                      </void-row-text>
+                    </void-checkbox>
+                  </div>
+                )}
+              </For>
+              <Show when={none(t)}><p class="who-dialog__none" aria-live="polite" data-access-none>{none(t)}</p></Show>
+            </div>
           </div>
         </Show>
       </div>

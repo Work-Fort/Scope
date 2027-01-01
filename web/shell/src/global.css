@@ -449,7 +449,7 @@ void-nav-bar {
 /* Columns of one width in every row, whatever buttons it has now. */
 .sharing-list__row {
   display: grid;
-  grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr) 4.5rem var(--sharing-use, 7.5rem) 2.25rem;
+  grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr) var(--sharing-edit, 4.5rem) var(--sharing-use, 7.5rem) 2.25rem;
   align-items: center;
   column-gap: var(--void-space-3);
   min-block-size: 3.875rem;
@@ -459,7 +459,11 @@ void-nav-bar {
 }
 
 .sharing-list__table--menu .sharing-list__row {
-  grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr) 4.5rem var(--sharing-use, 7.5rem) 2rem 2.25rem;
+  grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr) var(--sharing-edit, 4.5rem) var(--sharing-use, 7.5rem) 2rem 2.25rem;
+}
+
+.sharing-list__table--failed {
+  --sharing-edit: 6.5rem;
 }
 
 .sharing-list__table--local {
@@ -552,6 +556,7 @@ void-nav-bar {
 .who-dialog__tabs,
 .who-dialog__tabs > void-tabs-content[active],
 .who-dialog__pane,
+.who-dialog__frame,
 .who-dialog__list {
   flex: 1 1 0;
   min-block-size: 0;
@@ -559,7 +564,8 @@ void-nav-bar {
 
 .who-dialog__body,
 .who-dialog__tabs > void-tabs-content[active],
-.who-dialog__pane {
+.who-dialog__pane,
+.who-dialog__frame {
   display: flex;
   flex-direction: column;
 }
@@ -590,9 +596,12 @@ void-nav-bar {
   gap: var(--void-space-2);
 }
 
+.who-dialog__frame {
+  border-block-start: var(--void-rule-between);
+}
+
 .who-dialog__list {
   overflow-y: auto;
-  border-block-start: var(--void-rule-between);
   /* Room for the focus ring of a box. */
   margin-inline: calc(-1 * var(--void-space-1));
   padding-inline: var(--void-space-1);

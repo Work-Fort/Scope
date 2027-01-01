@@ -1192,16 +1192,16 @@ func TestIsolatedBrowsersHaveNumbers(t *testing.T) {
 		}
 	}
 	first, second, third := add(), add(), add()
-	check(map[string]string{first: "Isolated browser 1", second: "Isolated browser 2", third: "Isolated browser 3"})
+	check(map[string]string{first: "Browser 1", second: "Browser 2", third: "Browser 3"})
 	if err := b.isolated.Revoke(t.Context(), first); err != nil {
 		t.Fatal(err)
 	}
 	b.close()
 	b = start()
 	defer func() { b.close() }()
-	check(map[string]string{second: "Isolated browser 2", third: "Isolated browser 3"})
+	check(map[string]string{second: "Browser 2", third: "Browser 3"})
 	fourth := add()
-	check(map[string]string{fourth: "Isolated browser 1", second: "Isolated browser 2", third: "Isolated browser 3"})
+	check(map[string]string{fourth: "Browser 1", second: "Browser 2", third: "Browser 3"})
 }
 
 func TestRegisterHost(t *testing.T) {
