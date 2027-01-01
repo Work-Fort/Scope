@@ -198,15 +198,15 @@ func (h *hub) signJobOff(ctx context.Context, p Port, job *jobOff) error {
 func explainJob(err error) error {
 	var status statusError
 	if !errors.As(err, &status) {
-		return errors.New("Flow can't be reached.")
+		return errors.New("Workflows can't be reached.")
 	}
 	switch status {
 	case 401:
 		return errors.New("You are signed out. Sign in to WorkFort and try again.")
 	case 403:
-		return errors.New("You may not do this in Flow.")
+		return errors.New("You may not do this in Workflows.")
 	case 404:
 		return errors.New("The machine doesn't have this job any more.")
 	}
-	return fmt.Errorf("Flow refused it (error %d).", int(status))
+	return fmt.Errorf("Workflows refused it (error %d).", int(status))
 }

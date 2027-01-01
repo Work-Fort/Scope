@@ -112,6 +112,8 @@ describe('App Store', () => {
     await mount();
     expect($('void-tabs')).toBeNull();
     expect($('void-shell[nav="side"] > void-sidebar > void-nav-links')).not.toBeNull();
+    expect($('void-sidebar')!.getAttribute('aria-label')).toBe('Apps');
+    expect($('h1')!.textContent).toBe('Apps');
     const links = [...document.querySelectorAll('void-nav-links a')];
     expect(links.map((a) => a.textContent)).toEqual(['Catalog', 'Installed1', 'Hosted services']);
     expect(links.every((a) => a.querySelector('svg[aria-hidden="true"]'))).toBe(true);

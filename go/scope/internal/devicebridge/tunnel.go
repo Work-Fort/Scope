@@ -74,8 +74,8 @@ var defaultTiming = timing{ping: 15 * time.Second, readDeadline: 45 * time.Secon
 // Why a session ended, besides an error.
 var (
 	errDisabled = errors.New("the device bridge was turned off")
-	errClosed   = errors.New("Nexus closed the connection") //nolint:staticcheck // a name
-	errSilent   = errors.New("no answer from Nexus")
+	errClosed   = errors.New("Compute closed the connection") //nolint:staticcheck // a name
+	errSilent   = errors.New("no answer from Compute")
 )
 
 type message struct {

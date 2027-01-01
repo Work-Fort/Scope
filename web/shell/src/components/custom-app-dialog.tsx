@@ -153,7 +153,7 @@ const CustomAppDialog: Component<Props> = (props) => {
               ref={input('url')}
               data-field="url"
             />
-            <void-field-helper>Where Pylon reaches the app, e.g. http://my-app:8080</void-field-helper>
+            <void-field-helper>Where Gateway reaches the app, e.g. http://my-app:8080</void-field-helper>
           </void-field>
           <div class="custom-app-form__pair">
             <void-field label="Probe URL" error={errors().probe_url}>

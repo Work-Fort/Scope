@@ -579,7 +579,7 @@ const AppStore: Component = () => {
 
   return (
     <void-shell nav="side" class="app-store">
-      <void-sidebar aria-label="App Store">
+      <void-sidebar aria-label="Apps">
         <void-nav-links ref={(el: HTMLElement) => { sections = el; }}>
           <ViewLink view="catalog" label="Catalog" icon={<><rect x="3" y="3" width="7" height="7" rx="1.5" /><rect x="14" y="3" width="7" height="7" rx="1.5" /><rect x="3" y="14" width="7" height="7" rx="1.5" /><rect x="14" y="14" width="7" height="7" rx="1.5" /></>} />
           <ViewLink view="installed" label="Installed" count={canManage() ? installedCount() : 0} icon={<><circle cx="12" cy="12" r="9" /><path d="m8.5 12.2 2.4 2.4 4.6-5" /></>} />
@@ -594,7 +594,7 @@ const AppStore: Component = () => {
         <void-page width="full">
           <Show when={!params.app}>
             <void-page-head flush>
-              <h1>{view() === 'sources' ? 'Sources' : 'App Store'}</h1>
+              <h1>{view() === 'sources' ? 'Sources' : 'Apps'}</h1>
               <p data-void-hide="narrow">
                 {view() === 'sources'
                   ? 'Where this Fort gets its apps. Only Fort admins can change this.'

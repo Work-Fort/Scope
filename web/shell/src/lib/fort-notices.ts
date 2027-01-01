@@ -63,7 +63,7 @@ export interface Telemetry {
 const LABELS: ReadonlyArray<[field: string, label: string]> = [
   ['install_id', 'Random Fort ID'],
   ['iso_week', 'Week'],
-  ['pylon_version', 'Pylon version'],
+  ['pylon_version', 'Gateway version'],
   ['bundle_version', 'WorkFort release'],
   ['connected_services', 'Connected services'],
   ['configured_agents', 'AI agents'],

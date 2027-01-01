@@ -45,7 +45,7 @@ export function deviceBridgeCaption(s: DeviceBridgeStatus, kind: 'adb' | 'serial
     case 'no_session':
       return `Sign in to a Fort to share ${kind === 'serial' ? what : 'USB phones'}.${local}`;
     case 'no_nexus':
-      return `${s.fort_name || 'This Fort'} has no Nexus, so ${what} cannot be shared with VMs.${local}`;
+      return `${s.fort_name || 'This Fort'} has no Compute, so ${what} cannot be shared with VMs.${local}`;
     case 'offline':
       return `Cannot reach the Fort${other}${s.error ? ` (${s.error})` : ''}; retrying.${local}`;
     default:

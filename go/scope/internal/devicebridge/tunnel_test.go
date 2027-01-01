@@ -458,7 +458,7 @@ func TestTakeBackCutsTheStreamWithoutNexus(t *testing.T) {
 	}
 	// Refused: the loan goes on.
 	f.nexus.lease = func(string, string, string) (int, string) { return 500, `{"detail":"no"}` }
-	if err := takeBack(); err == nil || err.Error() != "Nexus refused: no" {
+	if err := takeBack(); err == nil || err.Error() != "Compute refused: no" {
 		t.Fatal(err)
 	}
 	select {

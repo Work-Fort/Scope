@@ -552,7 +552,7 @@ test('an agent that could not be told is listed until dismissed', async ({ page 
   await expect(page.locator('.sudo-empty')).toHaveText('No requests are waiting.');
   await page.evaluate(() => {
     const w = window as any;
-    w.__sudo.notices = [{ id: 'abc', result: 'completed', why: 'Flow refused it (error 422)' }];
+    w.__sudo.notices = [{ id: 'abc', result: 'completed', why: 'Workflows refused it (error 422)' }];
     w.__sudoChanged();
   });
   await expect(page.locator('[data-notice=abc]')).toContainText('Its request has ended');
@@ -600,16 +600,16 @@ test('a request of another machine names it, and what Flow says is marked as suc
   await expect(page.locator('[data-details]')).toContainText('Produced on server');
   const flow = page.locator('[data-flow-refusal]');
   await expect(flow).toContainText('<b>unknown</b> key⟨U+202E⟩');
-  await expect(flow).toContainText('comes from Flow. It is not part of the signed request');
+  await expect(flow).toContainText('comes from Workflows. It is not part of the signed request');
   await expect(flow.locator('b')).toHaveCount(0);
 
   // The answer didn't get through.
   await page.evaluate(() => {
     const w = window as any;
-    w.__sudo.requests[0].failed = 'Flow can’t be reached.';
+    w.__sudo.requests[0].failed = 'Workflows can’t be reached.';
     w.__sudoChanged();
   });
-  await expect(page.getByRole('alert')).toHaveText('Flow can’t be reached.');
+  await expect(page.getByRole('alert')).toHaveText('Workflows can’t be reached.');
 });
 
 test('the list shows this device’s key and requests that can’t be shown', async ({ page }) => {

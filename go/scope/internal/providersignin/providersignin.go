@@ -46,9 +46,9 @@ const (
 
 // These errors are sentences for the user.
 var (
-	errExpired     = errors.New("Hive's request for this sign-in has expired. Wait for a new one, then try again.")
-	errHive        = errors.New("WorkFort can't reach Hive. Check that it's running and that you're connected, then try again.")
-	errBadRequest  = errors.New("Hive's request for this sign-in is incomplete. Update Hive and the WorkFort app, then try again.")
+	errExpired     = errors.New("The sign-in request from Teams has expired. Wait for a new one, then try again.")
+	errHive        = errors.New("WorkFort can't reach Teams. Check that it's running and that you're connected, then try again.")
+	errBadRequest  = errors.New("The sign-in request from Teams is incomplete. Update Teams and the WorkFort app, then try again.")
 	errNotFinished = errors.New("The sign-in wasn't finished in the browser in time. Try again.")
 )
 
@@ -208,7 +208,7 @@ func (s *Service) obtain(ctx context.Context, h hive, waiting **browser) (id, se
 		return "", "", err
 	}
 	if r.Subject != "" && r.Subject != subject {
-		return "", "", errors.New("This is a different ChatGPT account. To use it, add a new account in Hive.")
+		return "", "", errors.New("This is a different ChatGPT account. To use it, add a new account in Teams.")
 	}
 	if err := t.complete(); err != nil {
 		return "", "", err
@@ -273,7 +273,7 @@ func (s *Service) hive(fort, account string) (hive, error) {
 		return hive{}, errors.New("Open this account in WorkFort again, then retry.")
 	}
 	if account == "" || dots(account) {
-		return hive{}, errors.New("Hive didn't say which account to sign in.")
+		return hive{}, errors.New("Teams didn't say which account to sign in.")
 	}
 	return hive{s, plain, account, "/v1/catalog/accounts/" + url.PathEscape(account) + "/sign-in"}, nil
 }
@@ -325,7 +325,7 @@ func (h hive) fresh(r *wire.SignInRequest) error {
 
 func (h hive) deliver(ctx context.Context, id, sealed string) error {
 	if len(sealed) > maxSealed {
-		return errors.New("The sign-in is too large for Hive, so it wasn't sent.")
+		return errors.New("The sign-in is too large for Teams, so it wasn't sent.")
 	}
 	body, err := wire.SealedSignIn(id, sealed)
 	if err != nil {
@@ -338,7 +338,7 @@ func (h hive) deliver(ctx context.Context, id, sealed string) error {
 	case status == http.StatusAccepted:
 		return nil
 	case status == http.StatusConflict:
-		return errors.New("Hive no longer accepts this sign-in: its request was replaced or has expired, or another sign-in is already waiting to be picked up. Try again.")
+		return errors.New("Teams no longer accepts this sign-in: its request was replaced or has expired, or another sign-in is already waiting to be picked up. Try again.")
 	}
 	return h.refusal(status)
 }
@@ -348,11 +348,11 @@ func (h hive) refusal(status int) error {
 	case http.StatusUnauthorized:
 		return errors.New("Your WorkFort sign-in has ended. Sign in to WorkFort, then try again.")
 	case http.StatusForbidden:
-		return errors.New("You don't have permission to manage this account in Hive.")
+		return errors.New("You don't have permission to manage this account in Teams.")
 	case http.StatusNotFound:
-		return fmt.Errorf("Hive has no sign-in for an account named “%s”. Check the account, or update Hive.", h.account)
+		return fmt.Errorf("Teams has no sign-in for an account named “%s”. Check the account, or update Teams.", h.account)
 	case http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
 		return errHive
 	}
-	return fmt.Errorf("Hive couldn't handle the sign-in (error %d). Try again later.", status)
+	return fmt.Errorf("Teams couldn't handle the sign-in (error %d). Try again later.", status)
 }

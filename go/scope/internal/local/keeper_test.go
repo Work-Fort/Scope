@@ -131,6 +131,10 @@ func TestBothKeepers(t *testing.T) {
 	equal(t, u.Pending, false)
 	equal(t, len(u.ActiveWorkers), 0)
 	equal(t, u.component("login-keeper").Label, "Login keeper")
+	// People see the services' display names, never their IDs or code names.
+	for id, label := range map[string]string{"pylon": "Gateway", "sharkfin": "Chat", "hive": "Teams", "flow": "Workflows", "combine": "Assets"} {
+		equal(t, u.component(id).Label, label)
+	}
 
 	// Switching one off removes its container only.
 	h.switches(true, false)

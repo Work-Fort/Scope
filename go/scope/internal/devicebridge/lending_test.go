@@ -67,12 +67,12 @@ func TestRefusals(t *testing.T) {
 		status     int
 		body, want string
 	}{
-		{404, `{"status":404,"detail":"no such VM"}`, "Nexus refused: no such VM"},
+		{404, `{"status":404,"detail":"no such VM"}`, "Compute refused: no such VM"},
 		{401, "", "Your WorkFort sign-in has ended. Sign in again, then retry."},
 		{409, "{}", loanChanged("phone").Error()},
-		{500, "oops", "Nexus could not do this (error 500)."},
-		{500, `{"detail":7}`, "Nexus could not do this (error 500)."},
-		{503, `{"detail":"peer lookup failed"}`, "Nexus refused: peer lookup failed"},
+		{500, "oops", "Compute could not do this (error 500)."},
+		{500, `{"detail":7}`, "Compute could not do this (error 500)."},
+		{503, `{"detail":"peer lookup failed"}`, "Compute refused: peer lookup failed"},
 		{502, "<html>", errUnreachable.Error()},
 		{504, `{"detail":" "}`, errUnreachable.Error()},
 	} {

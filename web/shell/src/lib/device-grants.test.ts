@@ -45,7 +45,7 @@ describe('loadGrants', () => {
     answers[`GET ${URL}`] = json({ detail: 'OIDC required' }, 403);
     await expect(loadGrants(phone)).rejects.toMatchObject({ status: 403, denied: true, message: expect.stringMatching(/your own account/) });
     answers[`GET ${URL}`] = () => new Response('<html>', { status: 502 });
-    await expect(loadGrants(phone)).rejects.toThrow('Hive answered with an error (502).');
+    await expect(loadGrants(phone)).rejects.toThrow('Teams answered with an error (502).');
     answers[`GET ${URL}`] = json([]);
     await expect(loadGrants(phone)).rejects.toThrow(/can’t be read/);
     answers[`GET ${URL}`] = () => { throw new TypeError('offline'); };

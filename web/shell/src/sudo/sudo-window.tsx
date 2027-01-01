@@ -179,10 +179,10 @@ const Review: Component<{ fort?: string; detail: SudoDetail; item: SudoItem; fro
       <div class="sudo-body">
         <Show when={props.item.remote?.flow_refusal}>
           {(why) => (
-            <section class="sudo-flow" data-flow-refusal aria-label="Message from Flow">
+            <section class="sudo-flow" data-flow-refusal aria-label="Message from Workflows">
               <h2>An earlier answer didn't count</h2>
               <p><Plain text={why()} /></p>
-              <p class="sudo-muted">This message comes from Flow. It is not part of the signed request.</p>
+              <p class="sudo-muted">This message comes from Workflows. It is not part of the signed request.</p>
             </section>
           )}
         </Show>
@@ -283,7 +283,7 @@ const List: Component<{ state: SudoState; now: number }> = (props) => {
           {(b) => (
             <section class="sudo-notice" data-broken={b.id}>
               <p>
-                <strong>A request in Flow can't be shown</strong>, so it can't be answered here: {b.why}. Its item
+                <strong>A request in Workflows can't be shown</strong>, so it can't be answered here: {b.why}. Its item
                 is <code>{revealed(b.id)}</code>.
               </p>
             </section>

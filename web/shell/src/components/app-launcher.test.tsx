@@ -233,6 +233,7 @@ describe('App launcher menu', () => {
     for (const [action, page] of [['app-store', 'apps'], ['storage', 'storage'], ['status', 'status']]) {
       press('void-popover', 'void-open');
       expect(isOpen()).toBe(true);
+      if (action === 'app-store') expect(document.querySelector('[data-action="app-store"]')!.textContent!.trim()).toBe('Apps · Manage apps');
       press(`[data-action="${action}"]`);
       await vi.waitFor(() => expect(history.get()).toBe(`/forts/f0/${page}`));
       await vi.waitFor(() => expect(isOpen()).toBe(false));

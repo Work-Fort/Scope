@@ -232,7 +232,7 @@ function mdEscape(text: string): string {
 
 /** Markdown fallback of an `/armory` result for readers without the card. */
 export function armoryMarkdown(result: Pick<ArmoryResult, 'query' | 'apps' | 'storeRoute'>): string {
-  const head = result.query ? `**Armory:** apps matching “${mdEscape(result.query)}”` : '**Armory:** WorkFort apps';
+  const head = result.query ? `**WorkFort Apps:** apps matching “${mdEscape(result.query)}”` : '**WorkFort Apps**';
   const lines = [head, ''];
   if (result.apps.length === 0) {
     lines.push(result.query ? 'No apps match.' : 'The catalog has no apps yet.');
@@ -242,25 +242,25 @@ export function armoryMarkdown(result: Pick<ArmoryResult, 'query' | 'apps' | 'st
     if (!app.compatible) parts.push('upgrade required');
     lines.push(`- **${mdEscape(app.label)}:** ${mdEscape(app.tagline)} (${parts.join(' · ')})`);
   }
-  lines.push('', `Open the App Store: ${result.storeRoute}`);
+  lines.push('', `Open Apps: ${result.storeRoute}`);
   return lines.join('\n');
 }
 
 const armory: CommandDef = {
   descriptor: {
     name: 'armory',
-    description: 'Browse the Armory app catalog',
+    description: 'Browse the WorkFort Apps catalog',
     usage: '/armory [query]',
     argPlaceholder: '[query]',
     service: 'scope',
   },
   async execute(args, fort, list, signal) {
-    if (!fort) return fail('unavailable', 'Open a fort to browse the Armory.');
+    if (!fort) return fail('unavailable', 'Open a Fort to browse WorkFort Apps.');
     const query = args.trim();
     const [catalog, adminNames] = await Promise.all([
       loadArmoryApps(fort, signal).then(
         (listed) => ({ ok: true as const, listed }),
-        (err: unknown) => fail('unavailable', `The Armory catalog could not be loaded: ${err instanceof Error ? err.message : String(err)}`),
+        (err: unknown) => fail('unavailable', `The WorkFort Apps catalog could not be loaded: ${err instanceof Error ? err.message : String(err)}`),
       ),
       adminServiceNames(fort, signal),
     ]);

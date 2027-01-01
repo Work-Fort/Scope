@@ -148,11 +148,11 @@ type helpers struct {
 }
 
 var componentLabels = map[string]string{
-	"pylon":           "Pylon",
-	"sharkfin":        "Sharkfin",
-	"hive":            "Hive",
-	"flow":            "Flow",
-	"combine":         "Combine",
+	"pylon":           "Gateway",
+	"sharkfin":        "Chat",
+	"hive":            "Teams",
+	"flow":            "Workflows",
+	"combine":         "Assets",
 	"adjutant-acp":    "Agent runtime (ACP)",
 	"adjutant-native": "Agent runtime (native)",
 	"auth-keeper":     "Sign-in keeper",

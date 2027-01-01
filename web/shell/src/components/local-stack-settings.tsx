@@ -103,7 +103,7 @@ const LocalStackSettings: Component = () => {
               {workers().length === 1 ? 'An agent is working' : `${workers().length} agents are working`}
             </void-alert-title>
             <void-alert-description>
-              Updating restarts Flow and the agent runtime, which interrupts{' '}
+              Updating restarts Workflows and the agent runtime, which interrupts{' '}
               {workers()
                 .map((w) => w.work_item ?? w.name)
                 .join(', ')}

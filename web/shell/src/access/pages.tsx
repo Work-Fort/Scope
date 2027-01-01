@@ -58,7 +58,7 @@ export const AccessSettings: Component<{ onLeave: () => void }> = (props) => {
             <void-row>
               <void-row-text>
                 <span>Bundles</span>
-                <span data-void-type="caption">Sets of access that work in every service. Kept in Hive.</span>
+                <span data-void-type="caption">Sets of access that work in every service. Kept in Teams.</span>
               </void-row-text>
               <Button label="Open bundles" onPress={() => open('bundles')}>Open</Button>
             </void-row>
@@ -88,7 +88,7 @@ const Page: Component<{ trail: string; title: string; about?: string; children: 
     </void-page>
   </div>
 );
-const Waiting = () => <p class="quiet">{services().length ? 'This service doesn’t share its permissions with Scope.' : 'Loading…'}</p>;
+const Waiting = () => <p class="quiet">{services().length ? 'This service doesn’t share its permissions with WorkFort.' : 'Loading…'}</p>;
 
 /** `/forts/:fort/access/service/:service` */
 export const ServiceAccessPage: Component = () => {
@@ -119,7 +119,7 @@ export const BundlesPage: Component = () => {
   const location = useLocation();
   const ready = createMemo(() => services().length > 0);
   return (
-    <Page trail="Bundles" title="Bundles" about="Access that works the same in every service. Kept in Hive.">
+    <Page trail="Bundles" title="Bundles" about="Access that works the same in every service. Kept in Teams.">
       <Show when={ready()} fallback={<p class="quiet">Loading…</p>}>
         <AccessSurface view={{ fort: params.fort, view: 'bundles', bundle: new URLSearchParams(location.search).get('name') ?? undefined }} />
       </Show>

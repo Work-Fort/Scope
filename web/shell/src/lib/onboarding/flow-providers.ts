@@ -50,7 +50,7 @@ export interface ProviderTestOutcome {
 async function problem(res: Response): Promise<string> {
   const body: unknown = await res.json().catch(() => null);
   const [found] = decodeEach(ProblemSchema, [body]);
-  return found?.detail || found?.title || `Flow answered ${res.status}`;
+  return found?.detail || found?.title || `Workflows answered ${res.status}`;
 }
 
 const saved = ({ id, name, status, isDefault }: AgentProvider): SavedProvider => ({ id, name, status, is_default: isDefault });

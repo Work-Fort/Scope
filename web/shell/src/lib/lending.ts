@@ -72,10 +72,10 @@ export function decoded<S extends DescMessage>(schema: S, raw: unknown, service:
 // --- Agents ------------------------------------------------------------------
 
 const readAgents = async (query: string, signal?: AbortSignal): Promise<AgentRecord[]> =>
-  decodeEach(AgentRecordSchema, listEntries(await jsonOf(await request('GET', `${HIVE}/agents${query}`, undefined, signal), 'Hive'), 'agents'));
+  decodeEach(AgentRecordSchema, listEntries(await jsonOf(await request('GET', `${HIVE}/agents${query}`, undefined, signal), 'Teams'), 'agents'));
 
 export const readTeams = async (signal?: AbortSignal): Promise<TeamDirectory> =>
-  decoded(TeamDirectorySchema, await jsonOf(await request('GET', `${HIVE}/directory/teams`, undefined, signal), 'Hive'), 'Hive');
+  decoded(TeamDirectorySchema, await jsonOf(await request('GET', `${HIVE}/directory/teams`, undefined, signal), 'Teams'), 'Teams');
 
 /** How many teams are asked for their agents at once. */
 const TEAMS_AT_ONCE = 6;
