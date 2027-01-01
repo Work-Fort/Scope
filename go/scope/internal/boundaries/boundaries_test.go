@@ -21,9 +21,9 @@ import (
 const module = "github.com/Work-Fort/Scope/go/scope"
 
 var (
-	// wiring chooses the providers behind the ports: the commands and the apps'
-	// entry point.
-	wiring = []string{"cmd", "internal/native"}
+	// wiring chooses the providers behind the ports: the commands, the apps' entry
+	// point and the web server as a module of another program.
+	wiring = []string{"cmd", "internal/native", "pkg/embed"}
 	// adapters are the providers. Only wiring imports them.
 	adapters = []string{"internal/browserbridge", "internal/discovery", "internal/notify", "internal/oidc", "internal/passport", "internal/proxy", "internal/serialbridge", "internal/store",
 		"internal/desktop", "internal/devicebridge", "internal/downloads", "internal/hardwarekey", "internal/local", "internal/nativemessaging", "internal/providersignin", "internal/sudoapproval", "internal/sudoapprover"}
@@ -76,7 +76,7 @@ func violations(files []file) (out []string) {
 		report := func(imported, why string) { out = append(out, fmt.Sprintf("%s imports %s: %s", f.path, imported, why)) }
 		for _, i := range f.imports {
 			first, _, _ := strings.Cut(i, "/")
-			ours := within(i, []string{"cmd", "internal"}) && i != "internal"
+			ours := within(i, []string{"cmd", "internal", "pkg"}) && i != "internal"
 			if within(pkg, []string{"internal/domain"}) {
 				switch {
 				case ours && !within(i, []string{"internal/domain"}), strings.Contains(first, "."), i == "C":
@@ -237,6 +237,11 @@ func TestTheRulesBite(t *testing.T) {
 		{"internal/notify/a.go", "internal/store", true},
 		{"internal/config/a.go", "internal/store", true},
 		{"internal/host/a.go", "internal/native", true},
+		{"pkg/embed/a.go", "internal/store", false},
+		{"pkg/embed/a.go", "database/sql", true},
+		{"pkg/embed/a.go", "internal/testfort", true},
+		{"cmd/scope-server/main.go", "pkg/embed", false},
+		{"internal/server/a.go", "pkg/embed", true},
 		{"internal/host/a.go", "internal/testfort", true},
 		{"cmd/scope-desktop/a.go", "internal/sudoapproval", false},
 		{"internal/host/a.go", "internal/sudoapproval", true},

@@ -6,7 +6,6 @@ import (
 	"context"
 	"io"
 	"log"
-	"log/slog"
 	"net/http"
 	"net/http/httputil"
 	"strings"
@@ -49,7 +48,7 @@ func (p *Proxy) Relay(w http.ResponseWriter, r *http.Request, t domain.ProxyTarg
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
 			if context.Cause(r.Context()) == nil {
-				slog.Warn("relay: service unreachable")
+				p.log().Warn("relay: service unreachable")
 			}
 			httpx.Refuse(w, http.StatusBadGateway, "service unreachable")
 		},

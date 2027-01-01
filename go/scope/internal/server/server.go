@@ -7,6 +7,7 @@ package server
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"io/fs"
@@ -56,6 +57,11 @@ type Options struct {
 	Previews Previews
 	// Lookup finds a fort's configuration. Without it, that is the store's.
 	Lookup func(ctx context.Context, name string) (domain.Fort, error)
+	// OnlyFort: requests for any other fort than Fort get 404, also for one that the
+	// store has.
+	OnlyFort bool
+	// Log is where the server logs; nil: slog.Default().
+	Log *slog.Logger
 	// List answers /api/forts.
 	List func(ctx context.Context) (any, error)
 }
@@ -100,7 +106,7 @@ func New(o Options) *Server {
 		o.List = func(ctx context.Context) (any, error) { return o.Store.ListForts(ctx) }
 	}
 	if o.Browser != nil {
-		o.Browser.secure = secureOrigin(o.PublicOrigin)
+		o.Browser.secure, o.Browser.logger = secureOrigin(o.PublicOrigin), o.Log
 	}
 	s := &Server{Options: o, store: o.Store, fort: o.Fort, hub: newHub(), wake: make(chan struct{}, 1), switched: make(chan struct{}, 1),
 		forts: map[string]*fortState{}}
@@ -112,6 +118,8 @@ func New(o Options) *Server {
 	s.checkStore(context.Background())
 	return s
 }
+
+func (s *Server) log() *slog.Logger { return cmp.Or(s.Log, slog.Default()) }
 
 func (s *Server) state(fort string) *fortState {
 	s.mu.Lock()
@@ -291,8 +299,8 @@ func encode(v any) []byte {
 	return bytes.TrimSuffix(b.Bytes(), []byte("\n"))
 }
 
-func fail(w http.ResponseWriter, err error) {
-	slog.Error("request failed", "error", err)
+func (s *Server) fail(w http.ResponseWriter, err error) {
+	s.log().Error("request failed", "error", err)
 	http.Error(w, err.Error(), http.StatusInternalServerError)
 }
 
@@ -325,7 +333,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if allow(w, r, "GET") {
 			forts, err := s.List(r.Context())
 			if err != nil {
-				fail(w, err)
+				s.fail(w, err)
 				return
 			}
 			writeJSON(w, http.StatusOK, forts)
@@ -376,6 +384,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if rest, ok := strings.CutPrefix(p, "/forts/"); ok {
 		raw, rest, _ := strings.Cut(rest, "/")
 		fort, err := url.PathUnescape(raw)
+		if s.OnlyFort && (err != nil || fort != s.Fort) {
+			http.Error(w, "no such fort", http.StatusNotFound)
+			return
+		}
 		if api, ok := strings.CutPrefix(rest, "api/"); ok && api != "" && fort != "" && err == nil {
 			s.fortAPI(w, r, fort, api)
 			return
@@ -479,7 +491,7 @@ func (s *Server) listNotifications(w http.ResponseWriter, r *http.Request) {
 	store := s.store.ForOwner(who.Owner)
 	list, err := store.ListNotifications(r.Context(), limit, before)
 	if err != nil {
-		fail(w, err)
+		s.fail(w, err)
 		return
 	}
 	unread, _ := store.UnreadCount(r.Context())
@@ -514,7 +526,7 @@ func (s *Server) markRead(w http.ResponseWriter, r *http.Request) {
 	}
 	upTo, _ := body["up_to_id"].(float64)
 	if err := s.store.ForOwner(who.Owner).MarkRead(r.Context(), int64(upTo)); err != nil {
-		fail(w, err)
+		s.fail(w, err)
 	}
 }
 
@@ -530,7 +542,7 @@ func (s *Server) markOneRead(w http.ResponseWriter, r *http.Request, raw string)
 	}
 	changed, err := s.store.ForOwner(who.Owner).MarkOneRead(r.Context(), id)
 	if err != nil {
-		fail(w, err)
+		s.fail(w, err)
 		return
 	}
 	read := domain.NotificationsRead{ReadIDs: []int64{}}
@@ -553,7 +565,7 @@ func (s *Server) preference(w http.ResponseWriter, r *http.Request, service stri
 		}
 		level, _ := body["level"].(string)
 		if err := s.store.ForOwner(who.Owner).SetPreference(r.Context(), service, domain.LevelFrom(level)); err != nil {
-			fail(w, err)
+			s.fail(w, err)
 		}
 		return
 	}
@@ -563,7 +575,7 @@ func (s *Server) preference(w http.ResponseWriter, r *http.Request, service stri
 	}
 	level, err := s.store.ForOwner(who.Owner).Preference(r.Context(), service)
 	if err != nil {
-		fail(w, err)
+		s.fail(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"service": service, "level": level})

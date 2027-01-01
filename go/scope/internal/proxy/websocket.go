@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"io"
-	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -27,7 +26,8 @@ const (
 
 // WebSocket connects the caller to t and pipes both ways until one side ends. A
 // backend that refuses shows as close code 4000 + its status, which a browser
-// can read; the HTTP status of a failed handshake it can't.
+// can read; the HTTP status of a failed handshake it can't. Both sides are closed when
+// r's context ends, which net/http doesn't do for a hijacked connection by itself.
 func (p *Proxy) WebSocket(w http.ResponseWriter, r *http.Request, t domain.ProxyTarget, service string) {
 	client, err := httpx.Upgrade(w, r)
 	if err != nil {
@@ -42,12 +42,19 @@ func (p *Proxy) WebSocket(w http.ResponseWriter, r *http.Request, t domain.Proxy
 	backend, resp, err := netx.Dialer().DialContext(r.Context(), u, h)
 	if err != nil {
 		code, reason := closeFor(resp, err)
-		slog.Error("WS proxy: backend refused", "service", service, "code", code)
+		p.log().Error("WS proxy: backend refused", "service", service, "code", code)
 		closeWith(client, code, reason)
 		return
 	}
 	defer backend.Close()
 	backend.SetReadLimit(httpx.MaxMessage)
+
+	defer context.AfterFunc(r.Context(), func() {
+		for _, c := range []*websocket.Conn{client, backend} {
+			c.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseGoingAway, ""), time.Now().Add(time.Second))
+			c.Close()
+		}
+	})()
 
 	done := make(chan struct{}, 2)
 	go pipe(client, backend, done)

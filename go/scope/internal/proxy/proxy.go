@@ -7,9 +7,11 @@ package proxy
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
@@ -54,6 +56,7 @@ var (
 
 // Proxy holds the connections to the backends.
 type Proxy struct {
+	Log            *slog.Logger // nil: slog.Default()
 	limits         Limits
 	stream, upload *http.Transport
 }
@@ -84,6 +87,11 @@ func New(l Limits) *Proxy {
 		},
 	}
 }
+
+func (p *Proxy) log() *slog.Logger { return cmp.Or(p.Log, slog.Default()) }
+
+// CloseIdle closes the connections that no request uses.
+func (p *Proxy) CloseIdle() { p.stream.CloseIdleConnections() }
 
 type uploadConn struct {
 	net.Conn

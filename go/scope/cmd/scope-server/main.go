@@ -7,7 +7,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io/fs"
 	"log/slog"
@@ -20,21 +19,17 @@ import (
 	"time"
 
 	"github.com/Work-Fort/Scope/go/scope/internal/config"
-	"github.com/Work-Fort/Scope/go/scope/internal/discovery"
-	"github.com/Work-Fort/Scope/go/scope/internal/domain"
-	"github.com/Work-Fort/Scope/go/scope/internal/notify"
-	"github.com/Work-Fort/Scope/go/scope/internal/oidc"
-	"github.com/Work-Fort/Scope/go/scope/internal/passport"
-	"github.com/Work-Fort/Scope/go/scope/internal/proxy"
 	"github.com/Work-Fort/Scope/go/scope/internal/server"
-	"github.com/Work-Fort/Scope/go/scope/internal/store"
 	"github.com/Work-Fort/Scope/go/scope/internal/webdist"
-	"github.com/Work-Fort/Scope/go/scope/internal/wire"
+	"github.com/Work-Fort/Scope/go/scope/pkg/embed"
 )
 
 // webDir is where a program without the shell finds it: relative to the working
 // directory, as the Rust server does.
 const webDir = "web/shell/dist"
+
+// closeLimit is how long the end of the background work may take.
+const closeLimit = 5 * time.Second
 
 // version is set by the release build (-ldflags "-X main.version=…").
 var version = "dev"
@@ -78,40 +73,20 @@ func run(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("failed to load config: %w", err)
 	}
-	db, err := store.Open(ctx, cfg.Database)
-	if err != nil {
-		return fmt.Errorf("failed to open database: %w", err)
-	}
-	defer db.Close()
-	for _, f := range cfg.DomainForts() {
-		if err := db.UpsertFort(ctx, f); err != nil {
-			slog.Warn("failed to store fort", "fort", f.Name, "error", err)
-		}
-	}
-	forts, err := db.ListForts(ctx)
+	mod, err := embed.Start(ctx, embed.Config{
+		Database: cfg.Database, PublicOrigin: cfg.PublicOrigin, Web: shellFiles(),
+		Standalone: &embed.Standalone{Forts: cfg.DomainForts(), PassportURLs: cfg.PassportURLs()},
+	})
 	if err != nil {
 		return err
 	}
-	if len(forts) == 0 {
-		return errors.New("no forts configured")
-	}
-	fort := forts[0].Name
-	if len(forts) > 1 {
-		slog.Warn("scope-server supports one fort: using the first", "configured", len(forts), "fort", fort)
-	}
-	auth := server.NewBrowserAuth(server.NewCookieAuth(fort, cfg.PassportURLs()[fort], passport.New()), oidc.New())
-	srv := server.New(server.Options{
-		Ports: server.Ports{
-			Proxy:           proxy.New(proxy.DefaultLimits),
-			NewDiscovery:    func() server.Discovery { return discovery.New() },
-			Notifications:   func(s domain.Store) server.Subscriber { return &notify.Subscriber{Store: s} },
-			CeremonyOrigins: wire.CeremonyOrigins,
-			TokenSettings:   oidc.New().TokenSettings,
-			PreviewRequest:  wire.PreviewRequest, Preview: wire.Preview,
-		},
-		Store: db, Auth: auth, Browser: auth, Fort: fort, Web: shellFiles(),
-		PublicOrigin: cfg.PublicOrigin,
-	})
+	defer func() { // the streams' cursors are saved
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), closeLimit)
+		defer cancel()
+		if err := mod.Close(shutdownCtx); err != nil {
+			slog.Warn("not closed cleanly", "error", err)
+		}
+	}()
 
 	failed := make(chan error, 2)
 	listen := func(what, addr string, h http.Handler) (*http.Server, error) {
@@ -125,20 +100,16 @@ func run(ctx context.Context) error {
 		return hs, nil
 	}
 	if addr := server.MetricsAddr(os.Args[1:], os.Getenv("SCOPE_METRICS_LISTEN_ADDR")); addr != "" {
-		hs, err := listen("metrics", addr, srv.MetricsHandler())
+		hs, err := listen("metrics", addr, mod.MetricsHandler())
 		if err != nil {
 			return err
 		}
 		defer hs.Close()
 	}
-	hs, err := listen("scope-server", cfg.Listen, srv)
+	hs, err := listen("scope-server", cfg.Listen, mod.Handler())
 	if err != nil {
 		return err
 	}
-	background, stop := context.WithCancel(ctx)
-	done := make(chan struct{})
-	go func() { srv.Run(background); close(done) }()
-	defer func() { stop(); <-done }() // the streams' cursors are saved
 
 	select {
 	case err := <-failed:

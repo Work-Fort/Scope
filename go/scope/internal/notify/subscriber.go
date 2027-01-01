@@ -4,6 +4,7 @@
 package notify
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -23,7 +24,12 @@ import (
 )
 
 // Subscriber applies notification frames to the store.
-type Subscriber struct{ Store domain.Store }
+type Subscriber struct {
+	Store domain.Store
+	Log   *slog.Logger // nil: slog.Default()
+}
+
+func (s *Subscriber) log() *slog.Logger { return cmp.Or(s.Log, slog.Default()) }
 
 func subscribeURL(raw string, o domain.Subscription) (string, error) {
 	u, err := url.Parse(raw)
@@ -133,7 +139,7 @@ func (s *Subscriber) Subscribe(ctx context.Context, service, wsURL string, o dom
 		}
 		f, err := parse(data)
 		if err != nil {
-			slog.Warn("bad notification frame", "service", service, "error", err)
+			s.log().Warn("bad notification frame", "service", service, "error", err)
 			continue
 		}
 		mu.Lock()
@@ -165,7 +171,7 @@ func (s *Subscriber) Subscribe(ctx context.Context, service, wsURL string, o dom
 func (s *Subscriber) ApplyFrame(ctx context.Context, service string, text []byte) *domain.NotificationEvent {
 	f, err := parse(text)
 	if err != nil {
-		slog.Warn("bad notification frame", "service", service, "error", err)
+		s.log().Warn("bad notification frame", "service", service, "error", err)
 		return nil
 	}
 	return s.apply(ctx, service, f)
@@ -256,7 +262,7 @@ func (s *Subscriber) apply(ctx context.Context, service string, f *frame) *domai
 		}
 		ids, err := s.Store.MarkReadBySource(ctx, service, f.channel, f.upTo)
 		if err != nil {
-			slog.Warn("dismiss not applied", "service", service, "error", err)
+			s.log().Warn("dismiss not applied", "service", service, "error", err)
 		}
 		if err != nil || len(ids) == 0 {
 			return nil
@@ -280,7 +286,7 @@ func (s *Subscriber) apply(ctx context.Context, service string, f *frame) *domai
 	id, isNew, err := s.Store.InsertNotificationIfNew(ctx, *n)
 	switch {
 	case err != nil:
-		slog.Warn("notification not stored", "service", service, "error", err)
+		s.log().Warn("notification not stored", "service", service, "error", err)
 	case !isNew:
 		return nil // a replay
 	default:
