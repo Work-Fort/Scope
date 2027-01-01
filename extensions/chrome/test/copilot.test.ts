@@ -216,6 +216,22 @@ describe('the dot in the toolbar', () => {
     expect(env.dots.at(-1)).toBeNull();
   });
 
+  it('is drawn for 16 and 32 pixels, on a dark ring', async () => {
+    const at16 = { x: 12.5, y: 12.5 };
+    const at32 = { x: 25, y: 25 };
+    const icon = (color: string) => ({
+      16: { width: 16, height: 16, circles: [{ color: '#0F172A', ...at16, radius: 3.5 }, { color, ...at16, radius: 2.5 }] },
+      32: { width: 32, height: 32, circles: [{ color: '#0F172A', ...at32, radius: 7 }, { color, ...at32, radius: 5 }] },
+    });
+    await shareTab();
+    await startSession();
+    expect(env.icons).toEqual([
+      { 16: { width: 16, height: 16, circles: [] }, 32: { width: 32, height: 32, circles: [] } },
+      icon(BLUE),
+      icon(GREEN),
+    ]);
+  });
+
   it('ends as the last state when they change faster than it is drawn', async () => {
     await shareTab();
     say({ session_start: { share_id: shareId, session_generation: '7', agent_name: 'a', policy: policy() } });

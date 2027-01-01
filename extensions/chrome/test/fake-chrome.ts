@@ -104,20 +104,39 @@ export class FakePage {
   }
 }
 
-/** Remembers the color that a circle was filled with. */
+export interface Circle {
+  color: string;
+  x: number;
+  y: number;
+  radius: number;
+}
+
+/** What FakeCanvas gives in place of ImageData. */
+export interface Drawing {
+  width: number;
+  height: number;
+  circles: Circle[];
+}
+
+/** Remembers the circles that were filled, the lowest first. */
 class FakeCanvas {
-  private dot: string | null = null;
+  private readonly circles: Circle[] = [];
+  private path = { x: 0, y: 0, radius: 0 };
+  constructor(
+    private readonly width: number,
+    private readonly height: number,
+  ) {}
   getContext() {
     const canvas = this;
     return {
       fillStyle: '',
       drawImage() {},
       beginPath() {},
-      arc() {},
+      arc: (x: number, y: number, radius: number) => void (canvas.path = { x, y, radius }),
       fill() {
-        canvas.dot = this.fillStyle;
+        canvas.circles.push({ color: this.fillStyle, ...canvas.path });
       },
-      getImageData: () => ({ dot: canvas.dot }),
+      getImageData: (): Drawing => ({ width: canvas.width, height: canvas.height, circles: canvas.circles }),
     };
   }
 }
@@ -134,9 +153,14 @@ export function fakeChrome() {
   ]);
   /** The dots of the toolbar icon, one after the other; null is the icon without one. */
   const dots: (string | null)[] = [];
+  /** The toolbar icons by size, one after the other. */
+  const icons: Record<number, Drawing>[] = [];
   const chrome = {
     action: {
-      setIcon: vi.fn(async ({ imageData }: { imageData: Record<number, { dot: string | null }> }) => void dots.push(imageData[32]!.dot)),
+      setIcon: vi.fn(async ({ imageData }: { imageData: Record<number, Drawing> }) => {
+        icons.push(imageData);
+        dots.push(imageData[32]!.circles.at(-1)?.color ?? null);
+      }),
     },
     debugger: {
       onEvent: new FakeEvent(),
@@ -179,5 +203,5 @@ export function fakeChrome() {
   vi.stubGlobal('chrome', chrome);
   vi.stubGlobal('createImageBitmap', async () => ({ close() {} }));
   vi.stubGlobal('OffscreenCanvas', FakeCanvas);
-  return { chrome, dots, page, commands, attached, hosts, stored, tabs };
+  return { chrome, dots, icons, page, commands, attached, hosts, stored, tabs };
 }
