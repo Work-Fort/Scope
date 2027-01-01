@@ -113,7 +113,13 @@ async function show(page: Page, value: string): Promise<void> {
   await dialog(page).locator(`void-tabs-trigger[value="${value}"]`).click();
   await expect(dialog(page).locator(`void-tabs-content[value="${value}"]`)).toBeVisible();
   if (value === 'general') await expect(page.locator('[data-tray-settings]')).toBeVisible();
-  if (value === 'sharing') await expect(page.locator('[data-device="usb:A"] [data-device-who]')).toHaveText('Scope Lead, +2');
+  if (value === 'sharing') {
+    // A narrow window begins with the kinds.
+    const phone = page.viewportSize()!.width > 560
+      ? page.locator('[data-device="usb:A"] [data-device-who]')
+      : page.locator('[data-sharing-kind="adb"]');
+    await expect(phone).toContainText(page.viewportSize()!.width > 560 ? 'Scope Lead, +2' : '1 in use');
+  }
   if (value === 'forts') await expect(page.locator('.fort-settings [data-fort-state]').first()).toContainText('Connected');
 }
 
@@ -156,6 +162,9 @@ test('every tab has bordered buttons and at most four controls on a line', async
 const sides = (page: Page) =>
   dialog(page).evaluate((root) => {
     const strip = root.querySelector('void-tabs-list')!.getBoundingClientRect();
+    // Sharing scrolls in its lists only, and is itself as wide as the groups of the others.
+    const sharing = root.querySelector('void-tabs-content[active] > .sharing')?.getBoundingClientRect();
+    if (sharing) return [{ left: Math.abs(sharing.left - strip.left), right: Math.abs(sharing.right - strip.right), room: 3 }];
     const panel = root.querySelector<HTMLElement>('void-tabs-content[active] > .settings-panel')!;
     const scrollBar = panel.getBoundingClientRect().left + panel.clientLeft + panel.clientWidth;
     return [...panel.querySelectorAll('.settings-group > void-panel')].map((group) => {
@@ -181,11 +190,12 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
   });
 }
 
-test('General scrolls beside a thin scroll bar, and has no devices', async ({ page, browserName }) => {
+test('General has no devices, and a long tab scrolls beside a thin scroll bar', async ({ page, browserName }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await openSettings(page, 'dark');
   await show(page, 'general');
   await expect(dialog(page).locator('void-tabs-content[active] [data-device]')).toHaveCount(0);
+  await show(page, 'theme');
   const bar = await dialog(page).locator('void-tabs-content[active] > .settings-panel').evaluate((panel) => {
     const part = (name: string) => getComputedStyle(panel, `::-webkit-scrollbar-${name}`);
     return {
