@@ -1,23 +1,23 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Notification small icon: white outlines of the WorkFort star-fort
-     (the two offset hexagons of packaging/icons/workfort-logo.svg).
-     Strokes, not fills: filled, the hexagons merge into a 12-point blob.
-     strokeWidth 8 of 256 (0.75dp): the star points between the hexagons are
-     only ~15 units deep, so wider strokes (14+) close them up into a plain ring.
-     With round joins the outermost vertices (14, 242) stay 10 units inside. -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- The fort of the WorkFort icon in one color. Android tints it for the status bar and the shade. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp"
     android:height="24dp"
     android:viewportWidth="256"
     android:viewportHeight="256">
-    <path
-        android:strokeColor="#FFFFFF"
-        android:strokeWidth="8"
-        android:strokeLineJoin="round"
-        android:pathData="M128,14L226,71L226,185L128,242L30,185L30,71Z" />
-    <path
-        android:strokeColor="#FFFFFF"
-        android:strokeWidth="8"
-        android:strokeLineJoin="round"
-        android:pathData="M242,128L185,226L71,226L14,128L71,30L185,30Z" />
+    <group
+        android:pivotX="128"
+        android:pivotY="132"
+        android:scaleX="2.5"
+        android:scaleY="2.5"
+        android:translateY="-4">
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:fillType="evenOdd"
+            android:pathData="M84,166V98H102V112H116V98H140V112H154V98H172V166ZM112,166V138C112,129 119,122 128,122C137,122 144,129 144,138V166Z" />
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M128,130.8L139,137.4V150.6L128,157.2L117,150.6V137.4Z" />
+    </group>
 </vector>

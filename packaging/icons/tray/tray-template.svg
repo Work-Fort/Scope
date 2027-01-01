@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="WorkFort">
+  <g transform="translate(128 128) scale(2.6) translate(-128 -132)">
+    <path fill-rule="evenodd" d="M84 166V98H102V112H116V98H140V112H154V98H172V166ZM112 166V138C112 129 119 122 128 122C137 122 144 129 144 138V166Z"/>
+    <polygon points="128,130.800 139,137.400 139,150.600 128,157.200 117,150.600 117,137.400"/>
+  </g>
+</svg>

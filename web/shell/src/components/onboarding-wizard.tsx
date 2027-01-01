@@ -1,7 +1,7 @@
 import { createSignal, For, onCleanup, onSettled, Show, type Component } from 'solid-js';
 import { useLocation, useNavigate } from '@solidjs/router';
 import './onboarding-wizard.css';
-import logoUrl from '../assets/workfort-logo.svg?url';
+import logoUrl from '../assets/workfort-icon.svg?url';
 import { createSyncSignal } from '../lib/sync-signal';
 import { voidOn } from '../lib/void-events';
 import { createWizardDeps } from '../lib/onboarding/deps';
