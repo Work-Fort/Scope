@@ -131,6 +131,7 @@ async function openSettings(page: Page, scheme: 'light' | 'dark'): Promise<void>
     '/hive/v1/me/devices/browser/bgr_2/grants': () => ({
       owner: 'kazw', kind: 'browser', serial: 'bgr_2', grants: [{ kind: 'agent', id: 'agent-61', created_by: 'kazw' }],
     }),
+    '/hive/v1/me/devices/browser/bgr_3/grants': () => ({ owner: 'kazw', kind: 'browser', serial: 'bgr_3' }),
     '/hive/v1/me/devices/serial/10c4%3Aea60%3AAB12/grants': () => ({ owner: 'kazw', kind: 'serial', serial: '10c4:ea60:AB12' }),
   };
   await page.route(
@@ -208,6 +209,15 @@ test.describe('serial ports', () => {
   }
 });
 
+/** Only an app that can run isolated browsers has these commands. */
+const withBrowsers = (page: Page) => page.addInitScript(() => {
+  let boot: any;
+  Object.defineProperty(window, '__WORKFORT_HOST__', {
+    configurable: true, get: () => boot,
+    set: (b) => { boot = { ...b, capabilities: [...b.capabilities, 'new_browser_open', 'remove_browser'] }; },
+  });
+});
+
 test.describe('switches', () => {
   test.use({ viewport: { width: 1440, height: 900 } });
   const PHONES = 'Share USB phones with the Fort';
@@ -273,15 +283,9 @@ test.describe('switches', () => {
 test.describe('switches of browsers', () => {
   test.use({ viewport: { width: 1440, height: 900 } });
   test('turn one browser off, whatever phones and serial ports are', async ({ page }) => {
-    await page.addInitScript(() => {
-      let boot: any;
-      Object.defineProperty(window, '__WORKFORT_HOST__', {
-        configurable: true, get: () => boot,
-        set: (b) => { boot = { ...b, capabilities: [...b.capabilities, 'new_browser_open'] }; },
-      });
-    });
+    await withBrowsers(page);
     await openSettings(page, 'dark');
-    const browser = (id: string, over: object = {}) => phone(id, `Isolated browser ${id.slice(4)}`, { local_id: `browser:${id}`, kind: 'browser', ...over });
+    const browser = (id: string, over: object = {}) => phone(id, `Isolated browser ${id.slice(4)}`, { local_id: `browser:${id}`, kind: 'browser', browser: { origins: [`https://${id.replace('_', '-')}.example`], allow_any_origin: false, term: 'session' }, ...over });
     await page.evaluate((devices) => (window as any).__host.commands.show_devices(devices), [
       STATUS.devices[1], STATUS.devices[3],
       browser('bgr_1', { lease: { lease_id: 'l2', lessee: 'hive', vm_id: 'vm-0' } }), browser('bgr_2'),
@@ -300,7 +304,11 @@ test.describe('switches of browsers', () => {
     const all = await edge(page.locator('[data-device-bridge="adb"] void-switch'));
     for (const id of ['bgr_1', 'bgr_2']) expect(await edge(of(id).locator('void-switch')), id).toBe(all);
     const [button, own] = [await box(of('bgr_1').getByRole('button', { name: 'Disconnect Isolated browser 1' })), await box(of('bgr_1').locator('void-switch'))];
-    expect(button.x + button.width).toBeLessThan(own.x);
+    const menu = await box(of('bgr_1').getByRole('button', { name: 'More actions for Isolated browser 1' }));
+    expect(button.x + button.width).toBeLessThan(menu.x);
+    expect(menu.x + menu.width).toBeLessThan(own.x);
+    expect(Math.abs(own.y + own.height / 2 - menu.y - menu.height / 2)).toBeLessThan(4);
+    await expect(of('bgr_2').getByRole('button', { name: 'More actions for Isolated browser 2' })).toBeVisible();
     expect(Math.abs(own.y + own.height / 2 - button.y - button.height / 2)).toBeLessThan(4);
     await frame.getByRole('button', { name: 'New browser' }).scrollIntoViewIfNeeded();
     await shot(page, 'settings-browsers-toggles-1440-dark');
@@ -414,14 +422,7 @@ test.describe('narrow window, allow-list', () => {
 
 for (const scheme of ['light', 'dark'] as const) {
   test(`opens the app's window for a new browser (${scheme})`, async ({ page }) => {
-    // Only this app has the command.
-    await page.addInitScript(() => {
-      let boot: any;
-      Object.defineProperty(window, '__WORKFORT_HOST__', {
-        configurable: true, get: () => boot,
-        set: (b) => { boot = { ...b, capabilities: [...b.capabilities, 'new_browser_open'] }; },
-      });
-    });
+    await withBrowsers(page);
     await openSettings(page, scheme);
     await page.evaluate((status) => (window as any).__host.emit('workfort://device-bridge-status', status), {
       ...STATUS, devices: [STATUS.devices[3], phone('bgr_1', 'Isolated browser 1', { local_id: 'browser:bgr_1', kind: 'browser' })],
@@ -438,3 +439,97 @@ for (const scheme of ['light', 'dark'] as const) {
     expect(calls).toEqual(['new_browser_open']);
   });
 }
+
+const isolated = (id: string, browser: object) => phone(id, `Isolated browser ${id.slice(4)}`, { local_id: `browser:${id}`, kind: 'browser', browser });
+
+test.describe('isolated browsers', () => {
+  test.use({ locale: 'en-US', timezoneId: 'America/Denver' });
+  for (const [scheme, width] of [['light', 1000], ['dark', 1000], ['dark', 390]] as const) {
+    test(`tells them apart, and changes or removes each (${scheme}, ${width})`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 844 });
+      await page.addInitScript(() => localStorage.setItem('wf-clock', 'h12'));
+      await withBrowsers(page);
+      await openSettings(page, scheme);
+      // The harness has its own clock by now.
+      await page.clock.setSystemTime(new Date('2026-12-31T12:00:00Z'));
+      const devices = [
+        port('session:k3', 'USB Serial (ttyUSB1)', { session_only: true }),
+        {
+          ...isolated('bgr_1', { origins: ['https://shop.example', 'https://pay.example'], allow_any_origin: false, term: 'session' }),
+          lease: { lease_id: 'l2', lessee: 'hive', vm_id: 'vm-0', lent_by: 'kazw' },
+        },
+        isolated('bgr_2', { origins: [], allow_any_origin: true, term: 'until', expires_at: '2027-02-01T01:30:00Z' }),
+        isolated('bgr_3', { origins: ['https://shop.example'], allow_any_origin: false, term: 'until_revoked' }),
+      ];
+      // The app closes the browser, and announces the list without it.
+      await page.evaluate(({ status, devices }) => {
+        const host = (window as any).__host;
+        const announce = () => host.emit('workfort://device-bridge-status', { ...status, devices });
+        host.commands.remove_browser = ({ localId }: { localId: string }) => {
+          devices = devices.filter((d) => d.local_id !== localId);
+          announce();
+          return null;
+        };
+        announce();
+      }, { status: STATUS, devices });
+
+      const summaries = page.locator('[data-browser-summary]');
+      await expect(summaries).toHaveText([
+        'shop.example, pay.example. Until the browser closes.',
+        /^Any website\. Until January 31, 6:30\sPM\.$/u,
+        'shop.example. Until you remove it.',
+      ]);
+      // The serial port without an ID has no allow-list. The browser has one, though it ends with the session too.
+      await expect(page.locator('[data-device-bridge-session]')).toHaveCount(1);
+      await expect(page.locator('[data-device-access="serial:session:k3"]')).toHaveCount(0);
+      await access(page, 'bgr_1', 'browser').getByRole('button', { name: 'Edit access to Isolated browser 1' }).click();
+      const dialog = accessDialog(page, 'Who can use Isolated browser 1');
+      await expect(dialog.locator('[data-access-count]')).toContainText('of 1,200 agents');
+      await dialog.getByRole('button', { name: 'Cancel' }).click();
+      await expect(dialog).toHaveCount(0);
+
+      // The heading at the top, so that every browser below it shows.
+      await page.getByRole('heading', { name: 'Browsers for agents' }).evaluate((h) => h.scrollIntoView({ block: 'start' }));
+      const browser = (id: string) => page.locator(`[data-device-bridge-device="browser:${id}"]`);
+      await expect(browser('bgr_1').locator('void-state')).toHaveText('In use by Scope Lead');
+      await expect(browser('bgr_2').locator('void-state')).toHaveText('Ready');
+      const more = browser('bgr_2').getByRole('button', { name: 'More actions for Isolated browser 2' });
+      const remove = browser('bgr_2').locator('[data-action="remove"]');
+      await more.click();
+      await expect(remove).toBeVisible();
+      await expect(remove).toHaveText('Remove');
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+      // The switches are in one column, also where a browser in use has no room beside its buttons.
+      const ends = await page.locator('[data-group="browsers"] void-switch').evaluateAll((all) => all.map((e) => Math.round(e.getBoundingClientRect().right)));
+      expect(ends).toHaveLength(3);
+      expect(new Set(ends).size).toBe(1);
+      await shot(page, `browsers-1-menu-${scheme}-${width}`);
+      await page.keyboard.press('Escape');
+      await expect(remove).toBeHidden();
+
+      // An agent may be working in it, so it asks first.
+      const removeCalls = () => page.evaluate(() => (window as any).__host.calls.filter((c: any) => c.cmd === 'remove_browser'));
+      const warning = page.locator('[data-dialog="remove-browser"]');
+      await browser('bgr_1').getByRole('button', { name: 'More actions for Isolated browser 1' }).click();
+      await browser('bgr_1').locator('[data-action="remove"]').click();
+      await expect(warning.getByText('Remove this browser?')).toBeVisible();
+      await expect(warning).toContainText(/This browser can open shop\.example, pay\.example\.\s+It closes right away, and agents can't use it anymore\./);
+      await shot(page, `browsers-2-warning-${scheme}-${width}`);
+      await warning.getByRole('button', { name: 'Cancel' }).click();
+      await expect(warning.getByText('Remove this browser?')).toBeHidden();
+      await expect(summaries).toHaveCount(3);
+      expect(await removeCalls()).toHaveLength(0);
+      await more.click();
+      await remove.click();
+      await expect(warning).toContainText('This browser can open any website.');
+      await warning.getByRole('button', { name: 'Remove' }).click();
+      await expect(summaries).toHaveText(['shop.example, pay.example. Until the browser closes.', 'shop.example. Until you remove it.']);
+      const calls = await removeCalls();
+      expect(calls).toHaveLength(1);
+      expect(JSON.stringify(calls[0])).toContain('browser:bgr_2');
+      // Settings stays open.
+      await expect(page.getByRole('heading', { name: 'Browsers for agents' })).toBeVisible();
+      await shot(page, `browsers-3-removed-${scheme}-${width}`);
+    });
+  }
+});

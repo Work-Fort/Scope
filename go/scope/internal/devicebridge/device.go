@@ -66,6 +66,18 @@ type LocalDevice struct {
 	// SessionOnly: Serial is made up and ends with this session, so nothing that
 	// lasts longer may be stored under it.
 	SessionOnly bool `json:"session_only,omitempty"`
+	// Browser is what the user chose for an isolated browser. It is for the user only:
+	// the fort doesn't get it.
+	Browser *BrowserAccess `json:"browser,omitempty"`
+}
+
+// BrowserAccess is where an isolated browser may go, and for how long.
+type BrowserAccess struct {
+	Origins        []string `json:"origins"`
+	AllowAnyOrigin bool     `json:"allow_any_origin"`
+	// Term is "session", "until" or "until_revoked"; ExpiresAt goes with "until".
+	Term      string    `json:"term"`
+	ExpiresAt time.Time `json:"expires_at,omitzero"`
 }
 
 // CloseReason says in "stream_close" why a stream ended.

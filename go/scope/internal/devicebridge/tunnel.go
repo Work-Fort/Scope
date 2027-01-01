@@ -340,6 +340,7 @@ func (s *session) register() {
 		busy := slices.ContainsFunc(status.Devices, func(o DeviceStatus) bool {
 			return o.LocalID == d.LocalID && (o.Busy || o.Lease != nil && o.Lease.Local)
 		})
+		d.Browser = nil // not for the fort, and a pointer is never equal to the last one
 		list = append(list, registerDevice{d, busy})
 	}
 	if s.registered != nil && slices.Equal(list, s.registered) {

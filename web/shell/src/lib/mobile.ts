@@ -254,7 +254,18 @@ export interface DeviceBridgeLease {
   local?: boolean;
 }
 
-/** A phone (`adb`) or serial port (`serial`) that the desktop device bridge sees. */
+/** What the user chose for an isolated browser. */
+export interface BrowserAccess {
+  /** The websites it may open. */
+  origins: string[];
+  /** It may open every website. */
+  allow_any_origin: boolean;
+  term: 'session' | 'until' | 'until_revoked';
+  /** With `until` (RFC 3339). */
+  expires_at?: string;
+}
+
+/** A phone (`adb`), serial port (`serial`) or browser (`browser`) that the desktop device bridge sees. */
 export interface DeviceBridgeDevice {
   local_id: string;
   kind: string;
@@ -264,6 +275,8 @@ export interface DeviceBridgeDevice {
   enabled: boolean;
   /** `serial` is made up and ends with this session: nothing may be stored under it. */
   session_only?: boolean;
+  /** Only an isolated browser has it. */
+  browser?: BrowserAccess;
   /** Nexus device id (`rdev_...`) once registered. */
   device_id: string | null;
   lease: DeviceBridgeLease | null;
@@ -320,6 +333,12 @@ export const OPEN_NEW_BROWSER = 'new_browser_open';
 
 /** Opens the app's window to set up a browser for agents (`src/new-browser`). */
 export const openNewBrowser = (): Promise<void> => invokeHost(OPEN_NEW_BROWSER);
+
+/** Only where the app can run a browser for agents. */
+export const REMOVE_BROWSER = 'remove_browser';
+
+/** Ends an isolated browser's permission, and closes it. */
+export const removeBrowser = (localId: string): Promise<void> => invokeHost(REMOVE_BROWSER, { localId });
 
 /** Only where the app can renew a fort's CA certificates (`docs/hardware-key.md`). */
 export const CERTIFICATE_RENEWAL_IMPORT = 'certificate_renewal_import';

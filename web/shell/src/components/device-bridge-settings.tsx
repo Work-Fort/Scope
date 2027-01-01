@@ -1,5 +1,7 @@
 import { For, Show, createEffect, createSignal, onSettled, type Component } from 'solid-js';
-import { Button } from '../access/parts';
+import { Portal } from '@solidjs/web';
+import { Button, MenuAction, MoreActions } from '../access/parts';
+import { browserSummary, websites } from '../lib/browser-summary';
 import { isBrowser, isSerial, knowsHolder, loadAgents, phoneCaption, sharesLocally } from '../lib/lending';
 import {
   DEVICE_BRIDGE_REQUEST_EVENT,
@@ -10,6 +12,8 @@ import {
   isDesktopApp,
   listenHost,
   openNewBrowser,
+  REMOVE_BROWSER,
+  removeBrowser,
   setDeviceKindEnabled,
   setDeviceSharingEnabled,
   shareDeviceLocally,
@@ -146,7 +150,31 @@ const DeviceBridgeSettings: Component<{ open?: boolean }> = (props) => {
 
   /** Without this fort, a phone can still be shared with the containers on this computer. */
   const canShareLocally = (d: DeviceBridgeDevice) => d.enabled && !d.lease && (!d.device_id || elsewhere()) && sharesLocally(d, status()?.local_listen);
+  const stopsLocally = (d: DeviceBridgeDevice) => d.enabled && !!d.lease?.local;
   const canDisconnect = (d: DeviceBridgeDevice) => d.enabled && !!d.lease && !d.lease.local && !!d.device_id && !elsewhere();
+
+  /** The user's own tab isn't removed here: they stop sharing it in Chrome. */
+  const canRemove = (d: DeviceBridgeDevice) => !!d.browser && hostHas(REMOVE_BROWSER);
+  /** Nothing can be stored for a device without a lasting ID, nor for another fort here. */
+  const hasAccessRow = (d: DeviceBridgeDevice) => !elsewhere() && !d.session_only;
+
+  /** The browser that the warning is about. It stays after an answer, as its text shows until the window is gone. */
+  const [removing, setRemoving] = createSignal<DeviceBridgeDevice | null>(null);
+  const [asking, setAsking] = createSignal(false);
+  /** Not about a browser that has ended by itself meanwhile. */
+  const asks = () => asking() && !!status()?.devices.some((d) => d.local_id === removing()?.local_id);
+  function askToRemove(d: DeviceBridgeDevice) {
+    setRemoving(d);
+    setAsking(true);
+  }
+  function confirmRemove() {
+    const d = removing();
+    if (!d || !asks()) return;
+    setAsking(false);
+    void act(d, 'remove', () => removeBrowser(d.local_id));
+  }
+
+  const inUse = (d: DeviceBridgeDevice) => !!d.lease || d.streaming;
 
   /** By name, so that "Isolated browser 2" is before "Isolated browser 10". The app lists them by ID, which is random. */
   const browsersOf = (s: DeviceBridgeStatus) =>
@@ -157,8 +185,13 @@ const DeviceBridgeSettings: Component<{ open?: boolean }> = (props) => {
       <void-row class="device-bridge__phone" data-device-bridge-device={d().local_id}>
         <void-row-text>
           <span>{d().label}</span>
-          <span data-void-type="caption" data-device-bridge-use>{(named(), phoneCaption(d()))}</span>
-          <Show when={d().session_only}>
+          <Show when={d().browser}>
+            {(browser) => <span data-void-type="caption" class="device-bridge__browser" data-browser-summary>{browserSummary(browser())}</span>}
+          </Show>
+          <Show when={!isBrowser(d())}>
+            <span data-void-type="caption" data-device-bridge-use>{(named(), phoneCaption(d()))}</span>
+          </Show>
+          <Show when={d().session_only && isSerial(d())}>
             <span data-void-type="caption" data-device-bridge-session>No unique hardware ID. Access lasts for this session only.</span>
           </Show>
           <Show when={d().last_error}>
@@ -167,34 +200,44 @@ const DeviceBridgeSettings: Component<{ open?: boolean }> = (props) => {
             )}
           </Show>
         </void-row-text>
-        <Show when={canDisconnect(d())}>
+        <Show when={isBrowser(d()) || canDisconnect(d()) || canShareLocally(d()) || stopsLocally(d())}>
           <void-actions>
-            <Button
-              label={`Disconnect ${d().label}`} disabled={busy().includes(d().local_id)}
-              onPress={() => void act(d(), 'disconnect', () => takeBackDevice(d().device_id!))}
-            >
-              Disconnect
-            </Button>
-          </void-actions>
-        </Show>
-        <Show when={canShareLocally(d())}>
-          <void-actions>
-            <Button
-              label={`Share locally: ${d().label}`} disabled={busy().includes(d().local_id)}
-              onPress={() => void act(d(), 'share', () => shareDeviceLocally(d().local_id))}
-            >
-              Share locally
-            </Button>
-          </void-actions>
-        </Show>
-        <Show when={d().enabled && d().lease?.local}>
-          <void-actions>
-            <Button
-              label={`Stop local share: ${d().label}`} disabled={busy().includes(d().local_id)}
-              onPress={() => void act(d(), 'stop sharing', () => takeBackLocalDevice(d().local_id))}
-            >
-              Stop local share
-            </Button>
+            <Show when={isBrowser(d())}>
+              <void-state color={!d().enabled ? 'default' : inUse(d()) ? 'info' : d().device_id ? 'success' : 'default'} data-device-bridge-use>
+                {(named(), phoneCaption(d()))}
+              </void-state>
+            </Show>
+            <Show when={canDisconnect(d())}>
+              <Button
+                label={`Disconnect ${d().label}`} disabled={busy().includes(d().local_id)}
+                onPress={() => void act(d(), 'disconnect', () => takeBackDevice(d().device_id!))}
+              >
+                Disconnect
+              </Button>
+            </Show>
+            <Show when={canShareLocally(d())}>
+              <Button
+                label={`Share locally: ${d().label}`} disabled={busy().includes(d().local_id)}
+                onPress={() => void act(d(), 'share', () => shareDeviceLocally(d().local_id))}
+              >
+                Share locally
+              </Button>
+            </Show>
+            <Show when={stopsLocally(d())}>
+              <Button
+                label={`Stop local share: ${d().label}`} disabled={busy().includes(d().local_id)}
+                onPress={() => void act(d(), 'stop sharing', () => takeBackLocalDevice(d().local_id))}
+              >
+                Stop local share
+              </Button>
+            </Show>
+            <Show when={canRemove(d())}>
+              <MoreActions name={d().label}>
+                <MenuAction value="remove" destructive disabled={busy().includes(d().local_id)} onSelect={() => askToRemove(d())}>
+                  Remove
+                </MenuAction>
+              </MoreActions>
+            </Show>
           </void-actions>
         </Show>
         <void-switch
@@ -204,7 +247,7 @@ const DeviceBridgeSettings: Component<{ open?: boolean }> = (props) => {
           ref={voidOn('void-switch', 'void-change', (e) => void changeDevice(d().local_id, e.detail.checked))}
         />
       </void-row>
-      <Show when={!elsewhere() && !d().session_only}>
+      <Show when={hasAccessRow(d())}>
         <DeviceAccessRow device={d()} active={!!props.open} signedIn={status()?.connection !== 'no_session'} />
       </Show>
     </>
@@ -265,6 +308,34 @@ const DeviceBridgeSettings: Component<{ open?: boolean }> = (props) => {
                 </Show>
               </void-rows>
             </SettingsGroup>
+          </Show>
+          <Show when={hostHas(REMOVE_BROWSER)}>
+            <Portal>
+              <void-dialog
+                size="sm"
+                data-dialog="remove-browser"
+                prop:open={asks()}
+                ref={voidOn('void-dialog', 'void-close', () => setAsking(false))}
+              >
+                <void-dialog-title>Remove this browser?</void-dialog-title>
+                <void-dialog-description>
+                  <Show when={removing()?.browser}>
+                    {(browser) => (
+                      <span class="device-bridge__browser">
+                        This browser can open {browser().allow_any_origin ? 'any website' : websites(browser())}.{' '}
+                      </span>
+                    )}
+                  </Show>
+                  It closes right away, and agents can't use it anymore.
+                </void-dialog-description>
+                <void-dialog-actions>
+                  <void-button variant="outline" ref={voidOn('void-button', 'void-click', () => setAsking(false))}>Cancel</void-button>
+                  <void-button variant="filled" color="error" data-action="confirm-remove" ref={voidOn('void-button', 'void-click', confirmRemove)}>
+                    Remove
+                  </void-button>
+                </void-dialog-actions>
+              </void-dialog>
+            </Portal>
           </Show>
         </>
       )}

@@ -165,6 +165,7 @@ func (a *app) start(launch *update.Launch) error {
 	}
 	if hasIsolatedBrowsers {
 		a.route([]string{openNewBrowser}, a.newBrowser.invokeMain)
+		a.route([]string{removeBrowser}, a.removeBrowser)
 	}
 	a.route(local.Commands, func(ctx context.Context, c string, args json.RawMessage) (any, error) {
 		return a.local.Invoke(ctx, c, args)

@@ -9,6 +9,7 @@ const desktop = vi.hoisted(() => ({
   hasBridge: true,
   hasBrowsers: false,
   openNewBrowser: vi.fn(),
+  removeBrowser: vi.fn(),
   status: null as DeviceBridgeStatus | null,
   getDeviceBridgeStatus: vi.fn(),
   setDeviceKindEnabled: vi.fn(),
@@ -23,8 +24,9 @@ const desktop = vi.hoisted(() => ({
 vi.mock('../lib/mobile', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../lib/mobile')>()),
   isDesktopApp: () => desktop.isDesktop,
-  hostHas: (command: string) => (command === 'new_browser_open' ? desktop.hasBrowsers : desktop.hasBridge),
+  hostHas: (command: string) => (['new_browser_open', 'remove_browser'].includes(command) ? desktop.hasBrowsers : desktop.hasBridge),
   openNewBrowser: desktop.openNewBrowser,
+  removeBrowser: desktop.removeBrowser,
   getDeviceBridgeStatus: desktop.getDeviceBridgeStatus,
   setDeviceKindEnabled: desktop.setDeviceKindEnabled,
   setDeviceSharingEnabled: desktop.setDeviceSharingEnabled,
@@ -134,6 +136,7 @@ describe('DeviceBridgeSettings', () => {
     desktop.hasBridge = true;
     desktop.hasBrowsers = false;
     desktop.openNewBrowser.mockReset().mockResolvedValue(undefined);
+    desktop.removeBrowser.mockReset().mockResolvedValue(undefined);
     desktop.listeners = [];
     desktop.requests = [];
     desktop.takeBackDevice.mockReset().mockResolvedValue(undefined);
@@ -239,7 +242,8 @@ describe('DeviceBridgeSettings', () => {
   });
 
   const used = () => pixel({ lease: { lease_id: 'l1', lessee: 'scope-dev', lent_by: 'kazw', expires_at: '2099-01-01T00:00:00Z' } });
-  const buttons = () => [...document.querySelectorAll('void-button')].map((b) => b.getAttribute('aria-label') ?? b.textContent!.trim());
+  /** Without those of the closed warning. */
+  const buttons = () => [...document.querySelectorAll('void-button:not([data-dialog] *)')].map((b) => b.getAttribute('aria-label') ?? b.textContent!.trim());
   const serial = (over: Partial<DeviceBridgeDevice> = {}) =>
     pixel({ local_id: 'serial:X', kind: 'serial', serial: 'X', label: 'CP2102 (ttyUSB0)', device_id: 'rdev_2', ...over });
 
@@ -338,18 +342,22 @@ describe('DeviceBridgeSettings', () => {
   });
 
   it('turns one browser off and on, with phones and serial ports off', async () => {
+    desktop.hasBrowsers = true;
+    const one = { ...browser(), browser: { origins: ['https://shop.example'], allow_any_origin: false, term: 'session' as const } };
     const other = { ...browser(), local_id: 'browser:bgr_2', label: 'Isolated browser 2' };
-    desktop.status = base({ enabled: false, phones_enabled: false, serial_enabled: false, devices: [{ ...browser(), lease: used().lease }, other] });
+    desktop.status = base({ enabled: false, phones_enabled: false, serial_enabled: false, devices: [{ ...one, lease: used().lease }, other] });
     await mount();
     const last = () => rowOf('browser:bgr_1')!.lastElementChild!;
     const caption = (id: string) => rowOf(id)!.querySelector('[data-device-bridge-use]')!.textContent;
     expect(last().localName).toBe('void-switch');
     expect(last().getAttribute('size')).toBe('sm');
-    expect(last().previousElementSibling!.textContent!.trim()).toBe('Disconnect');
+    const actions = () => [...last().previousElementSibling!.children].map((e) => (e.localName === 'void-button' ? e.textContent!.trim() : e.localName));
+    expect(actions()).toEqual(['void-state', 'Disconnect', 'void-dropdown-menu']);
     await flip(false, 'Share Isolated browser 1 with the Fort');
     expect(desktop.setDeviceSharingEnabled).toHaveBeenCalledExactlyOnceWith('browser:bgr_1', false);
     expect([caption('browser:bgr_1'), caption('browser:bgr_2')]).toEqual(['Not shared', 'Ready']);
-    expect(button('Disconnect Isolated browser 1')).toBeUndefined();
+    // It can still be removed.
+    expect(actions()).toEqual(['void-state', 'void-dropdown-menu']);
     expect(button('Edit access to Isolated browser 1')!.disabled).toBeFalsy();
     await flip(true, 'Share Isolated browser 1 with the Fort');
     expect(toggle('Share Isolated browser 1 with the Fort')!.checked).toBe(true);
@@ -450,6 +458,108 @@ describe('DeviceBridgeSettings', () => {
     expect(document.querySelector('[data-device-bridge-session]')!.textContent).toBe('No unique hardware ID. Access lasts for this session only.');
     expect(document.querySelector('[data-device-access="serial:X"]')).toBeNull();
     expect(buttons()).toEqual([]);
+  });
+
+  const isolated = (id: string, over: Partial<DeviceBridgeDevice> = {}) => pixel({
+    local_id: `browser:${id}`, kind: 'browser', serial: id, label: `Isolated browser ${id === 'one' ? 1 : 2}`, device_id: `rdev_${id}`,
+    browser: { origins: [`https://${id}.example`], allow_any_origin: false, term: 'session' }, ...over,
+  });
+  const menuOf = (id: string) => document.querySelector(`[data-device-bridge-device="browser:${id}"] void-dropdown-menu`);
+  const warning = () => document.querySelector('[data-dialog="remove-browser"]') as (HTMLElement & { open: boolean }) | null;
+  const pick = async (id: string) => {
+    menuOf(id)!.querySelector('[data-action="remove"]')!.dispatchEvent(new CustomEvent('void-select', { bubbles: true }));
+    await settle();
+  };
+  const answer = async (text: string) => {
+    [...warning()!.querySelectorAll('void-button')].find((b) => b.textContent!.trim() === text)!
+      .dispatchEvent(new CustomEvent('void-click', { bubbles: true }));
+    await settle();
+  };
+
+  it('says on a browser’s own row whether it is in use, beside its menu', async () => {
+    const state = () => document.querySelector('[data-device-bridge-device="browser:one"] void-actions void-state')!;
+    desktop.hasBrowsers = true;
+    await mount();
+    await show(isolated('one'));
+    expect([state().textContent!.trim(), state().getAttribute('color')]).toEqual(['Ready', 'success']);
+    await show(isolated('one', { lease: { lease_id: 'l', lessee: 'scope-dev' } }));
+    expect([state().textContent!.trim(), state().getAttribute('color')]).toEqual(['In use by scope-dev', 'info']);
+    await show(isolated('one', { device_id: null }));
+    expect([state().textContent!.trim(), state().getAttribute('color')]).toEqual(['Not shared', 'default']);
+    expect(document.querySelectorAll('[data-device-bridge-use]')).toHaveLength(1);
+    expect(document.querySelector('[data-device-access="browser:one"] void-dropdown-menu')).toBeNull();
+  });
+
+  it('tells isolated browsers apart, and lets each have an allow-list, also until it closes', async () => {
+    await mount();
+    await show(isolated('one'), isolated('two', { browser: { origins: [], allow_any_origin: true, term: 'until_revoked' } }), pixel());
+    expect([...document.querySelectorAll('[data-browser-summary]')].map((e) => e.textContent)).toEqual([
+      'one.example. Until the browser closes.', 'Any website. Until you remove it.',
+    ]);
+    expect(document.querySelector('[data-device-bridge-session]')).toBeNull();
+    for (const id of ['one', 'two']) expect(document.querySelector(`[data-device-access="browser:${id}"]`)!.textContent).toContain('Edit access…');
+  });
+
+  it('says nothing of hardware under a shared tab, which has no allow-list and is not removed here', async () => {
+    desktop.hasBrowsers = true;
+    await mount();
+    await show(pixel({ local_id: 'browser:tab_1', kind: 'browser', serial: 'tab_1', label: 'Shared browser tab', session_only: true }));
+    expect(document.body.textContent).not.toContain('hardware');
+    expect(buttons()).toEqual(['New browser']);
+  });
+
+  it('removes an isolated browser from its menu after a warning, and says why when it can’t', async () => {
+    desktop.hasBrowsers = true;
+    await mount();
+    await show(isolated('one'), isolated('two'), pixel());
+    expect(document.querySelectorAll('void-dropdown-menu')).toHaveLength(2);
+    expect(menuOf('two')!.querySelector('[data-action="remove"]')!.textContent!.trim()).toBe('Remove');
+    await pick('two');
+    expect(warning()!.open).toBe(true);
+    expect(warning()!.querySelector('void-dialog-title')!.textContent).toBe('Remove this browser?');
+    expect(warning()!.querySelector('void-dialog-description')!.textContent!.replace(/\s+/g, ' ').trim())
+      .toBe("This browser can open two.example. It closes right away, and agents can't use it anymore.");
+    await answer('Cancel');
+    expect(warning()!.open).toBe(false);
+    expect(desktop.removeBrowser).not.toHaveBeenCalled();
+    await pick('two');
+    await answer('Remove');
+    expect(warning()!.open).toBe(false);
+    expect(desktop.removeBrowser).toHaveBeenCalledExactlyOnceWith('browser:two');
+    await show(isolated('one'), pixel());
+    expect(menuOf('two')).toBeNull();
+    desktop.removeBrowser.mockRejectedValue('The disk is full.');
+    await pick('one');
+    await answer('Remove');
+    expect(toasts().some((t) => t.message === 'Could not remove Isolated browser 1. The disk is full.')).toBe(true);
+  });
+
+  it('closes the warning when its browser has ended by itself', async () => {
+    desktop.hasBrowsers = true;
+    await mount();
+    await show(isolated('one', { browser: { origins: [], allow_any_origin: true, term: 'session' } }));
+    await pick('one');
+    expect(warning()!.textContent).toContain('This browser can open any website.');
+    await show(pixel());
+    expect(warning()!.open).toBe(false);
+    expect(desktop.removeBrowser).not.toHaveBeenCalled();
+  });
+
+  it('can remove a browser while another fort has it, and not in an app without the command', async () => {
+    shown.fort = 'home';
+    desktop.hasBrowsers = true;
+    await mount();
+    desktop.listeners.forEach((l) => l(base({ fort: 'another', fort_name: 'Another', devices: [isolated('one')] })));
+    await settle();
+    expect(buttons()).not.toContain('Edit access to Isolated browser 1');
+    expect(menuOf('one')).not.toBeNull();
+    dispose?.();
+    document.body.innerHTML = '';
+    shown.fort = '';
+    desktop.hasBrowsers = false;
+    await mount();
+    await show(isolated('one'));
+    expect(buttons()).toEqual(['Edit access to Isolated browser 1']);
   });
 
   it('shares a phone with local containers without a fort, and stops', async () => {

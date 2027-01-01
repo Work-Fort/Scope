@@ -132,7 +132,7 @@ after the user went elsewhere in the tab.
 Settings > General lists both sorts under "Browsers for agents", with "New browser"
 below them. An isolated Chrome is set up in a window of its own, which that button opens
 (`go/scope/cmd/scope-desktop/newbrowser.go`, `web/shell/src/new-browser`). The main
-page's one command for it, `new_browser_open`, only shows the window. Like the window
+page's one command for that, `new_browser_open`, only shows the window. Like the window
 for `sudo` requests, it has a server, a cookie and a token of its own and a policy under
 which only the shell's own files run (`loopback.StartApproval`). `new_browser_theme`,
 `new_browser_create` and `new_browser_close` exist there only, and one window makes one
@@ -140,9 +140,18 @@ browser at most. The user chooses the websites, downloads, orders, and how long:
 the browser closes, until a date (read by the computer's clock) or until it is removed.
 Permission to place orders lasts as long as the browser's own. The bridge then looks for
 devices at once (`Bridge.Rescan`), so the browser is in the list right away. An app that
-can't run an isolated Chrome doesn't offer the command, and the button isn't there.
+can't run an isolated Chrome doesn't offer the commands, and the buttons aren't there.
 "Create browser" is always enabled: a missing website or a date that isn't in the future
 is said at its field, and nothing is sent to the app.
+
+Each isolated Chrome's row says which websites it may open and until when
+(`browser` in the status, `web/shell/src/lib/browser-summary.ts`). This stays on the
+computer: Nexus gets neither. Every isolated Chrome has an allow-list, also one until
+the browser closes, as its ID stays the same for as long as it is there. "Remove" in
+the row's menu asks first, as an agent may be working in the browser, and then calls
+`remove_browser`, which revokes the grant and closes the browser.
+The main page may have this command because it only takes away: an interface of a
+service could at most end a browser, never allow one anything.
 
 The user can also allow every `http` and `https` website for a shared tab
 (`sharedTabs.ApproveAnyOrigin`), until the share ends. What waits for an approval then

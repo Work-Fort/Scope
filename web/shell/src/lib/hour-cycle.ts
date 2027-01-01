@@ -40,7 +40,8 @@ export { clockPreference, systemHourCycle };
 let applied: HourCycle | undefined;
 let dispatching = false;
 
-function effective(): HourCycle | undefined {
+/** The cycle to write times with; undefined: the locale's own. */
+export function hourCycle(): HourCycle | undefined {
   const pref = clockPreference();
   return pref === 'system' ? systemHourCycle() : pref;
 }
@@ -57,7 +58,7 @@ function publish(cycle: HourCycle | undefined): void {
 
 function apply(): void {
   if (typeof window === 'undefined') return;
-  const next = effective();
+  const next = hourCycle();
   publish(next);
   if (next === applied) return;
   applied = next;
@@ -98,9 +99,9 @@ export function installHourCycle(): void {
       // Override unchanged: hide the event from remotes and restore globals.
       e.stopImmediatePropagation();
     } else {
-      applied = effective(); // the native event itself carries the new value
+      applied = hourCycle(); // the native event itself carries the new value
     }
-    publish(effective());
+    publish(hourCycle());
   });
 
   const native = syncAndroidHourCycle() ?? loopbackHost()?.hourCycle;

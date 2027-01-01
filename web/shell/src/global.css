@@ -251,6 +251,10 @@ void-nav-bar {
   user-select: text;
 }
 
+.device-bridge__browser {
+  overflow-wrap: anywhere;
+}
+
 .device-bridge__error {
   color: var(--void-color-error, var(--void-color-text));
   overflow-wrap: anywhere;
@@ -259,6 +263,11 @@ void-nav-bar {
 @media (max-width: 40rem) {
   .device-bridge__phone {
     flex-wrap: wrap;
+  }
+
+  /* Also on a line of its own, below a long state and its buttons. */
+  .device-bridge__phone > void-switch {
+    margin-inline-start: auto;
   }
 }
 
