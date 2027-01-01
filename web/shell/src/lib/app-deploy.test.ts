@@ -68,6 +68,8 @@ describe('generateDeploy', () => {
     const inputs = initialDeployInputs(app(), ctx);
     inputs.binds.library = '/srv/my library';
     const { compose, env } = generateDeploy(app(), inputs);
+    expect(compose).toMatch(/^# .+ \(example-app\) from WorkFort Apps\.\n/);
+    expect(compose).toContain('# Apps > Add custom app, URL http://<this-host>:8080\n');
     expect(compose).toContain('services:\n  example-app:\n');
     expect(compose).toContain('    image: "ghcr.io/example-org/example-app:0.1.0"');
     expect(compose).toContain('    env_file: .env');

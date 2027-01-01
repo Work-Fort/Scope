@@ -97,7 +97,7 @@ export interface HiveApi {
 async function problem(res: Response): Promise<string> {
   const body: unknown = await res.json().catch(() => null);
   const [found] = decodeEach(ProblemSchema, [body]);
-  return found?.detail || found?.title || `Hive answered ${res.status}`;
+  return found?.detail || found?.title || `Teams answered ${res.status}`;
 }
 
 async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
@@ -129,7 +129,7 @@ export const hiveApi: HiveApi = {
       status = decodeWire(SignInStatusSchema, body);
     } catch {
       // The decoder's own error may quote the sign-in link or its code.
-      throw new HiveError(200, 'Hive sent an answer that WorkFort can’t read.');
+      throw new HiveError(200, 'Teams sent an answer that WorkFort can’t read.');
     }
     // Its JSON leaves out an empty state and `connected: false`.
     return {

@@ -260,10 +260,10 @@ func pylonProbe(client *http.Client, pylonURL, token string) appProbe {
 		}
 		status, answer, err := send(ctx, client, token, http.MethodPost, pylonURL, "/api/admin/services/probe", body, probeAppWithin)
 		if err != nil {
-			return false, fmt.Errorf("probing through Local Pylon: %w", err)
+			return false, fmt.Errorf("probing through Local Gateway: %w", err)
 		}
 		if status == http.StatusUnauthorized || status == http.StatusForbidden {
-			return false, errors.New("Local Pylon refused the health probe; sign in to Local WorkFort as an operator")
+			return false, errors.New("Local Gateway refused the health probe; sign in to Local WorkFort as an operator")
 		}
 		if !succeeded(status) {
 			return false, nil

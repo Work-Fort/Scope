@@ -33,14 +33,14 @@ async function accepted(res: Response): Promise<Response> {
     throw new LendingError(403, 'The Fort didn’t allow this. Sign in with your own account to manage your phones.');
   }
   const [problem] = decodeEach(ProblemSchema, [await res.json().catch(() => undefined)]);
-  throw new LendingError(res.status, problem?.detail || problem?.title || `Hive answered with an error (${res.status}).`);
+  throw new LendingError(res.status, problem?.detail || problem?.title || `Teams answered with an error (${res.status}).`);
 }
 
 const granteesIn = (answer: DeviceGrants): Grantee[] => answer.grants.map(({ kind, id }) => ({ kind, id }));
 
 export async function loadGrants(d: Phone, signal?: AbortSignal): Promise<Grantee[]> {
   const res = await accepted(await request('GET', grantsUrl(d), undefined, signal));
-  return granteesIn(decoded(DeviceGrantsSchema, await jsonOf(res, 'Hive'), 'Hive'));
+  return granteesIn(decoded(DeviceGrantsSchema, await jsonOf(res, 'Teams'), 'Teams'));
 }
 
 /** Replaces the whole list of a device with an ID of its own; without anyone in it, clears it. Returns the list as Hive has it now. */
@@ -53,7 +53,7 @@ export async function saveGrants(d: Phone, grantees: Grantee[]): Promise<Grantee
   }
   const body = create(PutDeviceGrantsRequestSchema, { grants: grantees.map(({ kind, id }) => ({ kind, id })) });
   const res = await accepted(await request('PUT', grantsUrl(d), toWireJson(PutDeviceGrantsRequestSchema, body)));
-  return granteesIn(decoded(DeviceGrantsSchema, await jsonOf(res, 'Hive'), 'Hive'));
+  return granteesIn(decoded(DeviceGrantsSchema, await jsonOf(res, 'Teams'), 'Teams'));
 }
 
 // --- Names -------------------------------------------------------------------

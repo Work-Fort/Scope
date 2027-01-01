@@ -49,7 +49,7 @@ describe('loadAgents', () => {
     for (const q of ['', '?team_id=t1', '?team_id=t2']) answers[`GET ${HIVE}/agents${q}`] = { status: 403, json: {} };
     await expect(loadAgents()).rejects.toThrow(/don’t have access to any team/);
     answers[`GET ${HIVE}/agents`] = { status: 502, json: {} };
-    await expect(loadAgents()).rejects.toThrow('Hive answered with an error (502).');
+    await expect(loadAgents()).rejects.toThrow('Teams answered with an error (502).');
   });
 
   it('still lists agents when teams can’t be read', async () => {

@@ -11,7 +11,7 @@ import org.json.JSONTokener
 import java.io.IOException
 
 /** Flow answered, but not with success. */
-class FlowStatus(val status: Int) : IOException("Flow answered $status")
+class FlowStatus(val status: Int) : IOException("Workflows answered $status")
 
 /** The app shows another fort than the one that this is for. */
 class OtherFort : IOException("another fort is open")
@@ -100,7 +100,7 @@ class FlowApprovals(
             ?: throw UnreadableRequest("the request isn't attached")
         val url = file.optString("url")
         // Signed: it needs no token, and gets none.
-        if (!url.startsWith("/media/")) throw IOException("Flow gave no address for the request")
+        if (!url.startsWith("/media/")) throw IOException("Workflows gave no address for the request")
         val bytes = get(url, signedIn = false)
         val request = RemoteApproval.read(bytes, hash)
         val fields = json { JSONObject(text(get("/v1/items/$item"))) }
@@ -177,7 +177,7 @@ class FlowApprovals(
         val builder = try {
             Request.Builder().url(base + path)
         } catch (_: IllegalArgumentException) {
-            throw IOException("Flow has no usable address")
+            throw IOException("Workflows has no usable address")
         }
         return if (signedIn) builder.header("Authorization", "Bearer $token") else builder
     }
@@ -199,7 +199,7 @@ class FlowApprovals(
         read()
     } catch (_: JSONException) {
         // The exception quotes the answer, so it must not reach the log.
-        throw IOException("unreadable answer of Flow")
+        throw IOException("unreadable answer of Workflows")
     }
 
     companion object {
@@ -212,11 +212,11 @@ class FlowApprovals(
 
         /** What to tell the user about an answer that didn't get through. */
         fun explain(e: Exception): String = when ((e as? FlowStatus)?.status) {
-            null -> "Flow can't be reached. If the request stays in the list, answer it again."
+            null -> "Workflows can't be reached. If the request stays in the list, answer it again."
             401 -> "Your sign-in has run out. Open WorkFort, then answer again."
-            403 -> "You may not answer this request in Flow."
-            404, 409, 422 -> "Flow didn't take the answer: the request has changed or isn't open any more."
-            else -> "Flow didn't take the answer (error ${e.status})."
+            403 -> "You may not answer this request in Workflows."
+            404, 409, 422 -> "Workflows didn't take the answer: the request has changed or isn't open any more."
+            else -> "Workflows didn't take the answer (error ${e.status})."
         }
     }
 }

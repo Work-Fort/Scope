@@ -36,7 +36,7 @@ class FixedJobs {
     fun found(all: List<FixedJobItem>, complete: Boolean) {
         loaded = loaded || complete
         items = all
-        failed = if (complete) null else "Flow can't be reached."
+        failed = if (complete) null else "Workflows can't be reached."
     }
 
     @Synchronized
@@ -108,11 +108,11 @@ class FixedJobs {
 
         /** What to tell the user about a call that didn't work. */
         fun explain(e: Exception): String = when ((e as? FlowStatus)?.status) {
-            null -> "Flow can't be reached."
+            null -> "Workflows can't be reached."
             401 -> "Your sign-in has run out. Open WorkFort, then try again."
-            403 -> "You may not do this in Flow."
+            403 -> "You may not do this in Workflows."
             404 -> "The machine doesn't have this job any more."
-            else -> "Flow refused it (error ${e.status})."
+            else -> "Workflows refused it (error ${e.status})."
         }
     }
 }

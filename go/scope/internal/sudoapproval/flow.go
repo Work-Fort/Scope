@@ -30,7 +30,7 @@ const (
 // again may help.
 type statusError int
 
-func (e statusError) Error() string { return fmt.Sprintf("Flow answered %d", int(e)) }
+func (e statusError) Error() string { return fmt.Sprintf("Workflows answered %d", int(e)) }
 
 func isStatus(err error, status int) bool {
 	var e statusError
@@ -39,7 +39,7 @@ func isStatus(err error, status int) bool {
 
 func call(ctx context.Context, p Port, method, path string, body []byte) ([]byte, error) {
 	if p == nil {
-		return nil, errors.New("not signed in to a fort with Flow")
+		return nil, errors.New("not signed in to a fort with Workflows")
 	}
 	status, answer, err := p.Call(ctx, flowService, method, path, body)
 	if err != nil {
@@ -53,7 +53,7 @@ func call(ctx context.Context, p Port, method, path string, body []byte) ([]byte
 
 func decodeFlow(b []byte, into any) error {
 	if err := decode(b, into); err != nil {
-		return fmt.Errorf("unreadable answer of Flow: %w", err)
+		return fmt.Errorf("unreadable answer of Workflows: %w", err)
 	}
 	return nil
 }

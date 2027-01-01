@@ -85,7 +85,7 @@ describe('deviceBridgeCaption', () => {
     expect(deviceBridgeCaption(base({ phones_enabled: false }), 'serial')).toBe("Agents can use them in the Fort's VMs and jobs.");
     expect(deviceBridgeCaption(base({ serial_enabled: false }), 'serial')).toBe('Off. Serial ports stay on this computer only.');
     expect(deviceBridgeCaption(base({ connection: 'no_nexus', local_listen: '172.17.0.1:15555' }), 'serial')).toBe(
-      'This Fort has no Nexus, so serial ports cannot be shared with VMs.',
+      'This Fort has no Compute, so serial ports cannot be shared with VMs.',
     );
     expect(deviceBridgeCaption(base())).toBe("Agents can use them in the Fort's VMs and jobs.");
     expect(deviceBridgeCaption(base({ connection: 'offline', error: 'HTTP 502' }))).toMatch(/HTTP 502/);

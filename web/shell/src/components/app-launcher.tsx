@@ -271,7 +271,7 @@ const AppLauncher: Component = () => {
 
         <div class="app-launcher__footer">
           <void-button size="lg" variant="outline" data-action="app-store" ref={voidOn('void-button', 'void-click', handleAppStoreClick)}>
-            App Store · Manage apps
+            Apps · Manage apps
           </void-button>
           <void-button size="lg" variant="outline" data-action="storage" ref={voidOn('void-button', 'void-click', handleStorageClick)}>
             Storage

@@ -168,7 +168,7 @@ describe('/armory', () => {
     const list = await listCommands();
     expect(list.find((c) => c.name === 'armory')).toEqual({
       name: 'armory',
-      description: 'Browse the Armory app catalog',
+      description: 'Browse the WorkFort Apps catalog',
       usage: '/armory [query]',
       argPlaceholder: '[query]',
       service: 'scope',
@@ -207,7 +207,8 @@ describe('/armory', () => {
     expect(res.markdown).toContain('**Notes:** Write things (v0.1.0 · installed)');
     expect(res.markdown).toContain('**Future:**');
     expect(res.markdown).toContain('upgrade required');
-    expect(res.markdown).toContain('/forts/home/apps');
+    expect(res.markdown).toMatch(/^\*\*WorkFort Apps\*\*\n/);
+    expect(res.markdown).toContain('Open Apps: /forts/home/apps');
   });
 
   it('marks apps registered in Pylon admin (but not in services) as installed', async () => {
@@ -223,7 +224,7 @@ describe('/armory', () => {
     expect(res.storeRoute).toBe('/forts/home/apps?q=pings');
     expect(res.apps.map((a) => a.id)).toEqual(['beacon']);
     expect(res.categories).toEqual(['ai', 'operations', 'productivity']);
-    expect(res.markdown).toContain('matching “pings”');
+    expect(res.markdown).toContain('**WorkFort Apps:** apps matching “pings”');
     const none = await run('zzz zz');
     expect(none.apps).toEqual([]);
     expect(none.storeRoute).toBe('/forts/home/apps?q=zzz%20zz');
@@ -271,7 +272,9 @@ describe('/armory', () => {
 
   it('reports an unavailable catalog and does not cache the failure', async () => {
     routes[DEFAULT_CATALOG_URL] = () => new Response('x', { status: 500 });
-    expect(await executeCommand('armory', '')).toMatchObject({ ok: false, code: 'unavailable' });
+    expect(await executeCommand('armory', '')).toMatchObject({
+      ok: false, code: 'unavailable', message: expect.stringMatching(/^The WorkFort Apps catalog could not be loaded: /),
+    });
     routes[DEFAULT_CATALOG_URL] = () => json(catalogOf([beacon]));
     expect((await run()).apps).toHaveLength(1);
   });

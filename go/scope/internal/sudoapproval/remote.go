@@ -134,7 +134,7 @@ func loadRequest(ctx context.Context, p Port, row *itemRow) (r *remote, why stri
 	}
 	address := files[at].URL
 	if path, _, ok := strings.Cut(address, "?"); !ok || !strings.HasPrefix(path, "/media/") {
-		return nil, "", errors.New("Flow gave no address for the request")
+		return nil, "", errors.New("Workflows gave no address for the request")
 	}
 	raw, err := call(ctx, p, http.MethodGet, address, nil)
 	if err != nil {
@@ -166,7 +166,7 @@ func attachments(body []byte) ([]*attachment, error) {
 			Attachments json.RawMessage `json:"attachments"`
 		}
 		if err := json.Unmarshal(body, &wrapper); err != nil {
-			return nil, fmt.Errorf("unreadable answer of Flow: %w", err)
+			return nil, fmt.Errorf("unreadable answer of Workflows: %w", err)
 		}
 		if json.Unmarshal(wrapper.Attachments, &all) != nil {
 			return nil, nil
@@ -398,15 +398,15 @@ func signature(f *signedFrame) *approvalSignature {
 func explainAnswer(err error) error {
 	var status statusError
 	if !errors.As(err, &status) {
-		return errors.New("Flow can't be reached. If the request stays in the list, answer it again.")
+		return errors.New("Workflows can't be reached. If the request stays in the list, answer it again.")
 	}
 	switch status {
 	case 401:
 		return errors.New("You are signed out. Sign in to WorkFort and answer again.")
 	case 403:
-		return errors.New("You may not answer this request in Flow.")
+		return errors.New("You may not answer this request in Workflows.")
 	case 404, 409, 422:
-		return errors.New("Flow didn't take the answer: the request has changed or isn't open any more.")
+		return errors.New("Workflows didn't take the answer: the request has changed or isn't open any more.")
 	}
-	return fmt.Errorf("Flow didn't take the answer (error %d).", int(status))
+	return fmt.Errorf("Workflows didn't take the answer (error %d).", int(status))
 }

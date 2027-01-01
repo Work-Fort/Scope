@@ -34,7 +34,7 @@ const CUSTOM_FONT = '__custom';
 const PILL_LABEL = 'Pill';
 
 /** The description under "Skin" for each choice, `none` first. */
-const SKIN_NOTES = [{ id: 'none', description: 'Plain Voidable structure.' }, ...SKINS];
+const SKIN_NOTES = [{ id: 'none', description: 'Default WorkFort structure.' }, ...SKINS];
 
 /**
  * Width of the value column: the longest value any slider knob can show, so

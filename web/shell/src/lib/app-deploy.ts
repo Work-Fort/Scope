@@ -207,9 +207,9 @@ export function generateDeploy(app: CatalogApp, inputs: DeployInputs): Generated
   const c = app.container;
   const svc = app.name;
   const lines: string[] = [
-    `# ${oneLine(app.label)} ${oneLine(app.version)} (${app.name}) from the WorkFort App Store.`,
+    `# ${oneLine(app.label)} ${oneLine(app.version)} (${app.name}) from WorkFort Apps.`,
     `# Start it with \`docker compose up -d\`, then register it with your fort:`,
-    `# App Store > Add custom app, URL http://<this-host>:${c.port}`,
+    `# Apps > Add custom app, URL http://<this-host>:${c.port}`,
     'services:',
     `  ${svc}:`,
     `    image: ${q(c.image)}`,

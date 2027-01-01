@@ -85,11 +85,11 @@ func refusal(what string, status int, body []byte) error {
 	case status == http.StatusConflict:
 		return loanChanged(what)
 	case detail != "":
-		return fmt.Errorf("Nexus refused: %s", detail) //nolint:staticcheck // a name
+		return fmt.Errorf("Compute refused: %s", detail) //nolint:staticcheck // a name
 	case status >= 502 && status <= 504:
 		return errUnreachable // a gateway on the way answered, not Nexus
 	}
-	return fmt.Errorf("Nexus could not do this (error %d).", status) //nolint:staticcheck // for the user
+	return fmt.Errorf("Compute could not do this (error %d).", status) //nolint:staticcheck // for the user
 }
 
 func (b *Bridge) call(ctx context.Context, method, path, what string, body []byte) error {

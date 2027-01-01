@@ -239,7 +239,7 @@ func TestRefusals(t *testing.T) {
 		"signed out":          {func(w *world) { w.status = 401 }, "sign-in has ended", false, false},
 		"no permission":       {func(w *world) { w.status = 403 }, "permission", false, false},
 		"no account":          {func(w *world) { w.status = 404 }, "“my account”", false, false},
-		"no Hive":             {func(w *world) { w.status = 502 }, "can't reach Hive", false, false},
+		"no Hive":             {func(w *world) { w.status = 502 }, "can't reach Teams", false, false},
 		"no request":          {func(w *world) { w.request = nil }, "Nothing is waiting", false, false},
 		"newer version":       {func(w *world) { w.request["version"] = 2 }, "newer WorkFort", false, false},
 		"no version":          {func(w *world) { delete(w.request, "version") }, "incomplete", false, false},

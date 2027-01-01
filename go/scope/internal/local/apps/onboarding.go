@@ -58,7 +58,7 @@ type hiveAnswer struct {
 func (h hive) send(ctx context.Context, method, path string, body []byte, timeout time.Duration) (hiveAnswer, error) {
 	status, answer, err := send(ctx, h.client, h.token, method, h.base, path, body, timeout)
 	if err != nil {
-		return hiveAnswer{}, fmt.Errorf("Hive could not be reached: %w", err)
+		return hiveAnswer{}, fmt.Errorf("Teams could not be reached: %w", err)
 	}
 	return hiveAnswer{status, answer}, nil
 }
@@ -90,9 +90,9 @@ func (a hiveAnswer) check(what string) error {
 		return nil
 	}
 	if d := reason(a.body); d != "" {
-		return fmt.Errorf("%s: %s (Hive answered %d)", what, d, a.status)
+		return fmt.Errorf("%s: %s (Teams answered %d)", what, d, a.status)
 	}
-	return fmt.Errorf("%s: Hive answered %d", what, a.status)
+	return fmt.Errorf("%s: Teams answered %d", what, a.status)
 }
 
 func (a hiveAnswer) decode(what string, decode func([]byte) error) error {
@@ -100,7 +100,7 @@ func (a hiveAnswer) decode(what string, decode func([]byte) error) error {
 		return err
 	}
 	if err := decode(a.body); err != nil {
-		return fmt.Errorf("%s: unexpected answer from Hive: %w", what, err)
+		return fmt.Errorf("%s: unexpected answer from Teams: %w", what, err)
 	}
 	return nil
 }
@@ -123,7 +123,7 @@ func bootstrapOnboarding(ctx context.Context, client *http.Client, hiveURL, toke
 		return nil, err
 	}
 	if roleID == "" {
-		return nil, errors.New("this Hive has no built-in onboarding role; update Local WorkFort")
+		return nil, errors.New("Teams has no built-in onboarding role; update Local WorkFort")
 	}
 
 	// Proto has no type for these settings yet.
@@ -136,7 +136,7 @@ func bootstrapOnboarding(ctx context.Context, client *http.Client, hiveURL, toke
 		return nil, err
 	}
 	if settings.Team == "" {
-		return nil, errors.New("Hive has no local worker team; it does not run in local mode")
+		return nil, errors.New("Teams has no local worker team; it does not run in local mode")
 	}
 
 	body, err := json.Marshal(map[string]string{"id": onboardingID, "name": onboardingName, "team_id": settings.Team})
@@ -189,7 +189,7 @@ func bootstrapOnboarding(ctx context.Context, client *http.Client, hiveURL, toke
 		return nil, err
 	}
 	if status == "" {
-		return nil, errors.New("starting the onboarding agent: Hive's answer has no status")
+		return nil, errors.New("starting the onboarding agent: the answer from Teams has no status")
 	}
 	return &OnboardingAgent{AgentID: onboardingID, Created: created, Status: status}, nil
 }

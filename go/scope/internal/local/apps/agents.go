@@ -104,7 +104,7 @@ func restartAgent(ctx context.Context, control AgentControl, agent string, retry
 		return warn("The agent %s could not be restarted; check whether it runs: %v", agent, err)
 	}
 	if ran == nil {
-		return warn("The agent %s was stopped, but Flow didn't say whether it was running. Wake it if you need it", agent)
+		return warn("The agent %s was stopped, but Workflows didn't say whether it was running. Wake it if you need it", agent)
 	}
 	if !*ran {
 		return Restart{Asleep: true}
@@ -167,7 +167,7 @@ func (s *AgentServices) call(ctx context.Context, method, base, path string, bod
 
 // Held implements [AgentControl].
 func (s *AgentServices) Held(ctx context.Context, agent string) (bool, error) {
-	const what = "Flow could not say whether it is on hold"
+	const what = "Workflows could not say whether it is on hold"
 	if err := checkedAgent(agent); err != nil {
 		return false, err
 	}
@@ -196,7 +196,7 @@ func (s *AgentServices) Stop(ctx context.Context, agent string) (*bool, error) {
 	}
 	answer, err := s.call(ctx, http.MethodPost, s.FlowURL, "/v1/runtime/agents/"+agent+"/stop", body, stopTimeout)
 	if err != nil {
-		return nil, fmt.Errorf("Flow did not stop it: %w", err)
+		return nil, fmt.Errorf("Workflows did not stop it: %w", err)
 	}
 	return wire.StoppedAgent(answer)
 }
@@ -219,7 +219,7 @@ func (s *AgentServices) Start(ctx context.Context, agent string) error {
 		return err
 	}
 	if st != "waking" && st != "already_running" {
-		return fmt.Errorf("Hive answered %q", st)
+		return fmt.Errorf("Teams answered %q", st)
 	}
 	return nil
 }

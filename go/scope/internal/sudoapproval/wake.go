@@ -83,9 +83,9 @@ func outcome(status int) (refused string, later bool) {
 	case status == 403:
 		return "you may not wake this agent", false
 	case status == 404:
-		return "Flow doesn't know this agent", false
+		return "Workflows doesn't know this agent", false
 	case status >= 400 && status < 500:
-		return fmt.Sprintf("Flow refused it (error %d)", status), false
+		return fmt.Sprintf("Workflows refused it (error %d)", status), false
 	}
 	return "", true
 }

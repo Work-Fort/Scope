@@ -267,7 +267,7 @@ func TestARefusedWakeIsReportedAndCanBeRetried(t *testing.T) {
 	h := newHive(t)
 	h.wakeStatus, h.wakeAnswer = 422, `{"status": "not_wakeable", "error": "no agent provider"}`
 	_, err := h.run(t, nil)
-	if err == nil || err.Error() != "starting the onboarding agent: no agent provider (Hive answered 422)" {
+	if err == nil || err.Error() != "starting the onboarding agent: no agent provider (Teams answered 422)" {
 		t.Error(err)
 	}
 	h.wakeStatus = 0

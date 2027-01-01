@@ -118,13 +118,13 @@ for (const android of [false, true]) {
 
 test('an Off that did not count says why and can be sent again', async ({ page }) => {
   await open(page, [job('wi_1', 'srv-1', 'deploy')]);
-  await change(page, [job('wi_1', 'srv-1', 'deploy')], { not_sent: { wi_1: 'You may not do this in Flow.' } });
-  await expect(card(page, 'wi_1').getByRole('alert')).toHaveText('Not switched off. You may not do this in Flow.');
+  await change(page, [job('wi_1', 'srv-1', 'deploy')], { not_sent: { wi_1: 'You may not do this in Workflows.' } });
+  await expect(card(page, 'wi_1').getByRole('alert')).toHaveText('Not switched off. You may not do this in Workflows.');
   const refused = { fixed_job_off: OFF, fixed_job_off_seen: sha256(OFF), fixed_job_off_refused: '<b>the device</b> is not on the list' };
   await change(page, [job('wi_1', 'srv-1', 'deploy', {}, [], refused)], { not_sent: {} });
   await expect(card(page, 'wi_1').locator('[data-refused]')).toContainText('<b>the device</b> is not on the list');
   await expect(off(page, 'wi_1')).toHaveJSProperty('disabled', false);
-  await change(page, [job('wi_1', 'srv-1', 'deploy')], { failed: 'Flow can’t be reached.' });
+  await change(page, [job('wi_1', 'srv-1', 'deploy')], { failed: 'Workflows can’t be reached.' });
   await expect(page.locator('.sudo-body > [role=alert]')).toContainText('may be out of date');
 });
 
