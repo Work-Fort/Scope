@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108" width="108" height="108">
+  <g transform="translate(18.16 18.16) scale(0.28)">
+  <g fill="#0F172A" opacity=".38">
+    <polygon points="226.7,185.0 128.0,242.0 29.3,185.0 29.3,71.0 128.0,14.0 226.7,71.0"/>
+    <polygon points="242.0,128.0 185.0,226.7 71.0,226.7 14.0,128.0 71.0,29.3 185.0,29.3"/>
+  </g>
+  <g fill="none" stroke="#CBD5E1" stroke-width="4" stroke-linejoin="round" opacity=".6">
+    <polygon points="226.7,185.0 128.0,242.0 29.3,185.0 29.3,71.0 128.0,14.0 226.7,71.0"/>
+    <polygon points="242.0,128.0 185.0,226.7 71.0,226.7 14.0,128.0 71.0,29.3 185.0,29.3"/>
+  </g>
+  <g transform="translate(128 128) scale(1.6) translate(-128 -132)">
+    <path d="M84 166V98H102V112H116V98H140V112H154V98H172V166Z" fill="#F1F5F9"/>
+    <path d="M112 166V138C112 129 119 122 128 122C137 122 144 129 144 138V166Z" fill="#0F172A"/>
+    <polygon points="128,129.600 140,136.800 140,151.200 128,158.400 116,151.200 116,136.800" fill="#FBBF24"/>
+  </g>
+  </g>
+</svg>

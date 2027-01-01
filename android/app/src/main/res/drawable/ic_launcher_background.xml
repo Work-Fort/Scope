@@ -1,11 +1,23 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Adaptive launcher icon background: the WorkFort logo's slate (#0F172A). -->
+<!-- Adaptive launcher icon background: the gradient of packaging/icons/android/android-background.svg. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <path
-        android:fillColor="#0F172A"
-        android:pathData="M0,0h108v108h-108z" />
+    <path android:pathData="M0,0h108v108h-108z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="radial"
+                android:centerX="54"
+                android:centerY="59.9"
+                android:gradientRadius="58">
+                <item android:offset="0" android:color="#2DD4BF" />
+                <item android:offset="0.28" android:color="#22C7C0" />
+                <item android:offset="0.62" android:color="#0891B8" />
+                <item android:offset="1" android:color="#075F96" />
+            </gradient>
+        </aapt:attr>
+    </path>
 </vector>
