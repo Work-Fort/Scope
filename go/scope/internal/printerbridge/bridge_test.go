@@ -557,6 +557,56 @@ func TestReplacedStaysAway(t *testing.T) {
 	r.state(Connected)
 }
 
+// The fort's interface can ask for a printer's window only while this computer connects the
+// printer to that fort, for a user who is signed in. What is wrong with the printer, which
+// its state says first, doesn't hide that it is another computer's or somebody else's.
+func TestAskForIsForTheFortsOwnPrinter(t *testing.T) {
+	for name, refuse := range map[string]struct {
+		code  int
+		state State
+	}{"replaced": {closeReplaced, Replaced}, "somebody else's": {closeForbidden, NotAllowed}} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t)
+			ask := func(id, fort string, ok bool) {
+				t.Helper()
+				if got, err := r.AskFor(t.Context(), id, fort); ok != (err == nil) || ok && got.ID != id {
+					t.Errorf("%s in %s: %+v, %v", id, fort, got, err)
+				}
+			}
+			ask(r.id, testFort, false) // not shared
+			r.share(false)
+			ask(r.id, testFort, true)
+			ask(r.id, "other", false)
+			ask(r.id, "", false)
+			ask("prt_0", testFort, false)
+
+			// Signed out, before the connection knows.
+			r.fort.mu.Lock()
+			r.fort.signedOut = true
+			r.fort.mu.Unlock()
+			ask(r.id, testFort, false)
+			r.fort.mu.Lock()
+			r.fort.signedOut = false
+			r.fort.mu.Unlock()
+
+			r.must(r.Unshare(r.id))
+			r.fort.mu.Lock()
+			r.fort.refuse = refuse.code
+			r.fort.mu.Unlock()
+			r.must(r.Share(r.id, testFort))
+			r.state(refuse.state)
+			ask(r.id, testFort, false)
+			r.printer.set(func() { r.printer.code = "K7M2QX9P" })
+			r.printer.kick()
+			r.state(PrinterCode)
+			if r.Status().Printers[0].Bridged {
+				t.Error("the page is told that it is this computer's")
+			}
+			ask(r.id, testFort, false)
+		})
+	}
+}
+
 // Replicator hears of changes, and not again and again that there is none.
 func TestTelemetryOnlyWithNews(t *testing.T) {
 	r := newRig(t)

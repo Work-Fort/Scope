@@ -110,9 +110,9 @@ func (l *line) news() {
 // set changes the line's own state, and tells the page if the user can see that.
 func (l *line) set(edit func()) {
 	l.mu.Lock()
-	before, untrusted := l.stateLocked(), l.untrusted
+	before, untrusted, bridged := l.stateLocked(), l.untrusted, l.bridgedLocked()
 	edit()
-	same := before == l.stateLocked() && untrusted == l.untrusted
+	same := before == l.stateLocked() && untrusted == l.untrusted && bridged == l.bridgedLocked()
 	l.mu.Unlock()
 	if !same {
 		l.b.changed()
@@ -133,10 +133,15 @@ func (l *line) stateLocked() State {
 	return Connecting
 }
 
-func (l *line) status() (s State, untrusted bool) {
+// bridgedLocked: the fort didn't refuse the printer, and has it from nobody else.
+func (l *line) bridgedLocked() bool {
+	return l.fort != SignedOut && l.fort != NotAllowed && l.fort != Replaced
+}
+
+func (l *line) status() (s State, untrusted, bridged bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return l.stateLocked(), l.untrusted
+	return l.stateLocked(), l.untrusted, l.bridgedLocked()
 }
 
 // onLink gets every change of the connection to the printer, from the driver.

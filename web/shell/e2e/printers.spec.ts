@@ -96,7 +96,7 @@ const PRINTERS = [
 /** Plays the app. */
 function mockPrinters(printers: any[]): void {
   const w = window as any;
-  w.__WORKFORT_HOST__.capabilities.push('printers_status');
+  w.__WORKFORT_HOST__.capabilities.push('printers_status', 'printers_credentials');
   const change = (id: string, over: object) => {
     printers = printers.map((p) => (p.id === id ? { ...p, ...over } : p));
     return { printers };
@@ -106,7 +106,7 @@ function mockPrinters(printers: any[]): void {
     get_device_bridge_status: () => ({
       enabled: true, phones_enabled: true, serial_enabled: true, browsers_enabled: true, connection: 'connected', error: null, local_listen: null, devices: [],
     }),
-    printers_status: same, printers_add: same, printers_edit: same, printers_code: same, printers_reconnect: same,
+    printers_status: same, printers_add: same, printers_edit: same, printers_code: same, printers_credentials: same, printers_reconnect: same,
     printers_share: ({ id, enabled }: any) =>
       change(id, { shared: enabled, allow_control: false, state: enabled ? 'connected' : 'off', fort: 'home', fort_name: 'Home' }),
     printers_remove: ({ id }: any) => ({ printers: (printers = printers.filter((p) => p.id !== id)) }),
@@ -185,6 +185,34 @@ test.describe('in a wide window', () => {
     await expect(dialog(page).locator('[data-printer]')).toHaveCount(3);
   });
 
+  test("keeps another Fort's name readable in a long line", async ({ page }) => {
+    const other = { fort: 'work', fort_name: 'Work on the second floor' };
+    await openPrinters(page, 'dark', [
+      printer('p1', 'Attic', 'connected', other), printer('p2', 'Basement', 'printer_busy', other),
+      printer('p3', 'Cellar', 'connected', { fort: 'work', fort_name: 'The Fort with a very long name that nobody could ever read in one line of this list' }),
+    ]);
+    const line = (id: string) => row(page, id).locator('[data-printer-state]').evaluate((state) => {
+      const cut = (e: Element) => e.scrollWidth > e.clientWidth;
+      const [model, fort] = [...state.children];
+      return { model: cut(model!), fort: cut(fort!), runsOut: fort!.getBoundingClientRect().right > state.parentElement!.getBoundingClientRect().right + 0.5 };
+    });
+    await shot(page, 'printers-other-fort-dark');
+    expect(await line('p1')).toEqual({ model: true, fort: false, runsOut: false });
+    expect(await line('p2')).toEqual({ model: true, fort: false, runsOut: false });
+    expect(await line('p3')).toEqual({ model: true, fort: true, runsOut: false });
+  });
+
+  test("opens the app's window for an access code when the Fort's page asks", async ({ page }) => {
+    await openPrinters(page, 'dark', [printer('p1', 'Attic', 'printer_access_code', { bridged: true }), printer('p2', 'Basement', 'replaced')]);
+    const ask = (printerId: string) => page.evaluate((id) => {
+      const event = new CustomEvent('workfort:open-printer-credentials', { detail: { printerId: id }, cancelable: true });
+      window.dispatchEvent(event);
+      return event.defaultPrevented;
+    }, printerId);
+    expect([await ask('p1'), await ask('p2')]).toEqual([true, false]);
+    await expect.poll(() => calls(page, 'printers_credentials')).toEqual([{ id: 'p1' }]);
+  });
+
   test('starts empty', async ({ page }) => {
     await openPrinters(page, 'dark', []);
     await expect(dialog(page).locator('[data-device-none]')).toHaveText('No printers. Choose Add printer to add one.');
@@ -245,7 +273,7 @@ for (const [size, viewport] of [['', { width: 1440, height: 900 }], ['-narrow', 
       await shot(page, `printers-add-none${size}-dark`);
       await page.evaluate(() => { (window as any).__searching = true; });
       await page.getByRole('button', { name: 'Search again' }).click();
-      await expect(page.getByRole('button', { name: 'Searching' })).toBeVisible();
+      await expect(page.getByRole('button', { name: 'Searching…' })).toBeVisible();
       await shot(page, `printers-add-searching${size}-dark`);
     });
 

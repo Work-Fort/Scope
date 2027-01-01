@@ -136,6 +136,24 @@ func TestPrinterWindowTasks(t *testing.T) {
 	}
 }
 
+// The fort's own interface asked for the window for an access code. The app decides, and
+// looks at the fort that it shows.
+func TestCredentialsRequestIsNoAuthority(t *testing.T) {
+	p := printers{app: parts(t), bridge: pairedPrinters(t)}
+	if main := p.app.host.Main(); main == "home" {
+		t.Fatal("the app shows the printer's fort")
+	}
+	for _, id := range []string{"prn_1", "prn_2", ""} {
+		args, err := json.Marshal(map[string]string{"id": id})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := p.invokeMain(t.Context(), "printers_credentials", args); err == nil || p.window != nil || p.server != nil {
+			t.Errorf("%q opened a window: %v", id, err)
+		}
+	}
+}
+
 func TestControlIsForTheFortInTheWindow(t *testing.T) {
 	b := pairedPrinters(t)
 	ask, err := b.Ask("prn_1")

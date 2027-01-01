@@ -66,6 +66,9 @@ type PrinterStatus struct {
 	State        State  `json:"state"`
 	Fort         string `json:"fort,omitempty"`
 	FortName     string `json:"fort_name,omitempty"`
+	// Bridged: the fort has the printer from this computer, as far as is known. State alone
+	// doesn't tell, as what is wrong with the printer comes first there.
+	Bridged bool `json:"bridged,omitempty"`
 	// UntrustedStorage: the last file was at an address on a private network that the
 	// user has not trusted.
 	UntrustedStorage bool `json:"untrusted_storage,omitempty"`
@@ -237,8 +240,9 @@ func (b *Bridge) Status() Status {
 		out := PrinterStatus{ID: p.ID, Name: p.Name, Model: p.kind().model, Shared: p.Shared, AllowControl: p.Control, State: Off}
 		if p.Shared {
 			out.Fort, out.FortName, out.State = p.Fort, b.o.FortName(p.Fort), Connecting
+			out.Bridged = true
 			if l := b.lines[p.ID]; l != nil {
-				out.State, out.UntrustedStorage = l.status()
+				out.State, out.UntrustedStorage, out.Bridged = l.status()
 			}
 		}
 		s.Printers = append(s.Printers, out)
@@ -444,6 +448,7 @@ type Asked struct {
 	// Shared, and with which fort.
 	Shared         bool
 	Fort, FortName string
+	Bridged        bool // as in PrinterStatus
 	Control        bool
 	Storage        []string
 }
@@ -459,10 +464,23 @@ func (b *Bridge) Ask(id string) (Asked, error) {
 	}
 	for _, s := range b.Status().Printers {
 		if s.ID == id {
-			out.State = s.State
+			out.State, out.Bridged = s.State, s.Bridged
 		}
 	}
 	return out, nil
+}
+
+// AskFor is Ask when fort's interface asked. That is a request and no more: it is refused
+// unless the user is signed in to fort and it has the printer from this computer.
+func (b *Bridge) AskFor(ctx context.Context, id, fort string) (Asked, error) {
+	ask, err := b.Ask(id)
+	if err != nil {
+		return Asked{}, err
+	}
+	if !ask.Bridged || ask.Fort != fort || !b.o.SignedIn(ctx, fort) {
+		return Asked{}, ErrNotBridged
+	}
+	return ask, nil
 }
 
 // moved saves where the printer was found. Not while saving is held by who waits for l.

@@ -34,7 +34,7 @@ const (
 // printerCommands are the main page's. It runs the interfaces of the fort's services, so
 // it gets no address, serial number or access code, and can't let the fort move a printer
 // or trust another one: for these, as to add a printer, it can show the window.
-var printerCommands = []string{"printers_status", "printers_add", "printers_share", "printers_edit", "printers_code", "printers_reconnect", "printers_remove"}
+var printerCommands = []string{"printers_status", "printers_add", "printers_share", "printers_edit", "printers_code", "printers_credentials", "printers_reconnect", "printers_remove"}
 
 // printerWindowCommands are for the window only.
 var printerWindowCommands = []string{"printer_window_state", "printer_window_find", "printer_window_add", "printer_window_edit", "printer_window_code", "printer_window_save_code", "printer_window_reconnect", "printer_window_close"}
@@ -84,7 +84,7 @@ func (p *printers) unshareRemoved() {
 }
 
 // invokeMain answers the main page.
-func (p *printers) invokeMain(_ context.Context, command string, args json.RawMessage) (any, error) {
+func (p *printers) invokeMain(ctx context.Context, command string, args json.RawMessage) (any, error) {
 	var in struct {
 		ID      string `json:"id"`
 		Enabled *bool  `json:"enabled"`
@@ -114,6 +114,11 @@ func (p *printers) invokeMain(_ context.Context, command string, args json.RawMe
 		task := map[string]printerTask{"printers_edit": taskEdit, "printers_code": taskCode, "printers_reconnect": taskReconnect}[command]
 		if err = task.fits(ask); err == nil {
 			p.open(task, ask)
+		}
+	case "printers_credentials": // from the fort's own interface, not from Settings
+		var ask printerbridge.Asked
+		if ask, err = p.bridge.AskFor(ctx, in.ID, p.app.host.Main()); err == nil {
+			p.open(taskCode, ask)
 		}
 	case "printers_remove":
 		err = p.bridge.Remove(in.ID)

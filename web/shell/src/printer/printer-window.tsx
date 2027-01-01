@@ -130,7 +130,7 @@ const AddPrinter: Component = () => {
   return (
     <Ask
       title="Add a 3D printer" of={of} submit={add}
-      left={<Button disabled={!found()} onPress={() => void find()}>{found() ? 'Search again' : 'Searching'}</Button>}
+      left={<Button disabled={!found()} onPress={() => void find()}>{found() ? 'Search again' : 'Searching…'}</Button>}
       actions={<Button variant="filled" disabled={of.busy()} onPress={add}>Add printer</Button>}
     >
       <Show when={found()?.length}>

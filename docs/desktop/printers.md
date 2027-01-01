@@ -49,6 +49,9 @@ The printers are in Settings > Sharing, under **3D printers**.
 - **Update access code** tries the new code right away, and keeps the old one if the printer
   refuses it. While the printer is off, the user can save the code without trying it. The
   printer is still known by its serial number: another one never gets the code.
+  The Fort's 3D Printers page can ask for this window too
+  ([`workfort:open-printer-credentials`](../frontend/host-bridge.md#requests-of-service-uis)).
+  It opens only for a printer that this computer connects to the Fort that is shown.
 - **Connect again** is there only when a different printer answered. The user confirms that
   they reset or replaced the printer, and enters its code. The app trusts the new serial
   number once that printer took the code. To the Fort it stays the same printer.

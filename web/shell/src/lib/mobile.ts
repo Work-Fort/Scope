@@ -1300,6 +1300,8 @@ export interface Printer {
   /** The fort it is shared with. */
   fort?: string;
   fort_name?: string;
+  /** The fort has it from this computer, as far as the app knows: not from another one, and it didn't refuse it. */
+  bridged?: boolean;
   /** The last file was on the user's own network, at an address they have not trusted. */
   untrusted_storage?: boolean;
 }
@@ -1316,5 +1318,8 @@ export const sharePrinter = (id: string, enabled: boolean): Promise<PrintersStat
 /** These only open the app's window, where the user decides: what the fort can do, a new access code, or to trust another printer. */
 export const openEditPrinter = (id: string): Promise<PrintersStatus> => invokeHost('printers_edit', { id });
 export const openPrinterCode = (id: string): Promise<PrintersStatus> => invokeHost('printers_code', { id });
+/** As `openPrinterCode`, for a request of the fort's own interface (`printer-credentials.ts`): the app checks that the printer is that fort's. */
+export const PRINTERS_CREDENTIALS = 'printers_credentials';
+export const openPrinterCredentials = (id: string): Promise<PrintersStatus> => invokeHost(PRINTERS_CREDENTIALS, { id });
 export const openReconnectPrinter = (id: string): Promise<PrintersStatus> => invokeHost('printers_reconnect', { id });
 export const removePrinter = (id: string): Promise<PrintersStatus> => invokeHost('printers_remove', { id });

@@ -536,17 +536,33 @@ void-nav-bar {
 }
 
 .printer__state {
-  display: block;
+  display: flex;
+  min-width: 0;
+}
+
+.printer__model,
+.printer__fort {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.printer__state > [data-color='error'] {
+.printer__model {
+  min-width: 0;
+}
+
+/* Another fort's name stays readable: the model makes room for it. */
+.printer__fort {
+  flex-shrink: 0;
+  max-width: 65%;
+  white-space: pre;
+}
+
+.printer__state [data-color='error'] {
   color: var(--void-color-error);
 }
 
-.printer__state > [data-color='caution'] {
+.printer__state [data-color='caution'] {
   color: var(--void-color-caution);
 }
 

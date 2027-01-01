@@ -134,6 +134,7 @@ var (
 	ErrStorage    = errors.New("the storage address is not valid")
 	ErrNoPrinter  = errors.New("there is no such printer")
 	ErrNotShared  = errors.New("the printer is not shared with that Fort")
+	ErrNotBridged = errors.New("this computer does not connect the printer to that Fort")
 
 	ipv4   = regexp.MustCompile(`[0-9]+(\.[0-9]+){3}`)
 	mac    = regexp.MustCompile(`(?i)(^|[^0-9a-f])[0-9a-f]{2}([:-][0-9a-f]{2}){5}($|[^0-9a-f])`)

@@ -114,17 +114,18 @@ export function createPrinters(): Printers {
 export const printersState = (all: Printer[]): string =>
   !all.length ? '' : all.some((p) => p.state === 'connected' || p.state === 'developer_mode_off') ? 'Ready' : 'Not shared';
 
-/** One line: the state, and in a list with room for it the model. Only the state has a color. */
+/** One line: the state, and in a list with room for it the model. Only the state has a color. The end of the model is cut off first. */
 const State: Component<{ printer: Printer; short?: boolean }> = (props) => {
-  const rest = () => {
+  const model = () => (props.short || !props.printer.model ? '' : ` · ${props.printer.model}`);
+  /** Its fort, when that isn't the one that is open. */
+  const other = () => {
     const p = props.printer;
-    // Its fort, when that isn't the one that is open.
-    const other = p.shared && p.fort && fortName() && p.fort !== fortName() ? p.fort_name || p.fort : '';
-    return [props.short ? '' : p.model, other].filter(Boolean).map((s) => ` · ${s}`).join('');
+    return p.shared && p.fort && fortName() && p.fort !== fortName() ? ` · ${p.fort_name || p.fort}` : '';
   };
   return (
-    <span data-void-type="caption" class="printer__state" title={stateOf(props.printer).label + rest()} data-printer-state>
-      <span data-color={stateOf(props.printer).color}>{stateOf(props.printer).label}</span>{rest()}
+    <span data-void-type="caption" class="printer__state" title={stateOf(props.printer).label + model() + other()} data-printer-state>
+      <span class="printer__model"><span data-color={stateOf(props.printer).color}>{stateOf(props.printer).label}</span>{model()}</span>
+      <Show when={other()}><span class="printer__fort">{other()}</span></Show>
     </span>
   );
 };

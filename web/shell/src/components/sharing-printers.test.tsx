@@ -107,7 +107,7 @@ describe('3D printers in Settings > Sharing', () => {
     const said = async (name: PrinterState, over: Partial<Printer> = {}) => {
       app.listeners.forEach((l) => l(of(shared({ state: name, ...over }))));
       await settle();
-      const label = state().querySelector('span')!;
+      const label = state().querySelector('.printer__model > span')!;
       return [label.textContent, label.getAttribute('data-color')];
     };
     await mount(shared());
