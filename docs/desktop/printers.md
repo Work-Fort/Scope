@@ -34,19 +34,35 @@ shows as a different one.
 
 ## What the user decides
 
-- **Share** is off by default. Turning it off closes both connections at once.
-- **Allow control** is off by default, and again each time sharing is turned off or the
-  printer is shared with another Fort. While it is off the app itself refuses every command,
-  the emergency stop included.
-- A page can't turn **Allow control** on. The switch opens a window of the app that names
-  the printer and the Fort. Adding a printer is in such a window too.
+The printers are in Settings > Sharing, under **3D printers**.
+
+- The **switch** of a printer is off by default. Turning it off closes both connections at
+  once.
+- **The Fort can** is **Watch only** by default, and again each time sharing is turned off or
+  the printer is shared with another Fort. Then the app itself refuses every command, the
+  emergency stop included. The other choice is **Print and stop**.
+- A page can't choose **Print and stop**. **Edit…** opens a window of the app that names the
+  printer and the Fort. Adding a printer and entering an access code are in such windows too.
+
+## A new access code, or another printer
+
+- **Update access code** tries the new code right away, and keeps the old one if the printer
+  refuses it. While the printer is off, the user can save the code without trying it. The
+  printer is still known by its serial number: another one never gets the code.
+- **Connect again** is there only when a different printer answered. The user confirms that
+  they reset or replaced the printer, and enters its code. The app trusts the new serial
+  number once that printer took the code. To the Fort it stays the same printer.
+
+While a code is tried, the printer's own connection pauses, as both use the same of the few
+places that the printer has. Turning sharing off, or closing the window, ends the try, and
+nothing is saved.
 
 ## Files to print
 
 The Fort sends a short-lived signed link and the file's SHA-256. The app downloads it
 without any credential, only from public addresses, and checks it before anything is
 written to the printer. A Fort that keeps its files on the user's own network needs that
-address as a **Trusted storage address** in the window that allows control.
+address as the **Storage address** in the window of **Edit…**.
 
 ## When it isn't certain
 

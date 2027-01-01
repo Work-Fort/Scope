@@ -31,6 +31,8 @@ type printer struct {
 	// ID is random, and the fort's name for the printer for good.
 	ID   string `json:"id"`
 	Name string `json:"name"`
+	// Driver is the kind of printer.
+	Driver string `json:"driver"`
 	// Host is where the printer was last found.
 	Host   string `json:"host"`
 	Serial string `json:"serial"`
@@ -45,6 +47,17 @@ type printer struct {
 	// user typed them.
 	Storage []string `json:"trusted_storage,omitempty"`
 }
+
+// kind is a sort of printer that the bridge has a driver for.
+type kind struct {
+	driver string // in the file, and for the texts of the windows
+	model  string // the maker and the model, for people
+}
+
+var elegooCC2 = kind{"elegoo_cc2", "Elegoo Centauri Carbon 2"}
+
+// kind: there is one so far.
+func (p printer) kind() kind { return elegooCC2 }
 
 type printerFile struct {
 	Version  int       `json:"version"`

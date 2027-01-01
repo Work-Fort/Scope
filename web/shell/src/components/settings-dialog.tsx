@@ -106,9 +106,12 @@ const SettingsDialog: Component<{ open: boolean; onClose: () => void; initialTab
                   </svg>
                 </void-button>
                 <span class="settings__page-title">{p().title}</span>
-                <Show when={p().remove}>
+                <Show when={p().remove || p().actions?.length}>
                   <MoreActions name={p().title}>
-                    <MenuAction value="remove" destructive onSelect={() => p().remove?.()}>Remove</MenuAction>
+                    <For each={p().actions ?? []} keyed={(a) => a.value}>
+                      {(a) => <MenuAction value={a().value} onSelect={() => a().run()}>{a().label}</MenuAction>}
+                    </For>
+                    <Show when={p().remove}><MenuAction value="remove" destructive onSelect={() => p().remove?.()}>Remove</MenuAction></Show>
                   </MoreActions>
                 </Show>
               </span>

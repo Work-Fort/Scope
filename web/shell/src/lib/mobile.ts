@@ -1284,12 +1284,16 @@ export function installHostPage(): void {
 export type PrinterState =
   | 'off' | 'connecting' | 'connected'
   | 'printer_offline' | 'printer_access_code' | 'printer_busy' | 'printer_changed'
+  // For a maker whose printers only take commands in that mode. The Centauri Carbon 2 has none.
+  | 'developer_mode_off'
   | 'fort_offline' | 'signed_out' | 'no_service' | 'not_allowed' | 'replaced';
 
 /** A 3D printer on the user's network. The app keeps its address and access code to itself. */
 export interface Printer {
   id: string;
   name: string;
+  /** The maker and the model. */
+  model: string;
   shared: boolean;
   allow_control: boolean;
   state: PrinterState;
@@ -1309,6 +1313,8 @@ export const getPrinters = (): Promise<PrintersStatus> => invokeHost(PRINTERS_ST
 export const openAddPrinter = (): Promise<PrintersStatus> => invokeHost('printers_add');
 /** On shares it with the fort that is open, read-only. Off closes its connections at once. */
 export const sharePrinter = (id: string, enabled: boolean): Promise<PrintersStatus> => invokeHost('printers_share', { id, enabled });
-/** On only opens the app's window, where the user decides. Off is at once. */
-export const controlPrinter = (id: string, enabled: boolean): Promise<PrintersStatus> => invokeHost('printers_control', { id, enabled });
+/** These only open the app's window, where the user decides: what the fort can do, a new access code, or to trust another printer. */
+export const openEditPrinter = (id: string): Promise<PrintersStatus> => invokeHost('printers_edit', { id });
+export const openPrinterCode = (id: string): Promise<PrintersStatus> => invokeHost('printers_code', { id });
+export const openReconnectPrinter = (id: string): Promise<PrintersStatus> => invokeHost('printers_reconnect', { id });
 export const removePrinter = (id: string): Promise<PrintersStatus> => invokeHost('printers_remove', { id });

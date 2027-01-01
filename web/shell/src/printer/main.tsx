@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 /**
- * The desktop app's window to add a 3D printer, or to let the Fort control one. It has its
- * own page, not a route of the shell: the fort services' web interfaces run in the shell,
- * and must neither see an access code nor get to control a printer by themselves
+ * The desktop app's window to add a 3D printer, to choose what the Fort can do with it, or
+ * for its access code. It has its own page, not a route of the shell: the fort services'
+ * web interfaces run in the shell, and must neither see an access code nor get to control a
+ * printer by themselves
  * (`go/scope/cmd/scope-desktop/printers.go`).
  */
 import '@voidable/ui';
@@ -22,7 +23,7 @@ installTheme(null);
 void printerWindowState().then(
   (state: PrinterWindowState) => {
     applyTheme(state.theme === 'light' ? 'light' : 'dark', false);
-    render(() => <PrinterWindow control={state.control} />, document.getElementById('app')!);
+    render(() => <PrinterWindow state={state} />, document.getElementById('app')!);
   },
   (e: unknown) => console.error('printer window:', e),
 );

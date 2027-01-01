@@ -3,6 +3,7 @@
 package printerbridge
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -651,5 +652,145 @@ func TestStorageAddresses(t *testing.T) {
 		if s := strings.Join(got, " "); s != want && (want != "!" || !errors.Is(err, ErrStorage)) {
 			t.Errorf("%q: %q, %v; want %q", typed, s, err, want)
 		}
+	}
+}
+
+// code is the access code in the keychain.
+func (r *rig) code() string {
+	v, _, _ := r.secrets.Get(secretKey(r.id))
+	return v
+}
+
+func TestUpdateCode(t *testing.T) {
+	r := newRig(t)
+	r.share(true)
+	const next = "K7M2QX9P"
+	update := func(want error) {
+		t.Helper()
+		if err := r.UpdateCode(t.Context(), r.id, next); !errors.Is(err, want) {
+			t.Errorf("got %v, want %v", err, want)
+		}
+	}
+	kept := func() {
+		t.Helper()
+		if r.code() != testCode {
+			t.Errorf("the code is %q now", r.code())
+		}
+	}
+	if err := r.UpdateCode(t.Context(), r.id, ""); !errors.Is(err, ErrAccessCode) {
+		t.Errorf("without a code: %v", err)
+	}
+	update(ErrCodeRefused)
+	kept()
+	r.state(Connected) // with the old one
+
+	// Another device gets neither code, and is never trusted here.
+	r.printer.set(func() { r.printer.serial, r.printer.logins = "F01ANOTHERONE99", 0 })
+	update(ErrOther)
+	kept()
+	r.printer.set(func() {
+		if r.printer.logins != 0 {
+			t.Error("another device got an access code")
+		}
+		r.printer.serial = ""
+	})
+	update(ErrUnreachable)
+	kept()
+
+	r.printer.set(func() { r.printer.serial, r.printer.code = testSerial, next })
+	r.printer.kick()
+	r.state(PrinterCode)
+	update(nil)
+	r.state(Connected)
+	if s := r.Status().Printers[0]; r.code() != next || !s.Shared || !s.AllowControl || s.Model != "Elegoo Centauri Carbon 2" {
+		t.Errorf("afterwards: %q, %+v", r.code(), s)
+	}
+
+	// Saved for a printer that is off.
+	r.printer.set(func() { r.printer.serial = "" })
+	r.must(r.SaveCode(r.id, testCode))
+	if r.code() != testCode {
+		t.Error("not saved")
+	}
+	r.printer.set(func() { r.printer.serial, r.printer.code = testSerial, testCode })
+	r.state(Connected)
+	if s := r.log.String(); strings.Contains(s, next) || strings.Contains(s, testCode) {
+		t.Error("the log has an access code")
+	}
+}
+
+// The end of sharing and a window that closes end a trial, and nothing of it is saved.
+func TestUpdateCodeStops(t *testing.T) {
+	r := newRig(t)
+	r.share(false)
+	r.printer.set(func() { r.printer.serial = "" }) // the trial waits for an answer
+	trying := func(ctx context.Context) chan error {
+		out := make(chan error, 1)
+		go func() { out <- r.UpdateCode(ctx, r.id, "K7M2QX9P") }()
+		eventually(t, "the trial", func() bool { r.Bridge.mu.Lock(); defer r.Bridge.mu.Unlock(); return r.trials[r.id] != nil })
+		return out
+	}
+	done := trying(t.Context())
+	r.must(r.Unshare(r.id))
+	if err := <-done; !errors.Is(err, ErrStopped) {
+		t.Errorf("unshared: %v", err)
+	}
+	if s := r.Status().Printers[0]; s.Shared || s.State != Off || r.code() != testCode {
+		t.Errorf("unshared: %+v", s)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done = trying(ctx)
+	cancel()
+	if err := <-done; err == nil || r.code() != testCode {
+		t.Errorf("closed: %v", err)
+	}
+	done = trying(t.Context())
+	r.must(r.Remove(r.id))
+	if err := <-done; err == nil || len(r.secrets.m) != 0 || len(r.Status().Printers) != 0 {
+		t.Errorf("removed: %v", err)
+	}
+}
+
+// Only ConnectAgain trusts another device, and only once it took the code.
+func TestConnectAgain(t *testing.T) {
+	const other, next = "F01ANOTHERONE99", "K7M2QX9P"
+	r := newRig(t)
+	r.share(true)
+	pinned := func() string { p, _ := r.find(r.id); return p.Serial }
+	r.printer.set(func() { r.printer.serial, r.printer.code = other, next })
+	r.printer.kick()
+	r.state(PrinterChanged)
+	if ask, err := r.Ask(r.id); err != nil || ask.State != PrinterChanged || ask.Driver != "elegoo_cc2" {
+		t.Errorf("asked: %+v, %v", ask, err)
+	}
+	if err := r.ConnectAgain(t.Context(), r.id, "wrongcode"); !errors.Is(err, ErrCodeRefused) {
+		t.Errorf("a wrong code: %v", err)
+	}
+	if pinned() != testSerial || r.code() != testCode {
+		t.Error("the old trust is gone before the new connection worked")
+	}
+	r.state(PrinterChanged)
+
+	// A device that is paired as another printer doesn't become this one, too.
+	r.must(r.Add(t.Context(), "127.0.0.1", "Attic", next))
+	if err := r.ConnectAgain(t.Context(), r.id, next); !errors.Is(err, ErrOther) {
+		t.Errorf("paired as another one: %v", err)
+	}
+	r.must(r.Remove(r.Status().Printers[1].ID))
+
+	r.must(r.ConnectAgain(t.Context(), r.id, next))
+	r.state(Connected)
+	if s := r.Status().Printers; len(s) != 1 || s[0].ID != r.id || pinned() != other || r.code() != next {
+		t.Errorf("afterwards: %+v", s)
+	}
+	r.fort.mu.Lock()
+	defer r.fort.mu.Unlock()
+	for _, secret := range []string{other, testSerial, next, testCode, "127.0.0.1"} {
+		if strings.Contains(r.fort.raw.String(), secret) {
+			t.Errorf("the fort got %q", secret)
+		}
+	}
+	if s := r.log.String(); strings.Contains(s, next) || strings.Contains(s, "wrongcode") {
+		t.Error("the log has an access code")
 	}
 }

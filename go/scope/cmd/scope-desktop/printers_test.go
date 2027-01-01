@@ -56,13 +56,11 @@ func TestMainPageCantPairOrAllowControl(t *testing.T) {
 		}
 	}
 	for _, args := range []string{``, `{}`, `{"id":"prn_1"}`, `{"id":"prn_1","enabled":"yes"}`} {
-		for _, c := range []string{"printers_share", "printers_control"} {
-			if _, err := a.printers.invokeMain(t.Context(), c, json.RawMessage(args)); err == nil {
-				t.Errorf("%s took %q", c, args)
-			}
+		if _, err := a.printers.invokeMain(t.Context(), "printers_share", json.RawMessage(args)); err == nil {
+			t.Errorf("printers_share took %q", args)
 		}
 	}
-	s, err := a.printers.serve(nil)
+	s, err := a.printers.serve(taskAdd, printerbridge.Asked{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,6 +99,43 @@ func TestMainPageGetsNoPrinterSecret(t *testing.T) {
 	}
 }
 
+// Each window answers the commands of its own task only, and there is none to trust another
+// device while the paired one answers, or for what a printer that isn't shared can do.
+func TestPrinterWindowTasks(t *testing.T) {
+	b := pairedPrinters(t)
+	ask, err := b.Ask("prn_1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for task, commands := range map[printerTask][]string{
+		taskAdd: {"printer_window_find", "printer_window_add"}, taskEdit: {"printer_window_edit"},
+		taskCode: {"printer_window_code", "printer_window_save_code"}, taskReconnect: {"printer_window_reconnect"},
+	} {
+		w := &printerWindow{bridge: b, task: task, ask: ask, open: t.Context(), close: func() { t.Errorf("%s: closed", task) }}
+		for _, c := range printerWindowCommands {
+			if slices.Contains(commands, c) || c == "printer_window_state" || c == "printer_window_close" {
+				continue
+			}
+			if _, err := w.invoke(t.Context(), c, json.RawMessage(`{"access_code":"K7M2QX9P"}`)); err == nil || err.Error() != "this window is for something else" {
+				t.Errorf("%s: %s: %v", task, c, err)
+			}
+		}
+	}
+	if taskReconnect.fits(ask) == nil || taskEdit.fits(ask) != nil || taskCode.fits(ask) != nil {
+		t.Error("a shared printer that is connecting")
+	}
+	ask.State = printerbridge.PrinterChanged
+	if err := taskReconnect.fits(ask); err != nil {
+		t.Error(err)
+	}
+	if err := b.Unshare("prn_1"); err != nil {
+		t.Fatal(err)
+	}
+	if ask, err = b.Ask("prn_1"); err != nil || taskEdit.fits(ask) == nil || taskCode.fits(ask) != nil {
+		t.Errorf("not shared: %+v, %v", ask, err)
+	}
+}
+
 func TestControlIsForTheFortInTheWindow(t *testing.T) {
 	b := pairedPrinters(t)
 	ask, err := b.Ask("prn_1")
@@ -108,25 +143,25 @@ func TestControlIsForTheFortInTheWindow(t *testing.T) {
 		t.Fatal(err)
 	}
 	closed := 0
-	w := &printerWindow{bridge: b, ask: &ask, theme: func(context.Context) string { return "light" }, close: func() { closed++ }}
+	w := &printerWindow{bridge: b, task: taskEdit, ask: ask, open: t.Context(), theme: func(context.Context) string { return "light" }, close: func() { closed++ }}
 	invoke := func(command, args string) (any, error) { return w.invoke(t.Context(), command, json.RawMessage(args)) }
 	control := func() bool { return b.Status().Printers[0].AllowControl }
 
 	state, err := invoke("printer_window_state", "")
-	if s, ok := state.(printerWindowState); err != nil || !ok || s.Theme != "light" || s.Control == nil || s.Control.Name != "Workshop" || s.Control.FortName != "home" {
+	if s, ok := state.(printerWindowState); err != nil || !ok || s.Theme != "light" || s.Task != taskEdit || s.Printer == nil || s.Printer.Name != "Workshop" || s.Printer.FortName != "home" || s.Printer.Control {
 		t.Errorf("state: %+v, %v", state, err)
 	}
 	for command, args := range map[string]string{
-		"printer_window_add":   `{"host":"192.0.2.8","name":"x","access_code":"y"}`, // another window's
-		"printer_window_find":  ``,
-		"printer_window_allow": `{"storage":[],"fort":"other"}`,
-		"printers_control":     `{"id":"prn_1","enabled":true}`,
+		"printer_window_add":  `{"host":"192.0.2.8","name":"x","access_code":"y"}`, // another window's
+		"printer_window_find": ``,
+		"printer_window_edit": `{"allow_control":true,"storage":[],"fort":"other"}`,
+		"printers_edit":       `{"id":"prn_1"}`,
 	} {
 		if _, err := invoke(command, args); err == nil {
 			t.Errorf("%s %s was answered", command, args)
 		}
 	}
-	if got, err := invoke("printer_window_allow", `{"storage":["not an address"]}`); err != nil || got != (printerProblem{"storage"}) || control() || closed != 0 {
+	if got, err := invoke("printer_window_edit", `{"allow_control":true,"storage":["not an address"]}`); err != nil || got != (printerProblem{"storage"}) || control() || closed != 0 {
 		t.Errorf("a bad address: %v, %v, control %t, closed %d", got, err, control(), closed)
 	}
 	// Meanwhile the main page shares it with another fort.
@@ -136,13 +171,19 @@ func TestControlIsForTheFortInTheWindow(t *testing.T) {
 	if err := b.Share("prn_1", "other"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := invoke("printer_window_allow", `{"storage":[]}`); err == nil || control() {
+	if _, err := invoke("printer_window_edit", `{"allow_control":true,"storage":[]}`); err == nil || control() {
 		t.Errorf("another fort got control: %v", err)
 	}
 	if err := b.Share("prn_1", "home"); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := invoke("printer_window_allow", `{"storage":[]}`); err != nil || got != (printerProblem{}) || !control() || closed != 1 {
+	if got, err := invoke("printer_window_edit", `{"allow_control":true,"storage":[]}`); err != nil || got != (printerProblem{}) || !control() || closed != 1 {
 		t.Errorf("allowed: %v, %v, control %t, closed %d", got, err, control(), closed)
+	}
+	if _, err := invoke("printer_window_edit", `{"storage":[]}`); err == nil || !control() {
+		t.Errorf("without a choice: %v, control %t", err, control())
+	}
+	if got, err := invoke("printer_window_edit", `{"allow_control":false,"storage":[]}`); err != nil || got != (printerProblem{}) || control() || closed != 2 {
+		t.Errorf("watch only: %v, %v, control %t, closed %d", got, err, control(), closed)
 	}
 }

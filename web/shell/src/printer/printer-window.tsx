@@ -4,45 +4,63 @@ import type { JSX } from '@solidjs/web';
 import { Button } from '../access/parts';
 import { voidOn } from '../lib/void-events';
 import {
-  addPrinter, allowControl, closePrinterWindow, findPrinters, type FoundPrinter, type PrinterResult, type PrinterWindowState,
+  addPrinter, closePrinterWindow, editPrinter, findPrinters, reconnectPrinter, saveCode, updateCode,
+  type FoundPrinter, type PrinterInWindow, type PrinterResult, type PrinterWindowState,
 } from './api';
 
-const PROBLEMS = {
+type Problem = PrinterResult['problem'];
+const PROBLEMS: Record<Exclude<Problem, '' | 'unreachable'>, string> = {
   host: 'No printer found at this address.',
   name: 'Enter a name without an address or serial number.',
   access_code: 'Enter the access code.',
   storage: 'Enter a valid address.',
+  refused: 'The printer did not accept this code. Check it on the printer, then try again.',
+  other: 'A different printer answered. Check which printer is connected.',
+  busy: 'Too many programs are connected to the printer.',
 };
-type Problem = PrinterResult['problem'];
+type FieldName = 'host' | 'name' | 'access_code' | 'storage';
+/** The field that a problem shows at: what the printer said is about the access code. */
+const fieldOf = (p: Problem): FieldName | '' => (p === 'refused' || p === 'other' || p === 'busy' || p === 'unreachable' ? 'access_code' : p);
+
+/** Where a printer shows its access code, by its kind. */
+const CODE_HELP: Record<string, string> = {
+  elegoo_cc2: 'On the printer, open the Device screen. The code is under LAN-Only Mode.',
+};
+const codeHelp = (driver?: string) => CODE_HELP[driver ?? ''] ?? 'You find it in the network settings on the printer.';
 
 const Field: Component<{
-  name: Exclude<Problem, ''>; label: string; value: string; problem: Problem; secret?: boolean; hint?: string; onInput: (value: string) => void;
-}> = (props) => (
-  <void-field label={props.label} error={props.problem && props.problem === props.name ? PROBLEMS[props.name] : ''} data-field={props.name}>
-    <void-input
-      type={props.secret ? 'password' : 'text'} prop:value={props.value}
-      autocapitalize="none" autocorrect="off" spellcheck="false" autocomplete="off"
-      ref={voidOn('void-input', 'void-input', (e) => props.onInput(e.detail.value))}
-    />
-    <Show when={props.hint}><void-field-helper>{props.hint}</void-field-helper></Show>
-  </void-field>
-);
-
-/** The frame of both windows: a title, what is asked, and the two answers. */
-const Ask: Component<{
-  title: string; action: string; run: () => Promise<PrinterResult>; onProblem: (p: Problem) => void; children: JSX.Element;
+  name: FieldName; label: string; value: string; problem: Problem; hint?: string; warning?: string; code?: boolean;
+  onInput: (value: string) => void;
 }> = (props) => {
+  const error = () => (props.problem && props.problem !== 'unreachable' && fieldOf(props.problem) === props.name ? PROBLEMS[props.problem] : '');
+  return (
+    <void-field label={props.label} error={error()} data-field={props.name}>
+      <void-input
+        type="text" class={{ 'printer-window__code': props.code }} prop:value={props.value}
+        autocapitalize="none" autocorrect="off" spellcheck="false" autocomplete="off"
+        ref={voidOn('void-input', 'void-input', (e) => props.onInput(e.detail.value))}
+      />
+      <Show when={props.warning || props.hint}>
+        <void-field-helper><span class={{ 'printer-window__warning': !!props.warning }} role={props.warning ? 'alert' : undefined}>{props.warning || props.hint}</span></void-field-helper>
+      </Show>
+    </void-field>
+  );
+};
+
+/** Runs what a window does, one thing at a time. */
+function createRun() {
   const [busy, setBusy] = createSignal(false);
   const [failed, setFailed] = createSignal(false);
-  async function run() {
+  const [problem, setProblem] = createSignal<Problem>('');
+  async function run(command: () => Promise<PrinterResult>) {
     if (busy()) return;
     setBusy(true);
     setFailed(false);
-    props.onProblem('');
+    setProblem('');
     try {
-      const { problem } = await props.run();
-      props.onProblem(problem);
-      if (problem) document.querySelector<HTMLElement>(`[data-field=${problem}] input`)?.focus();
+      const { problem } = await command();
+      setProblem(problem);
+      if (problem) document.querySelector<HTMLElement>(`[data-field=${fieldOf(problem)}] input`)?.focus();
     } catch (e) {
       console.error('printer window:', e);
       setFailed(true);
@@ -50,29 +68,47 @@ const Ask: Component<{
       setBusy(false);
     }
   }
-  return (
-    <main class="printer-window">
-      <form class="printer-window__body" novalidate onSubmit={(e) => { e.preventDefault(); void run(); }}>
-        <h1>{props.title}</h1>
-        {props.children}
-        <button type="submit" hidden />
-      </form>
-      <footer class="printer-window__footer">
-        <p class="printer-window__failed" role="alert">{failed() ? 'Something went wrong.' : ''}</p>
-        <Button onPress={() => void closePrinterWindow()}>Cancel</Button>
-        <Button variant="filled" disabled={busy()} onPress={() => void run()}>{props.action}</Button>
-      </footer>
-    </main>
-  );
-};
+  return { busy, failed, problem, clear: () => setProblem(''), run };
+}
+type Run = ReturnType<typeof createRun>;
+
+/** The frame of every window: a title, what is asked, and the answers. */
+const Ask: Component<{
+  title: string; about?: string; of: Run; submit: () => void; compact?: boolean; left?: JSX.Element; actions: JSX.Element; children: JSX.Element;
+}> = (props) => (
+  <main class={['printer-window', { 'printer-window--compact': props.compact }]}>
+    <header class="printer-window__header">
+      <h1>{props.title}</h1>
+      <Show when={props.about}><p class="printer-window__note" data-about>{props.about}</p></Show>
+    </header>
+    <form class="printer-window__body" novalidate onSubmit={(e) => { e.preventDefault(); props.submit(); }}>
+      {props.children}
+      <p class="printer-window__failed" role="alert">{props.of.failed() ? 'That did not work. Try again.' : ''}</p>
+      <button type="submit" hidden />
+    </form>
+    <footer class="printer-window__footer">
+      <div class="printer-window__left">{props.left}</div>
+      <Button onPress={() => void closePrinterWindow()}>Cancel</Button>
+      {props.actions}
+    </footer>
+  </main>
+);
+
+/** A choice with a line about it. */
+const Choice: Component<{ value: string; label: string; caption: string }> = (props) => (
+  <div class="printer-window__choice">
+    <void-radio value={props.value} aria-describedby={`about-${props.value}`} data-choice={props.value}>{props.label}</void-radio>
+    <p id={`about-${props.value}`} class="printer-window__note printer-window__caption">{props.caption}</p>
+  </div>
+);
 
 const AddPrinter: Component = () => {
+  const of = createRun();
   /** null while the network is asked. */
-  const [found, setFound] = createSignal<FoundPrinter[] | null>([]);
+  const [found, setFound] = createSignal<FoundPrinter[] | null>(null);
   const [host, setHost] = createSignal('');
   const [name, setName] = createSignal('');
   const [code, setCode] = createSignal('');
-  const [problem, setProblem] = createSignal<Problem>('');
 
   async function find() {
     setFound(null);
@@ -83,60 +119,121 @@ const AddPrinter: Component = () => {
   }
   onSettled(() => void find());
 
+  const chosen = () => found()?.find((p) => p.host === host());
   function choose(p: FoundPrinter) {
     setHost(p.host);
     setName(p.name || p.model);
-    setProblem('');
+    of.clear();
   }
+  const add = () => void of.run(() => addPrinter(host().trim(), name(), code().trim()));
 
-  return (
-    <Ask title="Add a 3D printer" action="Add printer" onProblem={setProblem} run={() => addPrinter(host().trim(), name(), code().trim())}>
-      <Show when={found()?.length}>
-        <void-radio-group
-          aria-label="Printers on your network" name="printers" prop:value={host()}
-          ref={voidOn('void-radio-group', 'void-change', (e) => {
-            const p = found()?.find((f) => f.host === e.detail.value);
-            if (p) choose(p);
-          })}
-        >
-          <For each={found()!}>
-            {(p) => <void-radio value={p.host} data-found={p.host}>{p.name || p.model} ({p.host})</void-radio>}
-          </For>
-        </void-radio-group>
-      </Show>
-      <div class="printer-window__find">
-        <Button disabled={!found()} onPress={() => void find()}>{found() ? 'Search again' : 'Searching'}</Button>
-      </div>
-      <Field name="host" label="Printer address" value={host()} problem={problem()} onInput={(v) => { setHost(v); setProblem(''); }} />
-      <Field name="name" label="Name" value={name()} problem={problem()} onInput={(v) => { setName(v); setProblem(''); }} />
-      <Field name="access_code" label="Access code" secret value={code()} problem={problem()} onInput={(v) => { setCode(v); setProblem(''); }} />
-      <p class="printer-window__note">Printer addresses and access codes stay on this computer.</p>
-    </Ask>
-  );
-};
-
-const AllowControl: Component<{ control: NonNullable<PrinterWindowState['control']> }> = (props) => {
-  const [storage, setStorage] = createSignal(props.control.storage.join(', '));
-  const [problem, setProblem] = createSignal<Problem>('');
   return (
     <Ask
-      title={`Allow control of ${props.control.name}?`} action="Allow control" onProblem={setProblem}
-      run={() => allowControl(storage().split(/[\s,]+/).filter(Boolean))}
+      title="Add a 3D printer" of={of} submit={add}
+      left={<Button disabled={!found()} onPress={() => void find()}>{found() ? 'Search again' : 'Searching'}</Button>}
+      actions={<Button variant="filled" disabled={of.busy()} onPress={add}>Add printer</Button>}
     >
-      <p class="printer-window__note" data-fort>Fort: {props.control.fort_name}</p>
-      <p class="printer-window__note">Turning this on lets your Fort send prints and stop the printer.</p>
+      <Show when={found()?.length}>
+        <section class="printer-window__found">
+          <h2 id="found">Found on your network</h2>
+          <void-radio-group
+            aria-labelledby="found" name="printers" prop:value={host()}
+            ref={voidOn('void-radio-group', 'void-change', (e) => {
+              const p = found()?.find((f) => f.host === e.detail.value);
+              if (p) choose(p);
+            })}
+          >
+            <For each={found()!}>{(p) => <Choice value={p.host} label={p.model} caption={p.host} />}</For>
+          </void-radio-group>
+        </section>
+      </Show>
+      <Show when={found()?.length === 0}>
+        <p class="printer-window__note" role="status" data-none-found>No printer found. Turn it on, or enter its address.</p>
+      </Show>
+      <Field name="host" label="Printer address" code value={host()} problem={of.problem()} onInput={(v) => { setHost(v); of.clear(); }} />
+      <Field name="name" label="Name" value={name()} problem={of.problem()} onInput={(v) => { setName(v); of.clear(); }} />
       <Field
-        name="storage" label="Trusted storage address (optional)" value={storage()} problem={problem()}
-        hint="Only needed if your Fort keeps files on your own network."
-        onInput={(v) => { setStorage(v); setProblem(''); }}
+        name="access_code" label="Access code" code hint={codeHelp(chosen()?.driver)} value={code()} problem={of.problem()}
+        onInput={(v) => { setCode(v); of.clear(); }}
       />
     </Ask>
   );
 };
 
-const PrinterWindow: Component<{ control: PrinterWindowState['control'] }> = (props) => (
-  <Show when={props.control} fallback={<AddPrinter />}>
-    {(control) => <AllowControl control={control()} />}
+const EditPrinter: Component<{ printer: PrinterInWindow }> = (props) => {
+  const of = createRun();
+  const [control, setControl] = createSignal(props.printer.allow_control);
+  const [storage, setStorage] = createSignal(props.printer.storage.join(', '));
+  const save = () => void of.run(() => editPrinter(control(), control() ? storage().split(/[\s,]+/).filter(Boolean) : []));
+  return (
+    <Ask
+      title={`What the Fort can do with ${props.printer.name}`} about={`Fort: ${props.printer.fort_name}`} of={of} submit={save}
+      actions={<Button variant="filled" disabled={of.busy()} onPress={save}>Save</Button>}
+    >
+      <void-radio-group
+        aria-label="What the Fort can do" name="control" prop:value={control() ? 'control' : 'watch'}
+        ref={voidOn('void-radio-group', 'void-change', (e) => { setControl(e.detail.value === 'control'); of.clear(); })}
+      >
+        <Choice value="watch" label="Watch only" caption="See what the printer is doing." />
+        <Choice value="control" label="Print and stop" caption="Also send prints, pause them and stop the printer." />
+      </void-radio-group>
+      <Show when={control()}>
+        <Field
+          name="storage" label="Storage address (optional)" value={storage()} problem={of.problem()}
+          hint="Only needed if your Fort keeps its files on your own network."
+          onInput={(v) => { setStorage(v); of.clear(); }}
+        />
+      </Show>
+    </Ask>
+  );
+};
+
+/** A new access code, for the same printer or, with `reconnect`, for the one that answers now. It is tried before the old one goes. */
+const AccessCode: Component<{ printer: PrinterInWindow; reconnect: boolean }> = (props) => {
+  const of = createRun();
+  const [code, setCode] = createSignal('');
+  const offline = () => of.problem() === 'unreachable';
+  const go = () => void of.run(() => (props.reconnect ? reconnectPrinter : updateCode)(code().trim()));
+  const action = () => (offline() ? 'Try again' : props.reconnect ? 'Connect again' : 'Update');
+  onSettled(() => void customElements.whenDefined('void-input').then(() => setTimeout(() => document.querySelector<HTMLElement>('[data-field=access_code] input')?.focus())));
+  return (
+    <Ask
+      title={props.reconnect ? 'Connect to this printer again?' : 'Update access code'} about={props.printer.name} compact of={of} submit={go}
+      actions={
+        <>
+          <Show when={offline() && !props.reconnect}>
+            <Button onPress={() => void of.run(() => saveCode(code().trim()))}>Save anyway</Button>
+          </Show>
+          <void-button
+            variant="filled" color={props.reconnect ? 'caution' : 'default'} data-action="try-code" prop:disabled={of.busy()}
+            ref={voidOn('void-button', 'void-click', go)}
+          >
+            {of.busy() ? 'Connecting…' : action()}
+          </void-button>
+        </>
+      }
+    >
+      <Show when={props.reconnect}>
+        <p class="printer-window__text">A different printer answered. Only continue if you reset or replaced this printer yourself.</p>
+      </Show>
+      <Field
+        name="access_code" label={props.reconnect ? 'Access code' : 'New access code'} code hint={codeHelp(props.printer.driver)} value={code()} problem={of.problem()}
+        warning={!offline() ? '' : props.reconnect
+          ? 'Printer not reachable. Turn it on and try again.'
+          : 'Printer not reachable. Turn it on and try again, or save the code now. It is used as soon as the printer is back.'}
+        onInput={(v) => { setCode(v); of.clear(); }}
+      />
+    </Ask>
+  );
+};
+
+const PrinterWindow: Component<{ state: PrinterWindowState }> = (props) => (
+  <Show when={props.state.printer} fallback={<AddPrinter />}>
+    {(printer) => (
+      <Show when={props.state.task !== 'edit'} fallback={<EditPrinter printer={printer()} />}>
+        <AccessCode printer={printer()} reconnect={props.state.task === 'reconnect'} />
+      </Show>
+    )}
   </Show>
 );
 

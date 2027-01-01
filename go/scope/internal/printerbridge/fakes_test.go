@@ -50,6 +50,7 @@ type fakePrinter struct {
 
 	mu      sync.Mutex
 	serial  string // what discovery answers; "": nothing
+	code    string // the access code that it takes
 	status  map[string]any
 	silent  map[int]bool // methods without an answer
 	methods []int        // asked for, without the status
@@ -72,12 +73,12 @@ func (h *loginHook) OnConnectAuthenticate(_ *mochi.Client, pk packets.Packet) bo
 	h.p.mu.Lock()
 	defer h.p.mu.Unlock()
 	h.p.logins++
-	return string(pk.Connect.Password) == testCode
+	return string(pk.Connect.Password) == h.p.code
 }
 
 func newFakePrinter(t *testing.T) *fakePrinter {
 	t.Helper()
-	p := &fakePrinter{serial: testSerial, silent: map[int]bool{}, status: map[string]any{
+	p := &fakePrinter{serial: testSerial, code: testCode, silent: map[int]bool{}, status: map[string]any{
 		"machine_status": map[string]any{"status": 1, "sub_status": 0}, "heater_bed": map[string]any{"temperature": 21.5, "target": 0}}}
 	udp, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
@@ -111,8 +112,8 @@ func newFakePrinter(t *testing.T) *fakePrinter {
 	p.mqttPort = ln.Addr().(*net.TCPAddr).Port
 	p.mqtt = mochi.New(&mochi.Options{InlineClient: true, Logger: slog.New(slog.DiscardHandler)})
 	for _, err := range []error{p.mqtt.AddHook(&loginHook{p: p}, nil), p.mqtt.AddListener(listeners.NewNet("t", ln)), p.mqtt.Serve(),
-		p.mqtt.Subscribe("elegoo/"+testSerial+"/api_register", 1, p.onRegister),
-		p.mqtt.Subscribe("elegoo/"+testSerial+"/+/api_request", 2, p.onRequest)} {
+		p.mqtt.Subscribe("elegoo/+/api_register", 1, p.onRegister),
+		p.mqtt.Subscribe("elegoo/+/+/api_request", 2, p.onRequest)} {
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -139,15 +140,16 @@ func newFakePrinter(t *testing.T) *fakePrinter {
 	return p
 }
 
-func (p *fakePrinter) publish(topic string, v any) {
+// publish answers what came in on the topic to, which has the serial number.
+func (p *fakePrinter) publish(to, topic string, v any) {
 	b, _ := json.Marshal(v)
-	go p.mqtt.Publish("elegoo/"+testSerial+"/"+topic, b, false, 1)
+	go p.mqtt.Publish("elegoo/"+strings.Split(to, "/")[1]+"/"+topic, b, false, 1)
 }
 
 func (p *fakePrinter) onRegister(_ *mochi.Client, _ packets.Subscription, pk packets.Packet) {
 	var m map[string]string
 	json.Unmarshal(pk.Payload, &m)
-	p.publish(m["request_id"]+"/register_response", map[string]string{"client_id": m["client_id"], "error": "ok"})
+	p.publish(pk.TopicName, m["request_id"]+"/register_response", map[string]string{"client_id": m["client_id"], "error": "ok"})
 }
 
 func (p *fakePrinter) onRequest(_ *mochi.Client, _ packets.Subscription, pk packets.Packet) {
@@ -159,7 +161,7 @@ func (p *fakePrinter) onRequest(_ *mochi.Client, _ packets.Subscription, pk pack
 	}
 	json.Unmarshal(pk.Payload, &in)
 	if in.Type == "PING" {
-		p.publish(answer, map[string]string{"type": "PONG"})
+		p.publish(pk.TopicName, answer, map[string]string{"type": "PONG"})
 		return
 	}
 	result := map[string]any{"error_code": 0}
@@ -173,7 +175,7 @@ func (p *fakePrinter) onRequest(_ *mochi.Client, _ packets.Subscription, pk pack
 	}
 	p.mu.Unlock()
 	if !silent {
-		p.publish(answer, map[string]any{"id": in.ID, "method": in.Method, "result": result})
+		p.publish(pk.TopicName, answer, map[string]any{"id": in.ID, "method": in.Method, "result": result})
 	}
 }
 
@@ -416,7 +418,7 @@ func (r *rig) options() Options {
 				r.events = append(r.events, detail.(Status))
 			}
 		},
-		timing: timing{find: 200 * time.Millisecond, display: 50 * time.Millisecond, same: time.Hour, beat: 10 * time.Second, silence: 20 * time.Second,
+		timing: timing{find: 200 * time.Millisecond, try: 3 * time.Second, retry: 20 * time.Millisecond, display: 50 * time.Millisecond, same: time.Hour, beat: 10 * time.Second, silence: 20 * time.Second,
 			minBackoff: 10 * time.Millisecond, maxBackoff: 50 * time.Millisecond, healthy: time.Hour, recheck: 20 * time.Millisecond},
 		driver: cc2.Config{ReconnectInterval: 20 * time.Millisecond, ProbeTimeout: 300 * time.Millisecond, MQTTPort: r.printer.mqttPort, HTTPPort: r.printer.uploadPort,
 			StatusRefresh: 100 * time.Millisecond, Discovery: cc2.DiscoverOptions{Port: r.printer.udpPort, Targets: []string{"127.0.0.1"}}}}

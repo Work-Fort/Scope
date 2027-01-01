@@ -57,8 +57,10 @@ type Status struct {
 }
 
 type PrinterStatus struct {
-	ID           string `json:"id"`
-	Name         string `json:"name"`
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	// Model is the maker and the model, as the bridge knows them.
+	Model        string `json:"model"`
 	Shared       bool   `json:"shared"`
 	AllowControl bool   `json:"allow_control"`
 	State        State  `json:"state"`
@@ -109,8 +111,9 @@ type Bridge struct {
 	mu       sync.Mutex
 	printers []printer
 	lines    map[string]*line // of the shared printers, once Run was called
-	ctx      context.Context  // Run's; nil before it
-	broken   error            // the file can't be read, and must not be replaced
+	trials   map[string]*trial
+	ctx      context.Context // Run's; nil before it
+	broken   error           // the file can't be read, and must not be replaced
 }
 
 // New reads the printers; nothing else happens before Run.
@@ -127,7 +130,7 @@ func New(o Options) *Bridge {
 	if o.timing == (timing{}) {
 		o.timing = defaultTiming
 	}
-	b := &Bridge{o: o, lines: map[string]*line{}}
+	b := &Bridge{o: o, lines: map[string]*line{}, trials: map[string]*trial{}}
 	b.printers, b.broken = readPrinters(o.Dir)
 	if b.broken != nil {
 		o.Log.Error("3D printers: none are shared", "error", b.broken)
@@ -171,13 +174,19 @@ func (b *Bridge) start(p printer) {
 	b.lines[p.ID] = b.newLine(b.ctx, p)
 }
 
-// stop ends a printer's connections, to the fort and to the printer, and returns when
-// they are closed. The caller holds saving.
+// stop ends a printer's connections, to the fort and to the printer, also that of an
+// access code that is being tried, and returns when they are closed. The caller holds
+// saving.
 func (b *Bridge) stop(id string) {
 	b.mu.Lock()
-	l := b.lines[id]
+	l, t := b.lines[id], b.trials[id]
 	delete(b.lines, id)
+	delete(b.trials, id)
 	b.mu.Unlock()
+	if t != nil {
+		t.cancel()
+		<-t.done
+	}
 	if l != nil {
 		l.close()
 	}
@@ -225,7 +234,7 @@ func (b *Bridge) Status() Status {
 	defer b.mu.Unlock()
 	s := Status{Printers: []PrinterStatus{}}
 	for _, p := range b.printers {
-		out := PrinterStatus{ID: p.ID, Name: p.Name, Shared: p.Shared, AllowControl: p.Control, State: Off}
+		out := PrinterStatus{ID: p.ID, Name: p.Name, Model: p.kind().model, Shared: p.Shared, AllowControl: p.Control, State: Off}
 		if p.Shared {
 			out.Fort, out.FortName, out.State = p.Fort, b.o.FortName(p.Fort), Connecting
 			if l := b.lines[p.ID]; l != nil {
@@ -363,9 +372,11 @@ func (b *Bridge) Remove(id string) error {
 // Found is a printer on the network. It is for the window where the user adds one, never
 // for the main page.
 type Found struct {
-	Host  string `json:"host"`
-	Name  string `json:"name"`
-	Model string `json:"model"`
+	Host string `json:"host"`
+	Name string `json:"name"`
+	// Model is the maker and the model.
+	Model  string `json:"model"`
+	Driver string `json:"driver"`
 }
 
 // Find asks the local network for printers for a few seconds. It sends no credential.
@@ -376,7 +387,7 @@ func (b *Bridge) Find(ctx context.Context) ([]Found, error) {
 	out := []Found{}
 	for _, p := range found {
 		if p.SerialNumber != "" {
-			out = append(out, Found{Host: p.Host, Name: p.Name, Model: p.Model})
+			out = append(out, Found{Host: p.Host, Name: p.Name, Model: elegooCC2.model, Driver: elegooCC2.driver})
 		}
 	}
 	return out, err
@@ -396,7 +407,7 @@ func (b *Bridge) Add(ctx context.Context, host, name, code string) error {
 	if name, err = checkName(name, host, who.SerialNumber, code); err != nil {
 		return err
 	}
-	p := printer{ID: newPrinterID(), ClientID: newClientID(), Serial: who.SerialNumber}
+	p := printer{ID: newPrinterID(), ClientID: newClientID(), Serial: who.SerialNumber, Driver: elegooCC2.driver}
 	b.saving.Lock()
 	defer b.saving.Unlock()
 	b.mu.Lock()
@@ -426,22 +437,32 @@ func (b *Bridge) Add(ctx context.Context, host, name, code string) error {
 	return nil
 }
 
-// Asked is what the window that asks for control shows.
+// Asked is what a window about one printer shows.
 type Asked struct {
-	ID, Name, Fort, FortName string
-	Storage                  []string
+	ID, Name, Driver string
+	State            State
+	// Shared, and with which fort.
+	Shared         bool
+	Fort, FortName string
+	Control        bool
+	Storage        []string
 }
 
-// Ask fails with ErrNotShared unless the printer is shared.
 func (b *Bridge) Ask(id string) (Asked, error) {
 	p, ok := b.find(id)
-	switch {
-	case !ok:
+	if !ok {
 		return Asked{}, ErrNoPrinter
-	case !p.Shared:
-		return Asked{}, ErrNotShared
 	}
-	return Asked{ID: id, Name: p.Name, Fort: p.Fort, FortName: b.o.FortName(p.Fort), Storage: p.Storage}, nil
+	out := Asked{ID: id, Name: p.Name, Driver: p.kind().driver, State: Off, Shared: p.Shared, Control: p.Control, Storage: p.Storage}
+	if p.Shared {
+		out.Fort, out.FortName = p.Fort, b.o.FortName(p.Fort)
+	}
+	for _, s := range b.Status().Printers {
+		if s.ID == id {
+			out.State = s.State
+		}
+	}
+	return out, nil
 }
 
 // moved saves where the printer was found. Not while saving is held by who waits for l.
@@ -461,6 +482,9 @@ func (b *Bridge) moved(id, host string) {
 // timing is shorter in tests.
 type timing struct {
 	find time.Duration
+	// try is how long an access code is tried at most, and retry the wait before the
+	// second attempt.
+	try, retry time.Duration
 	// display is the shortest time between two reports that differ only in what is
 	// shown, and same the longest without one: Replicator takes a report for a minute.
 	display, same time.Duration
@@ -471,5 +495,5 @@ type timing struct {
 	healthy, recheck       time.Duration
 }
 
-var defaultTiming = timing{find: 4 * time.Second, display: 2 * time.Second, same: 20 * time.Second, beat: 25 * time.Second, silence: time.Minute,
+var defaultTiming = timing{find: 4 * time.Second, try: 20 * time.Second, retry: time.Second, display: 2 * time.Second, same: 20 * time.Second, beat: 25 * time.Second, silence: time.Minute,
 	minBackoff: 2 * time.Second, maxBackoff: time.Minute, healthy: 30 * time.Second, recheck: 10 * time.Second}
