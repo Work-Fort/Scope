@@ -167,7 +167,7 @@ func TestCameraIsForTheShellOnly(t *testing.T) {
 		got := a.main(`const r = await fetch('/forts/home/api/previews', {method: 'POST', body: '{"preview_ref":"ref-1"}', headers: {'Content-Type': 'application/json', 'X-Workfort-Loopback': host.token}});
 			if (r.status !== 201) return r.status + await r.text();
 			const preview = await r.json();
-			const all = []; const told = new Promise(yes => addEventListener('message', e => { if (/^(camera|inner) /.test(e.data.preview)) all.push(e.data.preview); if (all.length === 3) yes(all.sort().join()) }));
+			const all = []; const told = new Promise(yes => addEventListener('message', e => { if (/^(camera|inner \w+) (reached|refused)/.test(e.data.preview)) all.push(e.data.preview); if (all.length === 3) yes(all.sort().join()) }));
 			const f = document.createElement('iframe'); f.allow = ` + quote(allow) + `; f.src = preview.launch_url; document.body.append(f);
 			try { return await soon(told, 10000) } finally { f.remove() }`)
 		if strings.Contains(got, "reached") || strings.Count(got, "refused") != 3 {
