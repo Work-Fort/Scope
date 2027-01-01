@@ -53,6 +53,7 @@ type fakeBambu struct {
 	status   map[string]any
 	logins   int
 	commands []string
+	conns    accepted
 }
 
 type bambuLogin struct {
@@ -65,11 +66,15 @@ func (h *bambuLogin) Provides(b byte) bool {
 	return b == mochi.OnConnectAuthenticate || b == mochi.OnACLCheck
 }
 func (h *bambuLogin) OnACLCheck(*mochi.Client, string, bool) bool { return true }
-func (h *bambuLogin) OnConnectAuthenticate(_ *mochi.Client, pk packets.Packet) bool {
+func (h *bambuLogin) OnConnectAuthenticate(c *mochi.Client, pk packets.Packet) bool {
 	h.p.mu.Lock()
 	defer h.p.mu.Unlock()
 	h.p.logins++
-	return string(pk.Connect.Username) == "bblp" && string(pk.Connect.Password) == h.p.code
+	if string(pk.Connect.Username) != "bblp" || string(pk.Connect.Password) != h.p.code {
+		return false
+	}
+	h.p.conns = append(h.p.conns, c)
+	return true
 }
 
 // selfSigned is a new certificate for a serial number, as the printers make their own.
@@ -169,13 +174,7 @@ func (p *fakeBambu) mode(fun string) {
 	p.publish(map[string]any{"command": "push_status", "msg": 1, "fun": fun})
 }
 
-func (p *fakeBambu) kick() {
-	for _, c := range p.mqtt.Clients.GetAll() {
-		if !c.Net.Inline {
-			c.Stop(errors.New("gone"))
-		}
-	}
-}
+func (p *fakeBambu) kick() { p.set(p.conns.stop) }
 
 func (p *fakeBambu) got() (logins int, commands []string) {
 	p.mu.Lock()

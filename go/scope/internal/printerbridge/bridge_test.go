@@ -596,6 +596,7 @@ func TestAskForIsForTheFortsOwnPrinter(t *testing.T) {
 			r.must(r.Share(r.id, testFort))
 			r.state(refuse.state)
 			ask(r.id, testFort, false)
+			r.printerUp() // a kick while it connects costs the driver seconds
 			r.printer.set(func() { r.printer.code = "K7M2QX9P" })
 			r.printer.kick()
 			r.state(PrinterCode)
