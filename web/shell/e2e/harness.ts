@@ -100,7 +100,7 @@ export function installHostMock(): void {
     token: 'page-token-of-the-test',
     // Those that the shell asks for before it uses them.
     capabilities: [
-      'get_device_bridge_status', 'set_device_kind_enabled', 'set_device_sharing_enabled', 'lend_device', 'lend_device_locally', 'take_back_local_device', 'get_last_location', 'set_last_location', 'start_media_download',
+      'get_device_bridge_status', 'set_device_kind_enabled', 'set_device_sharing_enabled', 'lend_device_locally', 'take_back_local_device', 'get_last_location', 'set_last_location', 'start_media_download',
       'start_oidc_login', 'start_provider_sign_in',
     ],
   };

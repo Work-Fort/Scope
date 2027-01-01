@@ -12,7 +12,7 @@ import { CHAT_PATH, FORT, ShellHarness } from './harness';
 import { stackUpdates } from '../src/lib/local-stack.fixture';
 
 const SHOTS = process.env.SETTINGS_REVIEW_SHOTS;
-const TABS = ['general', 'forts', 'notifications', 'theme', 'access', 'local', 'about'];
+const TABS = ['general', 'sharing', 'forts', 'notifications', 'theme', 'access', 'local', 'about'];
 const OTHERS = [
   { name: 'production', label: 'Production', local: false, pylon: 'https://production.example', signed_in: true, direct: true },
   { name: 'staging', label: 'Staging', local: false, pylon: 'https://staging.example', signed_in: true, direct: true },
@@ -113,7 +113,7 @@ async function show(page: Page, value: string): Promise<void> {
   await dialog(page).locator(`void-tabs-trigger[value="${value}"]`).click();
   await expect(dialog(page).locator(`void-tabs-content[value="${value}"]`)).toBeVisible();
   if (value === 'general') await expect(page.locator('[data-tray-settings]')).toBeVisible();
-  if (value === 'general') await expect(page.locator('[data-device-access="usb:A"]')).toContainText('Nexus team');
+  if (value === 'sharing') await expect(page.locator('[data-device="usb:A"] [data-device-who]')).toHaveText('Scope Lead, +2');
   if (value === 'forts') await expect(page.locator('.fort-settings [data-fort-state]').first()).toContainText('Connected');
 }
 
@@ -181,13 +181,11 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
   });
 }
 
-test('phones, serial ports and browsers have a frame each, beside a thin scroll bar', async ({ page, browserName }) => {
+test('General scrolls beside a thin scroll bar, and has no devices', async ({ page, browserName }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await openSettings(page, 'dark');
   await show(page, 'general');
-  for (const [name, device] of [['phones', 'usb:A'], ['serial-ports', 'serial:S'], ['browsers', 'browser:bgr_1']]) {
-    await expect(dialog(page).locator(`[data-group="${name}"] > void-panel [data-device-bridge-device]`)).toHaveAttribute('data-device-bridge-device', device!);
-  }
+  await expect(dialog(page).locator('void-tabs-content[active] [data-device]')).toHaveCount(0);
   const bar = await dialog(page).locator('void-tabs-content[active] > .settings-panel').evaluate((panel) => {
     const part = (name: string) => getComputedStyle(panel, `::-webkit-scrollbar-${name}`);
     return {
@@ -256,10 +254,6 @@ for (const scheme of ['dark', 'light'] as const) {
     await dialog(page).locator('[data-renewal-import]').scrollIntoViewIfNeeded();
     await page.waitForTimeout(400);
     await page.screenshot({ path: `${SHOTS}/settings-certificate-renewal-1440-${scheme}.png` });
-    await show(page, 'general');
-    await dialog(page).locator('[data-new-browser]').scrollIntoViewIfNeeded();
-    await page.waitForTimeout(400);
-    await page.screenshot({ path: `${SHOTS}/settings-general-devices-1440-${scheme}.png` });
   });
 }
 

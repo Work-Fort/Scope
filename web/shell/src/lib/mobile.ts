@@ -279,6 +279,8 @@ export interface DeviceBridgeDevice {
   browser?: BrowserAccess;
   /** Of a shared tab, if its browser has told it. */
   page_title?: string;
+  /** The website of that page, if it has one. */
+  page_origin?: string;
   /** Nexus device id (`rdev_...`) once registered. */
   device_id: string | null;
   lease: DeviceBridgeLease | null;
@@ -315,6 +317,9 @@ export interface DeviceBridgeStatus {
   /** Address of the single-host TCP bridge, when it listens. */
   local_listen: string | null;
 }
+
+/** Detail of `DESKTOP_OPEN_SETTINGS_EVENT` for who can use a shared device, by its local ID. */
+export interface OpenDeviceAccess { device: string }
 
 /** Emitted whenever the device bridge status changes. */
 export const DEVICE_BRIDGE_STATUS_EVENT = 'workfort://device-bridge-status';
@@ -381,11 +386,6 @@ export const shareDeviceLocally = (localId: string): Promise<void> =>
   invokeHost('lend_device_locally', { localId, untilRevoked: true });
 
 export const takeBackLocalDevice = (localId: string): Promise<void> => invokeHost('take_back_local_device', { localId });
-
-export const LEND_DEVICE = 'lend_device';
-/** Lets the agent in this VM use a device for so many seconds, or until that is ended. It ends anyway with the device or the VM. */
-export const lendDevice = (deviceId: string, vmId: string, seconds?: number): Promise<void> =>
-  invokeHost(LEND_DEVICE, { deviceId, vmId, ...(seconds ? { seconds } : { untilRevoked: true }) });
 
 /** Ends the use of a device at once. */
 export const takeBackDevice = (deviceId: string): Promise<void> => invokeHost('take_back_device', { deviceId });

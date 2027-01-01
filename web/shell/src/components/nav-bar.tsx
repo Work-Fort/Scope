@@ -11,6 +11,7 @@ import {
   listenHost,
   oidcLogout,
   stopAndroidNotifications,
+  type OpenDeviceAccess,
 } from '../lib/mobile';
 import { browserSignOut, reloadSignedOut } from '../lib/browser-sign-in';
 import { clearPreferencesSession } from '../lib/preferences';
@@ -30,8 +31,10 @@ const NavBar: Component<{ hasSidebar?: boolean }> = (props) => {
 
   const [settingsOpen, setSettingsOpen] = createSignal(false);
   const [settingsTab, setSettingsTab] = createSignal<SettingsTab>('general');
-  function openSettings(tab: SettingsTab) {
+  const [settingsAccess, setSettingsAccess] = createSignal<OpenDeviceAccess | undefined>();
+  function openSettings(tab: SettingsTab, access?: OpenDeviceAccess) {
     setSettingsTab(tab);
+    setSettingsAccess(access);
     setSettingsOpen(true);
   }
   const [confirmRefreshOpen, setConfirmRefreshOpen] = createSignal(false);
@@ -41,14 +44,15 @@ const NavBar: Component<{ hasSidebar?: boolean }> = (props) => {
   onSettled(() => onOpenSettingsRequest((tab) => openSettings(tab)));
 
   // The tray menu's "Open Settings…" (desktop; the app shows the window first),
-  // and its "Update available…" item (payload "about").
+  // its "Update available…" item (payload "about"), and who can use a shared device.
   onSettled(() => {
     if (!isDesktopApp()) return;
     let disposed = false;
     let unlisten: (() => void) | undefined;
-    void listenHost<string | null>(DESKTOP_OPEN_SETTINGS_EVENT, (tab) =>
-      openSettings(tab === 'about' ? 'about' : 'general'),
-    ).then((fn) => {
+    void listenHost<string | OpenDeviceAccess | null>(DESKTOP_OPEN_SETTINGS_EVENT, (to) => {
+      if (to && typeof to === 'object') openSettings('sharing', to);
+      else openSettings(to === 'about' ? 'about' : 'general');
+    }).then((fn) => {
       if (disposed) fn();
       else unlisten = fn;
     });
@@ -139,7 +143,7 @@ const NavBar: Component<{ hasSidebar?: boolean }> = (props) => {
     <void-nav-bar class="shell-nav">
       {handedness() === 'left' ? [menu, ...bar] : [...bar, menu]}
 
-      <SettingsDialog open={settingsOpen()} initialTab={settingsTab()} onClose={() => setSettingsOpen(false)} />
+      <SettingsDialog open={settingsOpen()} initialTab={settingsTab()} access={settingsAccess()} onClose={() => setSettingsOpen(false)} />
 
       <Portal>
         <void-dialog

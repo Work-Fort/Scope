@@ -123,6 +123,8 @@ func newFort(t *testing.T, b *browsers) *fort {
 			t.Error(err)
 		}
 	}
+	// Before the list, or a tab that is shared in between is missed.
+	b.tabs.adding = func(id string) { share(devicebridge.BrowserLocalID(id)) }
 	devices, err := b.List()
 	if err != nil {
 		t.Fatal(err)
@@ -130,7 +132,6 @@ func newFort(t *testing.T, b *browsers) *fort {
 	for _, d := range devices {
 		share(d.LocalID)
 	}
-	b.tabs.adding = func(id string) { share(devicebridge.BrowserLocalID(id)) }
 	ctx, stop := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { defer close(done); f.bridge.Run(ctx) }()

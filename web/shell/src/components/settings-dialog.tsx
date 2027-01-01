@@ -27,7 +27,7 @@ import DirectNotificationSettings from './direct-notification-settings';
 import NotificationScheduleSettings from './notification-schedule-settings';
 import NotificationSoundSettings from './notification-sound-settings';
 import TraySettings from './tray-settings';
-import DeviceBridgeSettings from './device-bridge-settings';
+import SharingSettings, { canShare, type SharingPage } from './sharing-settings';
 import SudoDeviceSettings from './sudo-device-settings';
 import { CloudAccountSettings } from './cloud-account-deletion';
 import LocalStackSettings from './local-stack-settings';
@@ -35,33 +35,50 @@ import { localStack } from '../stores/local-stack';
 import FortSettings from './fort-settings';
 import SettingsGroup from './settings-group';
 import { AccessSettings } from '../access/pages';
+import { MenuAction, MoreActions } from '../access/parts';
+import type { OpenDeviceAccess } from '../lib/mobile';
 import { voidOn } from '../lib/void-events';
 
 const percent = (scale: number) => Math.round(scale * 100);
 
-export type SettingsTab = 'general' | 'notifications' | 'theme' | 'forts' | 'access' | 'local' | 'about';
+export type SettingsTab = 'general' | 'sharing' | 'notifications' | 'theme' | 'forts' | 'access' | 'local' | 'about';
 
-/** Shell preferences. Every change applies and persists immediately. */
-const SettingsDialog: Component<{ open: boolean; onClose: () => void; initialTab?: SettingsTab }> = (props) => {
+/** Shell preferences. Every change applies and persists immediately. `access`: opens Sharing with who can use this device. */
+const SettingsDialog: Component<{ open: boolean; onClose: () => void; initialTab?: SettingsTab; access?: OpenDeviceAccess }> = (props) => {
   const [tab, setTab] = createSignal<string>(props.initialTab ?? 'general');
 
+  const sharing = canShare();
+  /** In a narrow window Sharing has pages of its own, in place of the tabs. */
+  const [page, setPage] = createSignal<SharingPage | null>(null);
+  const subpage = () => (tab() === 'sharing' ? page() : null);
+  let back: HTMLElement | undefined;
+  // The row that led here is gone, and the focus with it.
+  createEffect(() => subpage()?.title, (title) => { if (title) queueMicrotask(() => back?.focus()); });
+
   const [shown, setShown] = createSignal(false);
+  /** The dialog is on the screen: another one that opens from now on is in front of it. */
+  const [settled, setSettled] = createSignal(false);
+  let dialog: HTMLElementTagNameMap['void-dialog'] | undefined;
   let tabs: HTMLElementTagNameMap['void-tabs'] | undefined;
 
   // Opening shows the tab the caller asked for (Settings… or About…). The
   // dialog focuses the selected tab as it opens, so select first and open
   // after: in one update the focus would land on the tab used last.
   createEffect(
-    () => [props.open, props.initialTab] as const,
+    () => [props.open, props.initialTab, props.access] as const,
     ([open, initial]) => {
       if (open) {
-        const next = initial ?? 'general';
+        const next = initial === 'sharing' && !sharing ? 'general' : (initial ?? 'general');
         if (tabs) tabs.value = next;
         setTab(next);
       }
       setShown(open);
     },
   );
+  createEffect(shown, (open) => {
+    if (!open) return void setSettled(false);
+    void Promise.resolve(dialog?.updateComplete).then(() => setSettled(shown()));
+  });
 
   function handleTextSize(e: CustomEvent<{ value: number | null }>) {
     const { value } = e.detail;
@@ -74,14 +91,32 @@ const SettingsDialog: Component<{ open: boolean; onClose: () => void; initialTab
   return (
     <Portal>
       <void-dialog
-        ref={voidOn('void-dialog', 'void-close', () => props.onClose())}
+        ref={[(el) => { dialog = el; }, voidOn('void-dialog', 'void-close', () => props.onClose())]}
         class="settings"
         size="lg"
         prop:open={shown()}
       >
-        <void-dialog-title>Settings</void-dialog-title>
-        <void-dialog-body>
-          <div class="settings-tabs">
+        <void-dialog-title>
+          <Show when={subpage()} fallback="Settings">
+            {(p) => (
+              <span class="settings__page">
+                <void-button variant="ghost" aria-label="Back" data-action="back" ref={[(el) => { back = el; }, voidOn('void-button', 'void-click', () => p().back())]}>
+                  <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="m15 5-7 7 7 7" />
+                  </svg>
+                </void-button>
+                <span class="settings__page-title">{p().title}</span>
+                <Show when={p().remove}>
+                  <MoreActions name={p().title}>
+                    <MenuAction value="remove" destructive onSelect={() => p().remove?.()}>Remove</MenuAction>
+                  </MoreActions>
+                </Show>
+              </span>
+            )}
+          </Show>
+        </void-dialog-title>
+        <void-dialog-body class="settings__body">
+          <div class={['settings-tabs', { 'settings-tabs--page': !!subpage() }]}>
             <void-tabs
               prop:value={tab()}
               ref={[
@@ -94,6 +129,7 @@ const SettingsDialog: Component<{ open: boolean; onClose: () => void; initialTab
             >
               <void-tabs-list>
                 <void-tabs-trigger value="general">General</void-tabs-trigger>
+                <Show when={sharing}><void-tabs-trigger value="sharing" data-settings-tab="sharing">Sharing</void-tabs-trigger></Show>
                 <void-tabs-trigger value="forts" data-settings-tab="forts">Forts</void-tabs-trigger>
                 <void-tabs-trigger value="notifications">Notifications</void-tabs-trigger>
                 <void-tabs-trigger value="theme">Theme</void-tabs-trigger>
@@ -162,11 +198,15 @@ const SettingsDialog: Component<{ open: boolean; onClose: () => void; initialTab
                       <TraySettings />
                     </void-rows>
                   </SettingsGroup>
-                  <DeviceBridgeSettings open={props.open} />
                   <SudoDeviceSettings open={props.open} />
                   <CloudAccountSettings />
                 </div>
               </void-tabs-content>
+              <Show when={sharing}>
+                <void-tabs-content value="sharing">
+                  <SharingSettings open={props.open} active={settled() && tab() === 'sharing'} request={props.access} onPage={setPage} />
+                </void-tabs-content>
+              </Show>
               <void-tabs-content value="forts">
                 <div class="settings-panel">
                   <Show when={tab() === 'forts' && props.open}>

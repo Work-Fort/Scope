@@ -6,6 +6,7 @@ package main
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"os"
 	"slices"
@@ -104,10 +105,10 @@ func TestSettingsTabSelectClaimRevokeReshare(t *testing.T) {
 
 func testSessionGrants(t *testing.T, archive string) {
 	b := runningApp(t)
-	x := share(t)
 	// Ada, Bo and Cy are active agents, and Bo has no rule for devices at all: being on the
 	// list is enough. Cy is there through a team, and Eve isn't.
 	n := &sessionNexus{fort: newFort(t, b), members: map[string][]string{"tm_design": {"Cy"}}}
+	x := share(t)
 	n.registered()
 
 	var g *guest
@@ -124,6 +125,9 @@ func testSessionGrants(t *testing.T, archive string) {
 			return
 		}
 		conn := n.openAs("browser", n.leases)
+		// Nexus reads on only while somebody takes what the app sends.
+		go io.Copy(io.Discard, conn)
+		defer conn.PipeReader.Close()
 		if why := within(t, conn.opened, "stream"); why != "" {
 			t.Fatalf("%s: not opened: %s", agent, why)
 		}

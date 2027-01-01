@@ -1,59 +1,84 @@
 // SPDX-License-Identifier: Apache-2.0
 /**
- * The allow-list of a phone, in Hive: the agents and teams that may use it on
- * their own whenever it is shared. Kept under the phone's hardware serial, so it
- * outlives Nexus's device ID.
+ * Who may use a shared device on their own, besides its owner: agents and teams.
+ * Hive keeps that of a phone, serial port or isolated browser under its serial, so it
+ * outlives Nexus's device ID. Of a device whose serial is made up for one share, Nexus
+ * keeps it in memory until the share ends, and nothing is written in Hive.
  */
 import { create } from '@bufbuild/protobuf';
 import {
-  DeviceGrantsSchema, ProblemSchema, PutDeviceGrantsRequestSchema, toWireJson, type DeviceGrants, type TeamDirectory,
+  DeviceGrantsSchema, ProblemSchema, PutDeviceGrantsRequestSchema, PutRemoteDeviceSessionGrantsRequestSchema, RemoteDeviceSessionGrantsSchema,
+  toWireJson, type TeamDirectory,
 } from '@workfort/proto';
-import { decoded, HIVE, jsonOf, LendingError, loadAgents, nounOf, readTeams, request } from './lending';
+import { decoded, HIVE, jsonOf, LendingError, loadAgents, NEXUS, nounOf, readTeams, request } from './lending';
 import type { DeviceBridgeDevice } from './mobile';
 import { decodeEach } from './wire';
 
-/** The most agents and teams Hive takes for one device. */
-export const MAX_GRANTS = 256;
-
-export type Phone = Pick<DeviceBridgeDevice, 'kind' | 'serial' | 'session_only'>;
+export type Shared = Pick<DeviceBridgeDevice, 'kind' | 'serial' | 'session_only' | 'device_id'>;
 /** `kind` is `agent` or `team`. */
 export interface Grantee { kind: string; id: string }
+/** `about`: an agent's team, or how many agents a team has; '' if that isn't known. */
 export interface GranteeInfo extends Grantee { name: string; about: string }
 export const granteeKey = (g: Grantee): string => `${g.kind}:${g.id}`;
 
 // --- The list ----------------------------------------------------------------
 
-const grantsUrl = (d: Phone) => `${HIVE}/me/devices/${encodeURIComponent(d.kind)}/${encodeURIComponent(d.serial)}/grants`;
+const grantsUrl = (d: Shared) => `${HIVE}/me/devices/${encodeURIComponent(d.kind)}/${encodeURIComponent(d.serial)}/grants`;
+function sessionUrl(d: Shared): string {
+  if (!d.device_id) throw new LendingError(0, 'Could not reach the Fort.');
+  return `${NEXUS}/remote-devices/${encodeURIComponent(d.device_id)}/session-grants`;
+}
 
-/** Passes a success on. A refusal says what to do, or else Hive's reason. */
-async function accepted(res: Response): Promise<Response> {
+/** Passes a success on. A refusal says what to do, or else the service's reason. */
+async function accepted(res: Response, d: Shared): Promise<Response> {
   if (res.ok) return res;
   if (res.status === 401) throw new LendingError(401, 'You aren’t signed in to the Fort. Sign in and try again.');
   if (res.status === 403) {
-    throw new LendingError(403, 'The Fort didn’t allow this. Sign in with your own account to manage your phones.');
+    throw new LendingError(403, `The Fort didn’t allow this. Sign in with your own account to manage your ${nounOf(d)}s.`);
   }
   const [problem] = decodeEach(ProblemSchema, [await res.json().catch(() => undefined)]);
-  throw new LendingError(res.status, problem?.detail || problem?.title || `Teams answered with an error (${res.status}).`);
+  throw new LendingError(res.status, problem?.detail || problem?.title || `${serviceOf(d)} answered with an error (${res.status}).`);
+}
+const serviceOf = (d: Shared) => (d.session_only ? 'Compute' : 'Teams');
+
+const granteesIn = (answer: { grants: Grantee[] }): Grantee[] => answer.grants.map(({ kind, id }) => ({ kind, id }));
+const listIn = async (res: Response, d: Shared): Promise<Grantee[]> => {
+  const raw = await jsonOf(res, serviceOf(d));
+  return granteesIn(d.session_only ? decoded(RemoteDeviceSessionGrantsSchema, raw, 'Compute') : decoded(DeviceGrantsSchema, raw, 'Teams'));
+};
+
+/** Only for a device that is on: the question tells the fort of its serial. */
+export async function loadGrants(d: Shared, signal?: AbortSignal): Promise<Grantee[]> {
+  const res = d.session_only ? await request('GET', sessionUrl(d), undefined, signal) : await request('GET', grantsUrl(d), undefined, signal);
+  return listIn(await accepted(res, d), d);
 }
 
-const granteesIn = (answer: DeviceGrants): Grantee[] => answer.grants.map(({ kind, id }) => ({ kind, id }));
-
-export async function loadGrants(d: Phone, signal?: AbortSignal): Promise<Grantee[]> {
-  const res = await accepted(await request('GET', grantsUrl(d), undefined, signal));
-  return granteesIn(decoded(DeviceGrantsSchema, await jsonOf(res, 'Teams'), 'Teams'));
-}
-
-/** Replaces the whole list of a device with an ID of its own; without anyone in it, clears it. Returns the list as Hive has it now. */
-export async function saveGrants(d: Phone, grantees: Grantee[]): Promise<Grantee[]> {
-  // The next adapter could never get this ID, and nobody could find the list again.
-  if (d.session_only) throw new LendingError(0, 'No unique hardware ID. Access lasts for this session only.');
-  if (!grantees.length) {
-    await accepted(await request('DELETE', grantsUrl(d)));
+/** Replaces the whole list; without anyone in it, clears it. Returns the list as the fort has it now. */
+export async function saveGrants(d: Shared, grantees: Grantee[]): Promise<Grantee[]> {
+  const grants = grantees.map(({ kind, id }) => ({ kind, id }));
+  if (d.session_only) {
+    const body = create(PutRemoteDeviceSessionGrantsRequestSchema, { grants });
+    return listIn(await accepted(await request('PUT', sessionUrl(d), toWireJson(PutRemoteDeviceSessionGrantsRequestSchema, body)), d), d);
+  }
+  if (!grants.length) {
+    await accepted(await request('DELETE', grantsUrl(d)), d);
     return [];
   }
-  const body = create(PutDeviceGrantsRequestSchema, { grants: grantees.map(({ kind, id }) => ({ kind, id })) });
-  const res = await accepted(await request('PUT', grantsUrl(d), toWireJson(PutDeviceGrantsRequestSchema, body)));
-  return granteesIn(decoded(DeviceGrantsSchema, await jsonOf(res, 'Teams'), 'Teams'));
+  const body = create(PutDeviceGrantsRequestSchema, { grants });
+  return listIn(await accepted(await request('PUT', grantsUrl(d), toWireJson(PutDeviceGrantsRequestSchema, body)), d), d);
+}
+
+/**
+ * Adds or removes these, and leaves alone what somebody changed elsewhere meanwhile.
+ * Returns the whole list: new ones first, and then as in `shown`.
+ */
+export async function changeGrants(d: Shared, change: 'add' | 'remove', grantees: Grantee[], shown: Grantee[]): Promise<Grantee[]> {
+  const keys = new Set(grantees.map(granteeKey));
+  const others = (await loadGrants(d)).filter((g) => !keys.has(granteeKey(g)));
+  const saved = await saveGrants(d, change === 'add' ? [...grantees, ...others] : others);
+  const rank = new Map([...(change === 'add' ? grantees : []), ...shown].map((g, i) => [granteeKey(g), i] as const).reverse());
+  const last = rank.size + grantees.length + shown.length;
+  return saved.sort((a, b) => (rank.get(granteeKey(a)) ?? last) - (rank.get(granteeKey(b)) ?? last));
 }
 
 // --- Names -------------------------------------------------------------------
@@ -70,12 +95,15 @@ export const granteeInfo = (g: Grantee): GranteeInfo => known.get(granteeKey(g))
 export const loadAgentGrantees = async (signal?: AbortSignal): Promise<GranteeInfo[]> =>
   remember((await loadAgents(signal)).map(({ id, name, about }) => ({ kind: 'agent', id, name, about })));
 
+const agentCount = (n: number) => (n ? `${n.toLocaleString('en')} ${n === 1 ? 'agent' : 'agents'}` : '');
 export const teamGrantees = (directory: TeamDirectory): GranteeInfo[] =>
-  directory.teams.filter((t) => t.id).map((t) => ({ kind: 'team', id: t.id, name: t.displayName || t.slug || t.id, about: t.slug }));
+  directory.teams.filter((t) => t.id).map((t) => ({
+    kind: 'team', id: t.id, name: t.displayName || t.slug || t.id, about: agentCount(t.members.filter((m) => m.kind === 'agent').length),
+  }));
 export const loadTeamGrantees = async (signal?: AbortSignal): Promise<GranteeInfo[]> => remember(teamGrantees(await readTeams(signal)));
 
 let naming: Promise<void> | undefined;
-/** Learns the names, once for all the phones that ask at the same time. A list that can't be read leaves the IDs. */
+/** Learns the names, once for all the devices that ask at the same time. A list that can't be read leaves the IDs. */
 export function learnNames(): Promise<void> {
   naming ??= Promise.allSettled([loadAgentGrantees(), loadTeamGrantees()]).then(() => { naming = undefined; });
   return naming;
@@ -83,11 +111,9 @@ export function learnNames(): Promise<void> {
 
 // --- Text --------------------------------------------------------------------
 
-const NAMED = 3;
-/** Who may use a phone, in one line, however many they are. */
-export function grantsCaption(grantees: Grantee[], d: Pick<Phone, 'kind'> = { kind: 'adb' }): string {
-  if (!grantees.length) return `None. Only you can use this ${nounOf(d)}.`;
-  const names = grantees.slice(0, NAMED).map((g) => `${granteeInfo(g).name}${g.kind === 'team' ? ' (team)' : ''}`);
-  const more = grantees.length - names.length;
-  return more ? `${names.join(', ')} and ${more} more` : names.join(', ');
+/** Who may use a device, in a few words. */
+export function grantsSummary(grantees: Grantee[]): string {
+  if (!grantees.length) return 'Only you';
+  const { name } = granteeInfo(grantees[0]!);
+  return grantees.length === 1 ? name : `${name}, +${(grantees.length - 1).toLocaleString('en')}`;
 }

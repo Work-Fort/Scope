@@ -4,10 +4,12 @@ import { renderAtRoute } from '../test-router';
 
 const listeners = vi.hoisted(() => new Map<string, (payload: unknown) => void>());
 const unlisten = vi.hoisted(() => vi.fn());
+const bridge = vi.hoisted(() => ({ is: false }));
 
 vi.mock('../lib/mobile', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../lib/mobile')>()),
   isDesktopApp: () => true,
+  hostHas: () => bridge.is,
   getDesktopPrefs: async () => null,
   getDeviceBridgeStatus: async () => null,
   listenHost: async (event: string, handler: (payload: unknown) => void) => {
@@ -53,5 +55,22 @@ describe('NavBar tray "Open Settings…"', () => {
     flush();
     expect((document.querySelector('void-dialog.settings') as HTMLElement & { open: boolean }).open).toBe(true);
     expect(tab().value).toBe('about');
+  });
+
+  it('opens Sharing for the device whose access Chrome or the tray asks for', () => {
+    const tab = () => document.querySelector('void-dialog.settings void-tabs') as HTMLElement & { value: string };
+    listeners.get(DESKTOP_OPEN_SETTINGS_EVENT)!({ device: 'browser:tab_1' });
+    flush();
+    // Without the bridge there is no such tab, and Settings opens as usual.
+    expect(tab().value).toBe('general');
+    bridge.is = true;
+    dispose();
+    document.body.innerHTML = '';
+    const root = document.createElement('div');
+    document.body.append(root);
+    ({ dispose } = renderAtRoute('/forts/home/status', () => <NavBar />, root));
+    listeners.get(DESKTOP_OPEN_SETTINGS_EVENT)!({ device: 'browser:tab_1' });
+    flush();
+    expect(tab().value).toBe('sharing');
   });
 });

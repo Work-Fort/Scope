@@ -1,295 +1,245 @@
 // SPDX-License-Identifier: Apache-2.0
-/** Which agents and teams may use a phone on their own: a line under the phone in Settings, and the dialog to change it. */
+/** Who can use a shared device: the agents and teams that may, and those to add. One dialog for every kind of device. */
 import { For, Show, createEffect, createMemo, createSignal, onCleanup, type Component } from 'solid-js';
-import { Portal, type JSX } from '@solidjs/web';
-import { Banner, Button, Search, Segments } from '../access/parts';
+import { Portal } from '@solidjs/web';
+import { Banner, Button, Search } from '../access/parts';
 import {
-  granteeInfo, granteeKey, grantsCaption, knowsGrantee, learnNames, loadAgentGrantees, loadGrants, loadTeamGrantees, MAX_GRANTS, saveGrants,
-  type Grantee, type GranteeInfo,
+  changeGrants, granteeInfo, granteeKey, loadAgentGrantees, loadGrants, loadTeamGrantees, type Grantee, type GranteeInfo,
 } from '../lib/device-grants';
-import { findTargets, nounOf } from '../lib/lending';
+import { filterBy, findTargets, isBrowser, isSerial, isTab, nameOf, nounOf } from '../lib/lending';
 import type { DeviceBridgeDevice } from '../lib/mobile';
 import { voidOn } from '../lib/void-events';
 import { addToast } from '../stores/toasts';
 
-/** At most this many search results are in the document. */
-export const SHOWN = 5;
+/** So many rows are in the document at first, and so many more each time the user scrolls near the last one. */
+export const ROWS = 100;
 export type Loaded<T> = { state: 'loading' } | { state: 'failed'; message: string } | { state: 'ready'; value: T };
-type Kind = 'agent' | 'team';
-const NOUN: Record<Kind, [one: string, many: string]> = { agent: ['agent', 'agents'], team: ['team', 'teams'] };
+type Tab = 'allowed' | 'agent' | 'team';
+const TABS: Tab[] = ['allowed', 'agent', 'team'];
+const NOUN: Record<Tab, string> = { allowed: 'agents and teams', agent: 'agents', team: 'teams' };
 const KIND_LABEL: Record<string, string> = { agent: 'Agent', team: 'Team' };
+const number = (n: number) => n.toLocaleString('en');
 
 /** Commands reject with a string, everything else with an Error. */
 export const reason = (e: unknown): string => (typeof e === 'string' ? e : e instanceof Error ? e.message : 'Something went wrong.');
 
-export const Frame: Component<{ title: string; size?: 'lg'; onClose: () => void; children: JSX.Element; actions: JSX.Element }> = (props) => (
-  // In a portal, so that its events don't reach the Settings dialog.
-  <Portal>
-    <void-dialog
-      prop:open={true} size={props.size} class="device-dialog"
-      ref={voidOn('void-dialog', 'void-close', (e) => { if (e.target === e.currentTarget) props.onClose(); })}
-    >
-      <void-dialog-title>{props.title}</void-dialog-title>
-      <void-dialog-body><div class="device-dialog__stack">{props.children}</div></void-dialog-body>
-      <void-dialog-actions>{props.actions}</void-dialog-actions>
-    </void-dialog>
-  </Portal>
-);
-
-/** How many of `n` matches a list shows, with what to do to see the others. */
-export function countCaption(n: number, searching: boolean, [one, many]: [one: string, many: string]): string {
-  if (!n) return searching ? `No ${many} match.` : `There are no ${many}.`;
-  if (n > SHOWN) return `Showing ${SHOWN} of ${n.toLocaleString()} ${many}. ${searching ? 'Keep typing' : 'Search'} to find the others.`;
-  return n === 1 ? `1 ${one}` : `${n} ${many}`;
+/** How long those who are allowed may use the device. */
+export function accessTerm(d: DeviceBridgeDevice): string {
+  const noun = nounOf(d);
+  if (d.session_only) return `They can use the ${noun} until you stop sharing it.`;
+  const when = isSerial(d) ? 'connect and share it' : isBrowser(d) && !isTab(d) ? 'share it' : 'plug it in and share it';
+  return `They can use the ${noun} whenever you ${when}, until you remove them.`;
 }
-
-/** Named entries, each with one button. */
-export const ActionList: Component<{
-  label: string; items: GranteeInfo[]; caption: (item: GranteeInfo) => string; action: (item: GranteeInfo) => string;
-  disabled: (item: GranteeInfo) => boolean; onAction: (item: GranteeInfo) => void;
-}> = (props) => (
-  <void-list aria-label={props.label}>
-    <For each={props.items} keyed={granteeKey}>
-      {(item) => (
-        <void-list-item class="device-access__item" data-grantee={granteeKey(item())}>
-          <void-row-text>
-            <span>{item().name}</span>
-            <span data-void-type="caption">{props.caption(item())}</span>
-          </void-row-text>
-          <Button
-            label={`${props.action(item())} ${item().name}`} disabled={props.disabled(item())}
-            onPress={() => props.onAction(item())}
-          >
-            {props.action(item())}
-          </Button>
-        </void-list-item>
-      )}
-    </For>
-  </void-list>
-);
 
 export const DeviceAccessDialog: Component<{
   device: DeviceBridgeDevice; onLoaded: (grantees: Grantee[]) => void; onClose: () => void;
 }> = (props) => {
   const stop = new AbortController();
   onCleanup(() => stop.abort());
-  let heading: HTMLElement | undefined;
 
-  const [saved, setSaved] = createSignal<Loaded<Grantee[]>>({ state: 'loading' });
-  const [draft, setDraft] = createSignal<Grantee[]>([]);
-  const [lists, setLists] = createSignal<Partial<Record<Kind, Loaded<GranteeInfo[]>>>>({});
-  const [kind, setKind] = createSignal<Kind>('agent');
-  const [text, setText] = createSignal('');
+  const [tab, setTab] = createSignal<Tab>('allowed');
+  const [allowed, setAllowed] = createSignal<Loaded<Grantee[]>>({ state: 'loading' });
+  const [lists, setLists] = createSignal<Record<'agent' | 'team', Loaded<GranteeInfo[]>>>({ agent: { state: 'loading' }, team: { state: 'loading' } });
+  const [queries, setQueries] = createSignal<Record<Tab, string>>({ allowed: '', agent: '', team: '' });
+  /** What is ticked in each tab, also when a search hides it. */
+  const [ticks, setTicks] = createSignal<Record<Tab, ReadonlySet<string>>>({ allowed: new Set(), agent: new Set(), team: new Set() });
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal('');
 
-  function loadSaved() {
-    setSaved({ state: 'loading' });
+  function loadAllowed() {
+    setAllowed({ state: 'loading' });
     loadGrants(props.device, stop.signal).then(
       (value) => {
         if (stop.signal.aborted) return;
-        setDraft(value);
-        setSaved({ state: 'ready', value });
+        setAllowed({ state: 'ready', value });
         props.onLoaded(value);
       },
-      (e) => { if (!stop.signal.aborted) setSaved({ state: 'failed', message: reason(e) }); },
+      (e) => { if (!stop.signal.aborted) setAllowed({ state: 'failed', message: reason(e) }); },
     );
   }
-  function loadList(k: Kind) {
-    const put = (list: Loaded<GranteeInfo[]>) => { if (!stop.signal.aborted) setLists((all) => ({ ...all, [k]: list })); };
+  function loadList(kind: 'agent' | 'team') {
+    const put = (list: Loaded<GranteeInfo[]>) => { if (!stop.signal.aborted) setLists((all) => ({ ...all, [kind]: list })); };
     put({ state: 'loading' });
-    (k === 'agent' ? loadAgentGrantees : loadTeamGrantees)(stop.signal).then(
+    (kind === 'agent' ? loadAgentGrantees : loadTeamGrantees)(stop.signal).then(
       (value) => put({ state: 'ready', value }),
       (e) => put({ state: 'failed', message: reason(e) }),
     );
   }
-  // Both at once: the list names agents and teams alike.
-  createEffect(() => undefined, () => { loadSaved(); loadList('agent'); loadList('team'); });
+  // All at once: those who are allowed are agents and teams alike.
+  createEffect(() => undefined, () => { loadAllowed(); loadList('agent'); loadList('team'); });
 
-  const before = () => { const s = saved(); return s.state === 'ready' ? s.value : []; };
-  const failure = () => { const s = saved(); return s.state === 'failed' ? s.message : ''; };
-  const list = (): Loaded<GranteeInfo[]> => lists()[kind()] ?? { state: 'loading' };
-  const all = () => { const l = list(); return l.state === 'ready' ? l.value : []; };
-  const listFailure = () => { const l = list(); return l.state === 'failed' ? l.message : ''; };
-  const found = createMemo(() => findTargets(all(), text()));
-  const chosen = createMemo(() => new Set(draft().map(granteeKey)));
-  // Again when names arrive.
-  const allowed = createMemo(() => (lists(), draft().map(granteeInfo)));
+  const allowedNow = () => { const a = allowed(); return a.state === 'ready' ? a.value : []; };
+  const allowedKeys = createMemo(() => new Set(allowedNow().map(granteeKey)));
+  const ready = (kind: 'agent' | 'team') => { const l = lists()[kind]; return l.state === 'ready' ? l.value : []; };
+  /** All that a tab is about. */
+  const entries: Record<Tab, () => GranteeInfo[]> = {
+    allowed: createMemo(() => (lists(), allowedNow().map(granteeInfo))), // again when names arrive
+    agent: createMemo(() => ready('agent').filter((g) => !allowedKeys().has(granteeKey(g)))),
+    team: createMemo(() => ready('team').filter((g) => !allowedKeys().has(granteeKey(g)))),
+  };
+  const about = (t: Tab, g: GranteeInfo) => (t === 'allowed' ? [KIND_LABEL[g.kind] ?? g.kind, g.about].filter(Boolean).join(', ') : g.about);
+  const found: Record<Tab, () => GranteeInfo[]> = {
+    // The newest stay on top.
+    allowed: createMemo(() => filterBy(entries.allowed(), queries().allowed, (g) => `${g.name}\n${g.id}\n${about('allowed', g)}`)),
+    agent: createMemo(() => findTargets(entries.agent(), queries().agent)),
+    team: createMemo(() => findTargets(entries.team(), queries().team)),
+  };
 
-  const added = () => { const had = new Set(before().map(granteeKey)); return draft().filter((g) => !had.has(granteeKey(g))).length; };
-  const removed = () => before().filter((g) => !chosen().has(granteeKey(g))).length;
-  const changed = () => added() + removed() > 0;
-  const clears = () => changed() && !draft().length;
-  const full = () => draft().length >= MAX_GRANTS;
-
-  const isChosen = (g: Grantee) => chosen().has(granteeKey(g));
-  function toggle(g: Grantee) {
+  const ticked = (t: Tab) => ticks()[t];
+  const chosen = (t: Tab) => entries[t]().filter((g) => ticked(t).has(granteeKey(g)));
+  function tick(t: Tab, all: GranteeInfo[], on: boolean) {
     setError('');
-    const key = granteeKey(g);
-    setDraft((d) => (d.some((x) => granteeKey(x) === key) ? d.filter((x) => granteeKey(x) !== key) : [...d, { kind: g.kind, id: g.id }]));
+    setTicks((old) => {
+      const next = new Set(old[t]);
+      for (const g of all) (on ? next.add(granteeKey(g)) : next.delete(granteeKey(g)));
+      return { ...old, [t]: next };
+    });
   }
-  /** From the list of those allowed: the pressed button goes away, so the focus moves to the list's name. */
-  function drop(change: () => void) {
-    change();
-    heading?.focus();
-  }
+  const tickedFound = () => found[tab()]().filter((g) => ticked(tab()).has(granteeKey(g))).length;
+  const allFound = () => found[tab()]().length > 0 && tickedFound() === found[tab()]().length;
 
-  const about = (g: GranteeInfo) => [KIND_LABEL[g.kind] ?? g.kind, g.about].filter(Boolean).join(', ');
-  const count = () => {
-    if (list().state !== 'ready') return `Loading ${NOUN[kind()][1]}…`;
-    return countCaption(found().length, !!text().trim(), NOUN[kind()]);
-  };
-  const summary = () => {
-    if (clears()) return `Saving removes all access: only you will be able to use this ${nounOf(props.device)}.`;
-    if (!changed()) return full() ? `This list is full: it can have ${MAX_GRANTS} agents and teams.` : 'No changes yet.';
-    const parts = [added() ? `${added()} to add` : '', removed() ? `${removed()} to remove` : ''].filter(Boolean).join(', ');
-    return `${parts}. Nothing changes until you save.${full() ? ` The list is full (${MAX_GRANTS}).` : ''}`;
-  };
-
-  async function submit() {
-    if (!changed() || busy()) return;
-    const { label } = props.device;
+  async function save() {
+    const from = tab();
+    const some = chosen(from).map(({ kind, id }) => ({ kind, id }));
+    if (!some.length || busy()) return;
+    const { device } = props;
     setBusy(true);
     setError('');
     try {
-      const now = await saveGrants(props.device, draft());
-      addToast('success', now.length ? `Saved who can use ${label}.` : `Removed all access to ${label}.`);
+      const now = await changeGrants(device, from === 'allowed' ? 'remove' : 'add', some, allowedNow());
       if (stop.signal.aborted) return;
+      setAllowed({ state: 'ready', value: now });
+      setTicks((old) => ({ ...old, [from]: new Set<string>() }));
       props.onLoaded(now);
-      props.onClose();
     } catch (e) {
-      if (stop.signal.aborted) return void addToast('error', `Could not save who can use ${label}. ${reason(e)}`);
+      if (stop.signal.aborted) return void addToast('error', `Could not save who can use ${nameOf(device)}. ${reason(e)}`);
       setError(reason(e));
-      setBusy(false);
+    } finally {
+      if (!stop.signal.aborted) setBusy(false);
     }
   }
 
-  return (
-    <Frame
-      title={`Who can use ${props.device.label}`} size="lg" onClose={() => props.onClose()}
-      actions={<>
-        <Button onPress={() => props.onClose()}>Cancel</Button>
-        <Button variant="filled" disabled={!changed() || busy()} onPress={() => void submit()}>
-          {busy() ? 'Saving…' : clears() ? 'Remove all access' : 'Save'}
-        </Button>
-      </>}
-    >
-      <p class="device-dialog__quiet">
-        {`These agents and teams can use the ${nounOf(props.device)} whenever you plug it in and share it, until you remove them.`}
-      </p>
-      <Show when={failure()}>
-        <div role="alert" data-access-failed><Banner color="error">Could not load who can use this {nounOf(props.device)}. {failure()}</Banner></div>
-        <div><Button onPress={loadSaved}>Try again</Button></div>
-      </Show>
-      <Show when={saved().state === 'loading'}><p class="device-dialog__quiet" aria-live="polite">Loading who can use this {nounOf(props.device)}…</p></Show>
-      <Show when={saved().state === 'ready'}>
-        <div class="device-dialog__group">
-          <div class="device-access__heading">
-            <span class="device-dialog__label" tabindex="-1" ref={(el: HTMLElement) => { heading = el; }}>
-              Allowed agents & teams{draft().length ? ` (${draft().length})` : ''}
-            </span>
-            <Show when={draft().length > 1}>
-              <Button disabled={busy()} onPress={() => drop(() => { setError(''); setDraft([]); })}>Remove all</Button>
-            </Show>
-          </div>
-          <Show when={draft().length} fallback={<p class="device-dialog__quiet">None. Add them below.</p>}>
-            <div class="device-access__allowed" data-access-allowed>
-              <ActionList
-                label="Allowed agents and teams" items={allowed()} caption={about} action={() => 'Remove'} disabled={() => busy()}
-                onAction={(g) => drop(() => toggle(g))}
-              />
-            </div>
-          </Show>
-          <p class="device-dialog__quiet" aria-live="polite" data-access-summary>{summary()}</p>
-        </div>
-        <div class="device-dialog__group">
-          <span class="device-dialog__label">Add</span>
-          <Segments
-            label="Add" size="md" value={kind()} onChange={(k) => setKind(k as Kind)}
-            options={[{ value: 'agent', label: 'Agents' }, { value: 'team', label: 'Teams' }]}
-          />
-          <Search
-            label={all().length ? `Search ${all().length.toLocaleString()} ${NOUN[kind()][1]}` : `Search ${NOUN[kind()][1]}`}
-            onInput={setText}
-          />
-          <div class="device-access__results" data-access-results>
-            <Show
-              when={!listFailure()}
-              fallback={<>
-                <Banner color="error">Could not load the {NOUN[kind()][1]}. {listFailure()}</Banner>
-                <div><Button onPress={() => loadList(kind())}>Try again</Button></div>
-              </>}
-            >
-              <ActionList
-                label={kind() === 'agent' ? 'Agents' : 'Teams'} items={found().slice(0, SHOWN)} caption={(g) => g.about || g.id}
-                action={(g) => (isChosen(g) ? 'Remove' : 'Add')} disabled={(g) => busy() || (full() && !isChosen(g))} onAction={toggle}
-              />
-              <p class="device-dialog__quiet" aria-live="polite" data-access-count>{count()}</p>
-            </Show>
-          </div>
-        </div>
-      </Show>
-      <Show when={error()}><div role="alert" data-access-error><Banner color="error">Could not save. {error()}</Banner></div></Show>
-    </Frame>
-  );
-};
-
-/** `active`: Settings is showing. The list is read again each time it opens. */
-export const DeviceAccessRow: Component<{ device: DeviceBridgeDevice; active: boolean; signedIn: boolean }> = (props) => {
-  const [grants, setGrants] = createSignal<Loaded<Grantee[]>>({ state: 'loading' });
-  const [editing, setEditing] = createSignal(false);
-  /** Counts up when names arrive, so that the caption uses them. */
-  const [named, setNamed] = createSignal(0);
-  let latest = 0;
-  onCleanup(() => { latest = -1; });
-
-  function show(value: Grantee[]) {
-    if (latest < 0) return;
-    // A slower read must not bring back an older list.
-    latest += 1;
-    setGrants({ state: 'ready', value });
-    if (value.some((g) => !knowsGrantee(g))) void learnNames().then(() => { if (latest >= 0) setNamed((n) => n + 1); });
+  /** Why a tab has no rows, if it has none. */
+  function none(t: Tab): string {
+    if (allowed().state === 'loading') return `Loading who can use this ${nounOf(props.device)}…`;
+    if (t !== 'allowed' && lists()[t].state === 'loading') return `Loading ${NOUN[t]}…`;
+    if (found[t]().length) return '';
+    if (queries()[t].trim() && entries[t]().length) return `No ${t === 'allowed' ? 'agents or teams' : NOUN[t]} match.`;
+    if (t === 'allowed') return `None. Only you can use this ${nounOf(props.device)}.`;
+    return ready(t).length ? `No more ${NOUN[t]} to add.` : `There are no ${NOUN[t]}.`;
   }
-  createEffect(
-    () => props.active && props.signedIn && `${props.device.kind}/${props.device.serial}`,
-    (wanted) => {
-      if (!wanted) return;
-      const mine = ++latest;
-      loadGrants(props.device).then(
-        (value) => { if (mine === latest) show(value); },
-        (e) => { if (mine === latest) setGrants({ state: 'failed', message: reason(e) }); },
-      );
-    },
-  );
-
-  const caption = () => {
-    named();
-    if (!props.signedIn) return 'Sign in to the Fort to see and change them.';
-    const g = grants();
-    if (g.state === 'loading') return 'Loading…';
-    return g.state === 'failed' ? `Could not load them. ${g.message}` : grantsCaption(g.value, props.device);
+  const failure = (t: Tab): { text: string; retry: () => void } | undefined => {
+    const a = allowed();
+    if (a.state === 'failed') return { text: `Could not load who can use this ${nounOf(props.device)}. ${a.message}`, retry: loadAllowed };
+    if (t === 'allowed') return undefined;
+    const l = lists()[t];
+    return l.state === 'failed' ? { text: `Could not load the ${NOUN[t]}. ${l.message}`, retry: () => loadList(t) } : undefined;
   };
 
-  return (
-    <>
-      <void-row class="device-bridge__phone device-access__row" data-device-access={props.device.local_id}>
-        <void-row-text>
-          <span>Allowed agents & teams</span>
-          <span data-void-type="caption" data-device-access-caption>{caption()}</span>
-        </void-row-text>
-        <void-actions>
-          <Button
-            disabled={!props.signedIn}
-            label={`Edit access to ${props.device.label}`}
-            onPress={() => setEditing(true)}
+  const Pane: Component<{ tab: Tab }> = (p) => {
+    const t = p.tab;
+    const [limit, setLimit] = createSignal(ROWS);
+    let list: HTMLElement | undefined;
+    // Another search begins at its top again.
+    createEffect(() => queries()[t], () => { setLimit(ROWS); if (list) list.scrollTop = 0; });
+    return (
+      <div class="who-dialog__pane" data-access-pane={t}>
+        <Show when={t === 'allowed'}><p class="who-dialog__term" data-access-term>{accessTerm(props.device)}</p></Show>
+        <Search
+          label={`Search ${number(entries[t]().length)} ${NOUN[t]}`}
+          onInput={(text) => setQueries((all) => ({ ...all, [t]: text }))}
+        />
+        <Show when={failure(t)}>
+          {(f) => (
+            <div role="alert" class="who-dialog__failure" data-access-failed>
+              <Banner color="error">{f().text}</Banner>
+              <div><Button onPress={() => f().retry()}>Try again</Button></div>
+            </div>
+          )}
+        </Show>
+        <Show when={!failure(t)}>
+          <div
+            class="who-dialog__list" role="group" aria-label={t === 'allowed' ? 'Allowed agents and teams' : t === 'agent' ? 'Agents' : 'Teams'}
+            ref={(el) => { list = el; }}
+            onScroll={(e) => {
+              const el = e.currentTarget;
+              if (limit() < found[t]().length && el.scrollHeight - el.scrollTop < 2 * el.clientHeight) setLimit((n) => n + ROWS);
+            }}
           >
-            Edit access…
-          </Button>
-        </void-actions>
-      </void-row>
-      <Show when={editing()}>
-        <DeviceAccessDialog device={props.device} onLoaded={show} onClose={() => setEditing(false)} />
-      </Show>
-    </>
+            <For each={found[t]().slice(0, limit())} keyed={granteeKey}>
+              {(g) => (
+                <div class="who-dialog__entry">
+                  <void-checkbox
+                    data-grantee={granteeKey(g())} prop:checked={ticked(t).has(granteeKey(g()))} prop:disabled={busy()}
+                    ref={voidOn('void-checkbox', 'void-change', (e) => tick(t, [g()], e.detail.checked))}
+                  >
+                    <void-row-text>
+                      <span class="who-dialog__name">{g().name}</span>
+                      <Show when={about(t, g())}><span data-void-type="caption">{about(t, g())}</span></Show>
+                    </void-row-text>
+                  </void-checkbox>
+                </div>
+              )}
+            </For>
+            <Show when={none(t)}><p class="who-dialog__none" aria-live="polite" data-access-none>{none(t)}</p></Show>
+          </div>
+        </Show>
+      </div>
+    );
+  };
+
+  const count = () => chosen(tab()).length;
+  const action = () => `${tab() === 'allowed' ? 'Remove' : 'Add'}${count() ? ` ${number(count())}` : ''}`;
+
+  return (
+    // In a portal, so that its events don't reach the Settings dialog.
+    <Portal>
+      <void-dialog
+        prop:open={true} size="lg" class="who-dialog"
+        ref={voidOn('void-dialog', 'void-close', (e) => { if (e.target === e.currentTarget) props.onClose(); })}
+      >
+        <void-dialog-title>Who can use {nameOf(props.device)}</void-dialog-title>
+        <void-dialog-body class="who-dialog__body">
+          <void-tabs
+            class="who-dialog__tabs" prop:value={tab()}
+            ref={voidOn('void-tabs', 'void-change', (e) => {
+              // The ticks fire void-change too, and it bubbles.
+              if (e.target !== e.currentTarget) return;
+              setError('');
+              setTab(e.detail.value as Tab);
+            })}
+          >
+            <void-tabs-list>
+              <void-tabs-trigger value="allowed">
+                Allowed <Show when={allowed().state === 'ready'}><span class="tab-count" data-access-count>{number(allowedNow().length)}</span></Show>
+              </void-tabs-trigger>
+              <void-tabs-trigger value="agent">Add agents</void-tabs-trigger>
+              <void-tabs-trigger value="team">Add teams</void-tabs-trigger>
+            </void-tabs-list>
+            <For each={TABS}>{(t) => <void-tabs-content value={t}><Pane tab={t} /></void-tabs-content>}</For>
+          </void-tabs>
+          <Show when={error()}><div role="alert" data-access-error><Banner color="error">Could not save. {error()}</Banner></div></Show>
+          <void-divider />
+        </void-dialog-body>
+        <void-dialog-actions class="who-dialog__actions">
+          <void-checkbox
+            data-access-all prop:checked={allFound()} prop:indeterminate={tickedFound() > 0 && !allFound()}
+            prop:disabled={busy() || !found[tab()]().length}
+            ref={voidOn('void-checkbox', 'void-change', () => tick(tab(), found[tab()](), !allFound()))}
+          >
+            Select all {number(found[tab()]().length)}
+          </void-checkbox>
+          {/* The dark scheme's caution is yellow with dark text. That of the light one is brown, and isn't wanted here (#scope#6294). */}
+          <void-button
+            data-theme={count() && tab() === 'allowed' ? 'dark' : undefined} data-access-save
+            variant={count() ? 'filled' : 'outline'} color={count() && tab() === 'allowed' ? 'caution' : 'default'}
+            prop:disabled={!count() || busy()}
+            ref={voidOn('void-button', 'void-click', () => void save())}
+          >
+            {action()}
+          </void-button>
+        </void-dialog-actions>
+      </void-dialog>
+    </Portal>
   );
 };

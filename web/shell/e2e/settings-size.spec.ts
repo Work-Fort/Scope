@@ -11,7 +11,7 @@ import { stackUpdates } from '../src/lib/local-stack.fixture';
 
 const SHOTS = process.env.SETTINGS_SIZE_SHOTS;
 const WEB_TABS = ['general', 'forts', 'notifications', 'theme', 'access', 'about'];
-const DESKTOP_TABS = ['general', 'forts', 'notifications', 'theme', 'access', 'local', 'about'];
+const DESKTOP_TABS = ['general', 'sharing', 'forts', 'notifications', 'theme', 'access', 'local', 'about'];
 
 // Headless Chromium hides scrollbars, and with them the jitter they cause.
 test.use({ launchOptions: { ignoreDefaultArgs: ['--hide-scrollbars'] } });
