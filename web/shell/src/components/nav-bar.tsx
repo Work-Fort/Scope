@@ -22,6 +22,7 @@ import NotificationBell from './notification-bell';
 import SettingsDialog, { type SettingsTab } from './settings-dialog';
 import { forceRefresh, hasUnsavedWork } from '../lib/force-refresh';
 import { voidOn } from '../lib/void-events';
+import MenuIcon from './menu-icon';
 import LeaveFortDialog from './leave-fort-dialog';
 
 const NavBar: Component<{ hasSidebar?: boolean }> = (props) => {
@@ -91,11 +92,7 @@ const NavBar: Component<{ hasSidebar?: boolean }> = (props) => {
     <void-dropdown-menu prop:align={handedness() === 'left' ? 'start' : 'end'}>
       <void-dropdown-menu-trigger>
         <void-button variant="ghost" aria-label="Menu">
-          <svg width="16" height="16" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
-            <line x1="1" y1="4" x2="17" y2="4" />
-            <line x1="1" y1="9" x2="17" y2="9" />
-            <line x1="1" y1="14" x2="17" y2="14" />
-          </svg>
+          <MenuIcon />
         </void-button>
       </void-dropdown-menu-trigger>
       <void-dropdown-menu-content>

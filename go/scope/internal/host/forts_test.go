@@ -298,6 +298,33 @@ func TestLocalFortStays(t *testing.T) {
 	}
 }
 
+// TestFortsNameTheirIssuer: the app's page tells by it who keeps the accounts of a fort.
+func TestFortsNameTheirIssuer(t *testing.T) {
+	a := launch(t, filepath.Join(t.TempDir(), "scope.db"))
+	added := a.add("No sign-in", "https://new.example.com")
+	const issuer = "https://auth.wfort.cc/realms/acme"
+	// Without a token: who signs people in is known to a signed-out fort too.
+	if err := a.db.UpsertOIDCSession(context.Background(), domain.OIDCSession{FortName: "acme", ServerURL: "https://fort.acme.com",
+		PylonURL: "https://fort.acme.com", IssuerURL: issuer, ClientID: "c", RedirectURI: system}); err != nil {
+		t.Fatal(err)
+	}
+	var all []map[string]any
+	if err := json.Unmarshal([]byte(a.want(200, "/api/forts")), &all); err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]any{}
+	for _, f := range all {
+		if v, there := f["oidc_issuer"]; there {
+			got[f["name"].(string)] = v
+		} else {
+			got[f["name"].(string)] = nil
+		}
+	}
+	if want := map[string]any{"acme": issuer, added: nil}; !reflect.DeepEqual(got, want) {
+		t.Errorf("issuers: %v, want %v", got, want)
+	}
+}
+
 // TestFortsShareNothing: what one fort sends and what is done with it never shows in another.
 func TestFortsShareNothing(t *testing.T) {
 	ctx := context.Background()

@@ -295,14 +295,22 @@ Enter this address in Play Console > App content > Data safety, as the account d
 
 ### In the app
 
-**Delete WorkFort Cloud account** opens the page in the system's browser. It is:
+**Delete WorkFort Cloud account** opens the page in the system's browser. It is only in
+**Settings > General**, where nobody presses it by accident. **Menu > Settings…** opens that also
+when signed out or while a fort loads: the menu is in the top bar, on the sign-in form, on the
+loading screen of a fort and in the fort picker.
 
-- under the sign-in form, also when nobody is signed in or the fort can't be reached
-- in the fort picker, and on the loading screen of a fort that takes long to answer
-- in **Settings > General**
+The app shows it only for WorkFort Cloud:
 
-The app doesn't check for a Cloud session first: finding the page needs no sign-in. The page
-itself asks people to sign in and confirm. Its address is fixed in the app
+- the fort's address is `https://<slug>.wfort.cc`, or
+- the fort's sign-in is at `https://auth.wfort.cc` or `https://oidc.workfort.app`, also when the
+  fort has a domain of its own. The app knows this once somebody has signed in to the fort.
+
+On the fort picker, one such fort in the list is enough. The app never shows it for self-hosted
+forts or Local WorkFort, or before a WorkFort Cloud fort was added: accounts there are up to the
+fort's administrator.
+
+Finding the page needs no Cloud session. The page itself asks people to sign in and confirm. Its address is fixed in the app
 (`web/shell/src/components/cloud-account-deletion.tsx`): it never comes from a fort, and
 carries no token, session or account identifier.
 
@@ -347,7 +355,8 @@ automated tests.
       created needs a way to delete it.
 - [ ] **System browser on a real device:** on a phone with the Play build,
       **Delete WorkFort Cloud account** opens the page in the system's browser, not inside
-      the app: from the sign-in page while signed out, with the fort down, and from Settings.
+      the app: from **Menu > Settings… > General** of a WorkFort Cloud fort, on the sign-in page while
+      signed out, with the fort down, and when signed in. A self-hosted fort doesn't have it there.
 - [ ] **Deletion without the app:** uninstall the app, then complete a deletion in the
       browser, including the export, hibernation or deletion of a fort by its only owner.
 - [ ] **Stuck deletions reach an operator:** a support case for a stuck deletion raises an

@@ -124,7 +124,7 @@ Without `start_oidc_login` in `capabilities`, the sign-in page has no manual for
 An app can have several forts and shows one at a time. In a browser there is one, that of the server's configuration, and none of this applies.
 
 - **Key and name.** A fort has a key, which is in every address and never changes, and a name (`label`) that the user can change. Show the name; without one of the user's it is the fort's address, or "Local WorkFort".
-- **`GET /api/forts`** lists them by name: `name` (the key), `label`, `signed_in`, `direct` (signed in by the app itself), `pylon` and `local`. It asks no fort anything, so it answers when one is down.
+- **`GET /api/forts`** lists them by name: `name` (the key), `label`, `signed_in`, `direct` (signed in by the app itself), `oidc_issuer` (of a fort with a sign-in), `pylon` and `local`. It asks no fort anything, so it answers when one is down.
 - **One is shown.** `switch_fort` says which. The page calls it before it asks for anything of that fort, and opens another fort with a new document, never within the page: the service UIs, drafts and badges of the earlier one end with it. The host then ends the earlier fort's `/ws/shell` and notification streams. It doesn't wait for a fort, so one that is down can be opened and left. The host opens the same fort at the next launch.
 - **`?fort=<key>`.** Requests without a fort in their path (`/api/notifications…`, `/api/preferences…`, `/ws/shell`) take it, so that a page can't read or change what is another fort's while the app switches. Without it they are for the fort that is shown. `/ws/shell` answers `409` for any other fort.
 - **`/forts/<key>/api/…` and `/forts/<key>/ws/…`** work for every fort that the user is signed in to. Each gets its own tokens only.

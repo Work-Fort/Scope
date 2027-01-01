@@ -19,7 +19,6 @@ import { fetchSignInMethods, startBrowserSignIn, takeSignInProblem, type SignInM
 import { forts, leave, loadForts } from '../lib/forts';
 import { UNENCRYPTED_TEXT, UNENCRYPTED_TITLE, fortUnencrypted, isUnencrypted } from '../lib/unencrypted-fort';
 import { voidOn } from '../lib/void-events';
-import { CloudAccountDeletionNote } from './cloud-account-deletion';
 
 interface SignInFormProps {
   fort: string;
@@ -686,8 +685,6 @@ const SignInForm: Component<SignInFormProps> = (props) => {
           </div>
         </Show>
       </Show>
-
-      <CloudAccountDeletionNote />
     </div>
   );
 };

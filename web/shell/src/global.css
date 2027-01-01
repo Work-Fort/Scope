@@ -955,7 +955,9 @@ void-nav-bar {
   border-radius: var(--void-radius-md);
   overflow: hidden;
 }
-.fort-bar > .app-launcher__fort { border-bottom: 0; }
+.fort-bar__top { display: flex; align-items: center; padding-inline-end: var(--void-space-sm); }
+.fort-bar__top > .app-launcher__fort { flex: 1; width: auto; min-width: 0; border-bottom: 0; }
+.fort-bar__top > void-dropdown-menu { flex: none; }
 .fort-bar__down {
   display: flex;
   align-items: center;
@@ -1371,10 +1373,21 @@ void-nav-bar {
   margin: 4rem auto;
   padding: var(--void-space-lg);
 }
+.fort-picker__header {
+  display: flex;
+  align-items: center;
+  gap: var(--void-space-sm);
+  margin-bottom: var(--void-space-md);
+}
+.fort-picker__header > void-dropdown-menu {
+  flex: none;
+  margin-inline-start: auto;
+}
 .fort-picker__title {
+  min-width: 0;
+  margin: 0;
   font-size: var(--void-text-xl);
   font-weight: var(--void-weight-semibold);
-  margin-bottom: var(--void-space-md);
 }
 .fort-picker__message {
   text-align: center;
@@ -1453,15 +1466,6 @@ void-nav-bar {
 }
 
 /* The link to the deletion page of WorkFort Cloud accounts */
-.cloud-account-deletion {
-  margin-top: var(--void-space-xl);
-  text-align: center;
-  font-size: var(--void-text-sm);
-  color: var(--void-color-text-secondary);
-}
-.cloud-account-deletion p {
-  margin: 0;
-}
 .cloud-account-deletion__link {
   display: inline-flex;
   align-items: center;
