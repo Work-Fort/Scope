@@ -57,6 +57,18 @@ type fakePrinter struct {
 	logins  int
 	uploads bytes.Buffer
 	tokens  []string
+	conns   accepted
+}
+
+// accepted are the connections whose access code a printer took. Mochi's own list has one
+// only some time after that, and a kick in between would miss it. The printer's mu guards it.
+type accepted []*mochi.Client
+
+func (a *accepted) stop() {
+	for _, c := range *a {
+		c.Stop(errors.New("gone"))
+	}
+	*a = nil
 }
 
 type loginHook struct {
@@ -69,11 +81,15 @@ func (h *loginHook) Provides(b byte) bool {
 	return b == mochi.OnConnectAuthenticate || b == mochi.OnACLCheck
 }
 func (h *loginHook) OnACLCheck(*mochi.Client, string, bool) bool { return true }
-func (h *loginHook) OnConnectAuthenticate(_ *mochi.Client, pk packets.Packet) bool {
+func (h *loginHook) OnConnectAuthenticate(c *mochi.Client, pk packets.Packet) bool {
 	h.p.mu.Lock()
 	defer h.p.mu.Unlock()
 	h.p.logins++
-	return string(pk.Connect.Password) == h.p.code
+	if string(pk.Connect.Password) != h.p.code {
+		return false
+	}
+	h.p.conns = append(h.p.conns, c)
+	return true
 }
 
 func newFakePrinter(t *testing.T) *fakePrinter {
@@ -180,13 +196,7 @@ func (p *fakePrinter) onRequest(_ *mochi.Client, _ packets.Subscription, pk pack
 }
 
 // kick ends the printer's connections.
-func (p *fakePrinter) kick() {
-	for _, c := range p.mqtt.Clients.GetAll() {
-		if !c.Net.Inline {
-			c.Stop(errors.New("gone"))
-		}
-	}
-}
+func (p *fakePrinter) kick() { p.set(p.conns.stop) }
 
 func (p *fakePrinter) set(f func()) { p.mu.Lock(); defer p.mu.Unlock(); f() }
 
@@ -482,4 +492,21 @@ func (r *rig) share(control bool, storage ...string) *fakeLink {
 func (r *rig) state(want State) {
 	r.t.Helper()
 	eventually(r.t, "the state "+string(want), func() bool { return r.Status().Printers[0].State == want })
+}
+
+// printerUp waits for the connection to the printer, whatever the fort says: state can have
+// the fort's refusal while the driver still connects.
+func (r *rig) printerUp() {
+	r.t.Helper()
+	eventually(r.t, "the connection to the printer", func() bool {
+		r.Bridge.mu.Lock()
+		l := r.lines[r.id]
+		r.Bridge.mu.Unlock()
+		if l == nil {
+			return false
+		}
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		return l.local == Connected
+	})
 }
