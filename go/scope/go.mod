@@ -6,8 +6,8 @@ require (
 	filippo.io/age v1.4.0
 	fyne.io/systray v1.12.2
 	github.com/Microsoft/go-winio v0.6.4
-	github.com/Work-Fort/Proto v0.196.0
-	github.com/Work-Fort/Replicator v0.0.0-20270101105255-8857d3a78561
+	github.com/Work-Fort/Proto v0.198.0
+	github.com/Work-Fort/Replicator v0.0.0-20270101125208-a84ddf587ff9
 	github.com/fxamacker/cbor/v2 v2.10.0
 	github.com/godbus/dbus/v5 v5.2.4
 	github.com/gorilla/websocket v1.5.3

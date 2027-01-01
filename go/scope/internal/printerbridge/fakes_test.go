@@ -418,7 +418,7 @@ func (r *rig) options() Options {
 				r.events = append(r.events, detail.(Status))
 			}
 		},
-		timing: timing{find: 200 * time.Millisecond, try: 3 * time.Second, retry: 20 * time.Millisecond, display: 50 * time.Millisecond, same: time.Hour, beat: 10 * time.Second, silence: 20 * time.Second,
+		timing: timing{find: 200 * time.Millisecond, listen: 200 * time.Millisecond, try: 3 * time.Second, retry: 20 * time.Millisecond, display: 50 * time.Millisecond, same: time.Hour, beat: 10 * time.Second, silence: 20 * time.Second,
 			minBackoff: 10 * time.Millisecond, maxBackoff: 50 * time.Millisecond, healthy: time.Hour, recheck: 20 * time.Millisecond},
 		driver: cc2.Config{ReconnectInterval: 20 * time.Millisecond, ProbeTimeout: 300 * time.Millisecond, MQTTPort: r.printer.mqttPort, HTTPPort: r.printer.uploadPort,
 			StatusRefresh: 100 * time.Millisecond, Discovery: cc2.DiscoverOptions{Port: r.printer.udpPort, Targets: []string{"127.0.0.1"}}}}

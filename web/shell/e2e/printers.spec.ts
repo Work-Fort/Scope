@@ -49,7 +49,7 @@ async function shot(page: Page, name: string): Promise<void> {
 /** As `printerHeights` in `go/scope/cmd/scope-desktop/printers.go`. */
 const HEIGHT: Record<string, number> = { add: 640, edit: 520, code: 340, reconnect: 400 };
 const CC2 = { model: 'Elegoo Centauri Carbon 2', driver: 'elegoo_cc2' };
-const WORKSHOP = { name: 'Workshop', driver: 'elegoo_cc2', fort_name: 'Home', allow_control: false, storage: [] };
+const WORKSHOP = { name: 'Workshop', ...CC2, fort_name: 'Home', allow_control: false, storage: [] };
 
 /** `answers` are what the app says to a code, one after the other; after them it never answers. */
 async function openWindow(page: Page, scheme: string, state: object, { found = [] as object[], answers = [] as string[] } = {}): Promise<string[]> {
@@ -83,7 +83,7 @@ const printer = (id: string, name: string, state: string, over: object = {}) => 
   id, name, model: 'Elegoo Centauri Carbon 2', shared: state !== 'off', allow_control: false, state,
   ...(state === 'off' ? {} : { fort: 'home', fort_name: 'Home' }), ...over,
 });
-/** Every state once. The last ones are of a maker that the app can't connect yet. */
+/** Every state once. */
 const PRINTERS = [
   printer('p1', 'Attic', 'connected'), printer('p2', 'Basement', 'connected', { allow_control: true }), printer('p3', 'Classroom 1', 'connecting'),
   printer('p4', 'Classroom 2', 'printer_offline'), printer('p5', 'Classroom 10', 'printer_access_code'),
@@ -244,7 +244,10 @@ test.describe('as wide as a phone', () => {
   });
 });
 
-const FOUND = [{ host: '192.0.2.7', name: 'Workshop', ...CC2 }, { host: '192.0.2.12', name: 'Office', ...CC2 }];
+const bambu = (model: string) => ({ model: `Bambu Lab ${model}`, driver: 'bambu_lan' });
+const FOUND = [
+  { host: '192.0.2.12', name: 'Office', ...bambu('P1S') }, { host: '192.0.2.15', name: 'Classroom 1', ...bambu('A1') }, { host: '192.0.2.7', name: 'Workshop', ...CC2 },
+];
 for (const [size, viewport] of [['', { width: 1440, height: 900 }], ['-narrow', { width: 390, height: 844 }]] as const) {
   test.describe(`the window of the app${size}`, () => {
     test.use({ viewport });
@@ -252,7 +255,11 @@ for (const [size, viewport] of [['', { width: 1440, height: 900 }], ['-narrow', 
     test('adds a printer', async ({ page }) => {
       const problems = await openWindow(page, 'dark', { task: 'add', printer: null }, { found: FOUND });
       await expect(page).toHaveTitle('3D Printers - WorkFort');
-      await page.getByRole('radio', { name: 'Elegoo Centauri Carbon 2' }).first().click();
+      await expect(page.getByRole('radio')).toHaveCount(3);
+      await page.getByRole('radio', { name: 'Bambu Lab P1S' }).click();
+      await expect(page.getByText('On the printer, open Settings, then WLAN. The code is under LAN Only Mode.')).toBeVisible();
+      await shot(page, `printers-add-found-bambu${size}-dark`);
+      await page.getByRole('radio', { name: 'Elegoo Centauri Carbon 2' }).click();
       await expect(page.getByRole('textbox', { name: 'Printer address' })).toHaveValue('192.0.2.7');
       await shot(page, `printers-add-found${size}-dark`);
       await page.getByRole('button', { name: 'Add printer' }).click();
@@ -292,6 +299,17 @@ for (const [size, viewport] of [['', { width: 1440, height: 900 }], ['-narrow', 
       await expect.poll(() => calls(page, 'printer_window_edit')).toEqual([
         { allow_control: true, storage: ['nonsense'] }, { allow_control: true, storage: ['10.0.0.5:9000'] },
       ]);
+      expect(problems).toEqual([]);
+    });
+
+    test('says that a Bambu Lab printer needs Developer Mode to print', async ({ page }) => {
+      const problems = await openWindow(page, 'dark', { task: 'edit', printer: { ...WORKSHOP, name: 'Office', ...bambu('P1S') } });
+      const note = page.getByText('This Bambu Lab printer needs Developer Mode for that. Turn it on at the printer. It then no longer connects to Bambu Cloud.');
+      await expect(page.getByRole('radio', { name: 'Watch only' })).toBeChecked();
+      await expect(note).toHaveCount(0);
+      await page.getByRole('radio', { name: 'Print and stop' }).click();
+      await expect(note).toBeVisible();
+      await shot(page, `printers-edit-bambu${size}-dark`);
       expect(problems).toEqual([]);
     });
 

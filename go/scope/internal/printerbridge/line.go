@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Work-Fort/Replicator/pkg/driver/cc2"
+	"github.com/Work-Fort/Replicator/pkg/driver"
 	"github.com/gorilla/websocket"
 
 	"github.com/Work-Fort/Scope/go/scope/internal/wire"
@@ -20,20 +20,23 @@ import (
 type line struct {
 	b      *Bridge
 	p      printer
-	driver *cc2.Driver // nil without an access code
+	driver device // nil without an access code
 	cancel context.CancelFunc
 	work   sync.WaitGroup
 
 	// wake has a value when there may be something to tell Replicator.
 	wake chan struct{}
 
+	asking  sync.Mutex // one askControl at a time, so that the last one counts
 	mu      sync.Mutex
 	control bool
 	storage []string
 	// live: a session may give commands. It is off before the session's commands are
 	// waited for, and the next session starts only after them, so that no command of an
 	// earlier one is ever written to the printer.
-	live      bool
+	live bool
+	// modeOff: the printer takes no command as its Developer Mode is off.
+	modeOff   bool
 	link      *wire.PrinterLink // the driver's last news
 	telemetry *wire.PrinterTelemetry
 	local     State // the printer's side: Connected, or why not
@@ -51,9 +54,7 @@ func (b *Bridge) newLine(ctx context.Context, p printer) *line {
 		l.local = PrinterCode
 		return l
 	}
-	c := b.o.driver
-	c.Host, c.PinnedSerial, c.AccessCode, c.ClientID, c.AllowControl = p.Host, p.Serial, code, p.ClientID, l.mayWrite
-	if l.driver, err = cc2.New(c); err != nil {
+	if l.driver, err = b.newDevice(p, code, 0, l.mayWrite); err != nil {
 		b.o.Log.Error("3D printers: a printer can't be connected", "printer_id", p.ID, "error", err)
 		l.local = PrinterOffline
 		return l
@@ -61,7 +62,7 @@ func (b *Bridge) newLine(ctx context.Context, p printer) *line {
 	l.link = l.driver.Link()
 	secret := func(s string) bool { return holds(s, p.Host, p.Serial, code, l.driver.Host()) }
 	l.work.Go(func() {
-		l.driver.Run(ctx, cc2.Handler{OnLink: l.onLink, OnTelemetry: func(t *wire.PrinterTelemetry) { l.onTelemetry(t, secret) }})
+		l.driver.Run(ctx, l.onLink, func(t *wire.PrinterTelemetry) { l.onTelemetry(t, secret) })
 	})
 	l.work.Go(func() { l.connect(ctx) })
 	return l
@@ -83,14 +84,30 @@ func (l *line) mayWrite() bool {
 
 func (l *line) setLive(on bool) {
 	l.mu.Lock()
-	defer l.mu.Unlock()
 	l.live = on
+	l.mu.Unlock()
+	if on { // without a session the fort's state counts
+		l.askControl()
+	}
+}
+
+// askControl has the page hear whether the printer's Developer Mode is in the way. The
+// driver tells its changes, but not when control or a session begins or ends.
+func (l *line) askControl() {
+	if l.driver == nil {
+		return
+	}
+	l.asking.Lock()
+	defer l.asking.Unlock()
+	off := wire.PrinterModeOff(l.driver.Link())
+	l.set(func() { l.modeOff = off })
 }
 
 func (l *line) setControl(on bool, storage []string) {
 	l.mu.Lock()
 	l.control, l.storage, l.untrusted = on, storage, false
 	l.mu.Unlock()
+	l.askControl()
 	l.news()
 }
 
@@ -127,10 +144,13 @@ func (l *line) stateLocked() State {
 			return s
 		}
 	}
-	if l.local == Connected && l.fort == Connected {
-		return Connected
+	switch {
+	case l.local != Connected || l.fort != Connected:
+		return Connecting
+	case l.control && l.modeOff: // nothing is wrong with one that is only watched
+		return DeveloperModeOff
 	}
-	return Connecting
+	return Connected
 }
 
 // bridgedLocked: the fort didn't refuse the printer, and has it from nobody else.
@@ -151,7 +171,7 @@ func (l *line) onLink(u *wire.PrinterLink, cause error) {
 	case wire.PrinterLinkUp(u):
 		state = Connected
 		l.b.moved(l.p.ID, l.driver.Host())
-	case errors.Is(cause, cc2.ErrSerialMismatch):
+	case reason == driver.CodeSerial:
 		state = PrinterChanged
 	case reason == "unauthorized":
 		state = PrinterCode
@@ -164,6 +184,7 @@ func (l *line) onLink(u *wire.PrinterLink, cause error) {
 		l.b.o.Log.Info("3D printers: no connection to a printer", "printer_id", l.p.ID, "reason", reason)
 	}
 	l.set(func() { l.link, l.local = u, state })
+	l.askControl()
 	l.news()
 }
 
@@ -176,11 +197,13 @@ func (l *line) onTelemetry(t *wire.PrinterTelemetry, secret func(string) bool) {
 }
 
 // now is what there is to tell Replicator. Whether control is allowed is the user's
-// choice, and not the driver's view of it, which has the session in it.
+// choice, and not the driver's view of it, which has the session in it. Whether the printer
+// takes control is the driver's to say, at this moment: Replicator offers none without it.
 func (l *line) now() (*wire.PrinterLink, *wire.PrinterTelemetry) {
+	u := l.driver.Link() // asks mayWrite, so not with mu held
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return &wire.PrinterLink{LocalLinkGen: l.link.GetLocalLinkGen(), Link: l.link.GetLink(), AllowControl: l.control}, l.telemetry
+	return wire.PrinterLinkWith(u, l.control), l.telemetry
 }
 
 // Replicator's own close codes, and those of Proxy.Dial for a refused request.

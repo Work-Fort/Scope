@@ -31,11 +31,18 @@ type printer struct {
 	// ID is random, and the fort's name for the printer for good.
 	ID   string `json:"id"`
 	Name string `json:"name"`
-	// Driver is the kind of printer.
+	// Driver is the kind of printer: driverCC2 or driverBambu.
 	Driver string `json:"driver"`
 	// Host is where the printer was last found.
 	Host   string `json:"host"`
 	Serial string `json:"serial"`
+	// Model is what a Bambu Lab printer announced itself as, if it did.
+	Model string `json:"model,omitempty"`
+	// CertSHA256 and SPKISHA256 are of the certificate that a Bambu Lab printer had when the
+	// user paired it, and of its key. Only what has that certificate gets the access code:
+	// the serial number in it proves nothing. ConnectAgain alone replaces them.
+	CertSHA256 string `json:"cert_sha256,omitempty"`
+	SPKISHA256 string `json:"spki_sha256,omitempty"`
 	// ClientID is this computer's place among the few that the printer has.
 	ClientID string `json:"client_id"`
 	Shared   bool   `json:"shared"`
@@ -47,17 +54,6 @@ type printer struct {
 	// user typed them.
 	Storage []string `json:"trusted_storage,omitempty"`
 }
-
-// kind is a sort of printer that the bridge has a driver for.
-type kind struct {
-	driver string // in the file, and for the texts of the windows
-	model  string // the maker and the model, for people
-}
-
-var elegooCC2 = kind{"elegoo_cc2", "Elegoo Centauri Carbon 2"}
-
-// kind: there is one so far.
-func (p printer) kind() kind { return elegooCC2 }
 
 type printerFile struct {
 	Version  int       `json:"version"`
