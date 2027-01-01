@@ -455,6 +455,19 @@ jobs:
           fi
           curl -fsS http://127.0.0.1:16100/THIRD-PARTY-NOTICES.txt | cmp - THIRD-PARTY-NOTICES.txt
           docker rm -f server
+          # The image has no shell to look with.
+          docker create --name files workfort-server:candidate
+          docker cp files:/usr/share/workfort/web-shell "$RUNNER_TEMP/web-shell"
+          docker rm files
+          test -s "$RUNNER_TEMP/web-shell/index.html"
+          diff -r "$RUNNER_TEMP/web-shell" web/shell/dist
+      - name: Web shell archive
+        run: |
+          set -euo pipefail
+          files="$(tar -tJf dist/go/workfort-web-shell.tar.xz)"
+          for file in index.html THIRD-PARTY-NOTICES.txt; do
+            grep -Fx "./$file" <<< "$files"
+          done
       - name: Compress
         run: |
           set -euo pipefail
@@ -468,6 +481,7 @@ jobs:
           name: release-server
           path: |
             dist/go/workfort-linux-*.xz
+            dist/go/workfort-web-shell.tar.xz
             dist/go/workfort-third-party-notices.txt
           if-no-files-found: error
           retention-days: 14
