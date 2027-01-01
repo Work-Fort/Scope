@@ -284,5 +284,6 @@ func TestCLIUsage(t *testing.T) {
 		t.Errorf("got %+v", out)
 	}
 	c.address = ""
-	c.run("USAGE", "snapshot")
+	t.Setenv("NEXUS_REMOTE_DEVICES_FILE", filepath.Join(t.TempDir(), "missing.json"))
+	c.run("NOT_CONNECTED", "snapshot")
 }

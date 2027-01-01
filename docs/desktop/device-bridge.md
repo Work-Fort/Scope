@@ -79,7 +79,9 @@ can't open the port.
 Browsers have the kind `browser` and are shared like phones
 (`go/scope/cmd/scope-desktop/browsers.go`). A stream speaks `workfort.scope.v1`
 (`browser_bridge.proto`) in binary Protobuf; in the VM, `scope-browser` is the other
-end. There are two sorts:
+end. Without `--endpoint` and `NEXUS_DEVICE_BROWSER` it reads on every run Nexus's list
+of what is lent to the VM (`remote_device_endpoints.proto`), so it also finds a browser
+that was lent after the VM started. It never chooses among several. There are two sorts:
 
 | | Isolated Chrome | Shared tab |
 |---|---|---|
