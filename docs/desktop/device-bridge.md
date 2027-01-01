@@ -11,8 +11,8 @@ bridge is not in the app: its USB side isn't written, and only the build tag
 
 - **Cluster (Nexus):** Scope keeps one outbound WebSocket to the fort's Nexus
   (`WS /v1/remote-devices/connect`, found through Pylon discovery,
-  authenticated with the Fort OIDC bearer). It registers the attached phones
-  (full list on connect and on every plug / unplug). Nexus leases a phone to a
+  authenticated with the Fort OIDC bearer) while a shared device is attached. It
+  registers the phones that the user shares (full list on connect and on every change). Nexus leases a phone to a
   VM or job and opens a byte stream over the socket; Scope claims the phone's
   ADB interface and relays the raw ADB bytes; the client's `CNXN` starts a
   fresh session without replugging. An open that takes over 4 seconds fails,
@@ -59,8 +59,8 @@ sequences (`testdata/lease_fence.json`, copied from
 
 ## Serial ports
 
-Attached serial ports are registered next to the phones, with the kind `serial`,
-and are shared the same way (`go/scope/cmd/scope-desktop/serialports.go`). A stream
+Serial ports that the user shares are registered next to the phones, with the kind
+`serial` (`go/scope/cmd/scope-desktop/serialports.go`). A stream
 is an RFC 2217 session (`go/scope/internal/serialbridge`): in the VM, for example
 pyserial's `rfc2217://<endpoint>`. The port is opened for Scope alone, for as long
 as the stream lasts.
@@ -140,8 +140,8 @@ which only the shell's own files run (`loopback.StartApproval`). `new_browser_th
 `new_browser_create` and `new_browser_close` exist there only, and one window makes one
 browser at most. The user chooses the websites, downloads, orders, and how long: until
 the browser closes, until a date (read by the computer's clock) or until it is removed.
-Permission to place orders lasts as long as the browser's own. The bridge then looks for
-devices at once (`Bridge.Rescan`), so the browser is in the list right away. An app that
+Permission to place orders lasts as long as the browser's own. The browser is
+then turned on (`Bridge.ShareBrowser`), and is in the list right away. An app that
 can't run an isolated Chrome doesn't offer the commands, and the buttons aren't there.
 "Create browser" is always enabled: a missing website or a date that isn't in the future
 is said at its field, and nothing is sent to the app.
@@ -236,50 +236,60 @@ own.
 
 Hive keeps the list under the phone's kind and hardware serial
 (`/v1/me/devices/{kind}/{serial}/grants`), not Nexus's device ID, so it stays
-when the phone is unplugged and can be changed while it isn't shared. Saving
+when the phone is unplugged. Settings shows it while the phone's switch is on. Saving
 replaces the whole list (`PUT`, at most 256 entries), or removes it when it is
 empty (`DELETE`). The code is in `web/shell/src/lib/device-grants.ts` and
 `web/shell/src/components/device-access.tsx`.
 
-## Kill-switch
+## What is shared
 
-Settings > General has three kinds of switches (`switches.go`). All are on by
-default, and none changes who may use a device:
+Nothing is shared until the user turns it on (`switches.go`). There are two kinds of
+switches, and none changes who may use a device:
 
-- **Share USB phones with the Fort** and **Share serial ports with the Fort** turn
-  all devices of that kind off at once: their streams are cut, they leave the list
-  that Nexus has (which ends their leases), and nobody looks for them. Without
-  phones the local listener stops too.
-- **The switch on a device's row** does the same for that phone, port or browser. It
-  is remembered while the switch of its kind is off.
-- The tray menu's "Turn Off Phone & Serial Sharing" turns off phones and serial ports.
+- **Share USB phones with the Fort** and **Share serial ports with the Fort** in
+  Settings > General are off at first. While one is off, nobody looks for devices of that
+  kind; turning it off cuts their streams and takes them out of the list that Nexus has,
+  which ends their leases. Without phones the local listener stops too. Turning one on
+  lists what is attached in Settings, and shares nothing by itself.
+- **The switch on a device's row** shares that phone, port or browser. It is off for each
+  device that is new, and is remembered while the switch of its kind is off or the
+  device isn't there.
 
-Browsers for agents only have the switch on their row, and don't depend on the others.
-A new one is on. The WebSocket closes when phones and serial ports are off and no
-browser is on.
+The tray menu's "Turn On / Turn Off Phone & Serial Sharing" turns the switches of phones
+and serial ports on or off together, not those of the devices.
+
+"New browser" and "Share this tab" share the browser that the user made or chose. That
+turns on `browsers_enabled`, which has no switch in Settings; when it was off, the other
+browsers stay off.
+
+The fort learns nothing about a device that isn't shared:
+
+- The WebSocket to Nexus is open only while a device that is there is shared. It closes
+  about a second after the last one is unplugged, and at once when that is turned off.
+- `register` lists the shared devices only.
+- Settings doesn't show who may use a device that is off, as it asks Hive for that by
+  the device's serial.
 
 The choices are in `device-bridge.json` in the app config directory:
 
 | Key | Meaning |
 |---|---|
-| `phones_enabled`, `serial_enabled` | The switch of each kind. Without one, `enabled` counts |
-| `disabled_devices` | The `local_id` of each device that is off. A port without an ID of its own (`session_only`) isn't saved, and is off until Scope quits |
-| `enabled` | The only switch of older versions. Now written as on only if both kinds are and no device is saved as off, so that an older version doesn't share what is off |
+| `version` | `2`. With a file of another version everything is off: before, what the user never chose was on |
+| `phones_enabled`, `serial_enabled`, `browsers_enabled` | The switch of each kind |
+| `enabled_devices` | The `local_id` of each device that is on. A port without an ID of its own and a shared tab (`session_only`) aren't saved, and are on until Scope quits |
+| `enabled` | The only switch of the first versions, always off so that they share nothing |
 
 There is one fort for all devices: the one that was shown when phones or serial
 ports were last turned on (`device-bridge-fort` in the same directory; at first
 `default`). Opening another fort changes nothing about that: turn sharing off and
 on there to move it, which cuts every connection to the earlier fort first, and
 moves the other kinds too. While nothing is shared, turning on a browser chooses the
-fort that is shown as well. Removing the fort turns off phones, serial ports and the
-browsers that are there, and the fort is `default` again.
+fort that is shown as well. Removing the fort turns off every switch, those of the devices
+too, and the fort is `default` again.
 
-A file of an older version with `enabled` off and without the newer keys also turns off
-the browsers that are there at the first start: that switch was for them too.
-
-Commands: `get_device_bridge_status`, `set_device_kind_enabled` (`kind`: `adb` or
-`serial`), `set_device_sharing_enabled` (`localId`), `set_device_bridge_enabled`
-(both kinds); event: `workfort://device-bridge-status`.
+Commands: `get_device_bridge_status`, `set_device_kind_enabled` (`kind`: `adb`,
+`serial` or `browser`), `set_device_sharing_enabled` (`localId`), `set_device_bridge_enabled`
+(phones and serial ports); event: `workfort://device-bridge-status`.
 
 ## When a phone can't be used
 

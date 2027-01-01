@@ -88,7 +88,8 @@ func (noPhones) Open(context.Context, string) (devicebridge.Link, error) {
 }
 func (noPhones) HeldByOther(string) (by devicebridge.Holder, held, known bool) { return }
 
-// newFort runs a device bridge with these browsers, connected to a Nexus.
+// newFort runs a device bridge with these browsers, which the user turned on, and a Nexus.
+// The bridge connects while there is a browser.
 func newFort(t *testing.T, b *browsers) *fort {
 	f := &fort{t: t, conns: make(chan *websocket.Conn, 1), frames: make(chan map[string]any, 100), streams: map[uint32]*agentConn{}}
 	f.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -98,18 +99,42 @@ func newFort(t *testing.T, b *browsers) *fort {
 	}))
 	t.Cleanup(f.server.Close)
 	bridge := devicebridge.New(devicebridge.Options{Nexus: f, Transport: noPhones{}, Browsers: b, ConfigDir: t.TempDir()})
+	share := func(localID string) {
+		if err := bridge.ShareBrowser(localID, false); err != nil {
+			t.Error(err)
+		}
+	}
+	devices, err := b.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range devices {
+		share(d.LocalID)
+	}
+	b.tabs.adding = func(id string) { share(devicebridge.BrowserLocalID(id)) }
 	ctx, stop := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { defer close(done); bridge.Run(ctx) }()
 	t.Cleanup(func() { stop(); within(t, done, "end of the bridge") })
-	f.ws = within(t, f.conns, "tunnel")
-	go f.read()
+	go func() {
+		for {
+			select {
+			case ws := <-f.conns:
+				f.write.Lock()
+				f.ws = ws
+				f.write.Unlock()
+				go f.read(ws)
+			case <-done:
+				return
+			}
+		}
+	}()
 	return f
 }
 
-func (f *fort) read() {
+func (f *fort) read(ws *websocket.Conn) {
 	for {
-		kind, data, err := f.ws.ReadMessage()
+		kind, data, err := ws.ReadMessage()
 		if err != nil {
 			return
 		}

@@ -22,6 +22,7 @@ const BRIDGE = {
   enabled: true,
   phones_enabled: true,
   serial_enabled: true,
+  browsers_enabled: true,
   connection: 'connected',
   error: null,
   local_listen: null,

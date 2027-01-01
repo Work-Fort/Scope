@@ -155,8 +155,11 @@ const DeviceBridgeSettings: Component<{ open?: boolean }> = (props) => {
 
   /** The user's own tab isn't removed here: they stop sharing it in Chrome. */
   const canRemove = (d: DeviceBridgeDevice) => !!d.browser && hostHas(REMOVE_BROWSER);
-  /** Nothing can be stored for a device without a lasting ID, nor for another fort here. */
-  const hasAccessRow = (d: DeviceBridgeDevice) => !elsewhere() && !d.session_only;
+  /**
+   * Nothing can be stored for a device without a lasting ID, nor for another fort here. The row
+   * asks the fort by the device's serial, which the fort must not learn while the device is off.
+   */
+  const hasAccessRow = (d: DeviceBridgeDevice) => d.enabled && !elsewhere() && !d.session_only;
 
   /** The browser that the warning is about. It stays after an answer, as its text shows until the window is gone. */
   const [removing, setRemoving] = createSignal<DeviceBridgeDevice | null>(null);

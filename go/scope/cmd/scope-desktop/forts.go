@@ -100,8 +100,8 @@ func (b *bridgeFort) load() {
 	}
 }
 
-// unshareRemoved turns off phones, serial ports and the browsers that are there when their
-// fort was removed: neither another fort of that name nor the default one gets them.
+// unshareRemoved turns off all devices when their fort was removed: neither another fort of
+// that name nor the default one gets them.
 func (a *app) unshareRemoved() {
 	if fort := a.bridgeFort.get(); fort == bridgeFortBefore || a.host.Has(a.ctx, fort) {
 		return
@@ -167,16 +167,36 @@ func (a *app) beforeNewBrowser() error {
 	return a.shareWithShown()
 }
 
+// shareTab turns on a tab that the user just shared in their browser. After an error the tab
+// is listed, but off.
+func (a *app) shareTab(id string) {
+	if a.beforeNewBrowser() == nil { // it logs its error
+		a.shareNew(id, false)
+	}
+}
+
+// shareIsolated turns on an isolated browser that the user just made, as shareTab does.
+func (a *app) shareIsolated(id string) { a.shareNew(id, true) }
+
+func (a *app) shareNew(id string, lasting bool) {
+	if err := a.bridge.ShareBrowser(devicebridge.BrowserLocalID(id), lasting); err != nil {
+		slog.Warn("device bridge: the new browser is not shared", "error", err)
+	}
+}
+
 // invokeBridge answers the page's commands about devices. Turning on phones or serial
 // ports shares with the fort that is shown, and so does a browser when nothing else is shared.
 func (a *app) invokeBridge(ctx context.Context, command string, args json.RawMessage) (any, error) {
 	var in struct {
 		Enabled bool   `json:"enabled"`
+		Kind    string `json:"kind"`
 		LocalID string `json:"localId"`
 	}
 	on := json.Unmarshal(args, &in) == nil && in.Enabled
-	browser := command == "set_device_sharing_enabled" && strings.HasPrefix(in.LocalID, devicebridge.BrowserLocalID(""))
-	if on && (command == "set_device_bridge_enabled" || command == "set_device_kind_enabled" || browser && !a.bridge.Shares()) {
+	browser := command == "set_device_sharing_enabled" && strings.HasPrefix(in.LocalID, devicebridge.BrowserLocalID("")) ||
+		command == "set_device_kind_enabled" && in.Kind == devicebridge.BrowserKind
+	others := command == "set_device_bridge_enabled" || command == "set_device_kind_enabled" && !browser
+	if on && (others || browser && !a.bridge.Shares()) {
 		if err := a.shareWithShown(); err != nil {
 			return nil, err
 		}

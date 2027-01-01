@@ -72,6 +72,7 @@ const base = (over: Partial<DeviceBridgeStatus> = {}): DeviceBridgeStatus => ({
   enabled: true,
   phones_enabled: true,
   serial_enabled: true,
+  browsers_enabled: true,
   connection: 'connected',
   error: null,
   devices: [],
@@ -323,7 +324,7 @@ describe('DeviceBridgeSettings', () => {
     expect(toggle('Share Pixel 8 with the Fort')!.checked).toBe(true);
   });
 
-  it('turns one device off and keeps who may use it in view', async () => {
+  it('turns one device off, and then doesn’t ask the fort who may use it', async () => {
     desktop.status = base({ devices: [used(), serial(), browser()] });
     await mount();
     const last = () => rowOf('usb:A')!.lastElementChild!;
@@ -334,11 +335,13 @@ describe('DeviceBridgeSettings', () => {
     expect(use()).toBe('Not shared');
     expect(last().localName).toBe('void-switch');
     expect(button('Disconnect Pixel 5')).toBeUndefined();
-    expect(button('Edit access to Pixel 5')!.disabled).toBeFalsy();
+    // The fort would learn its serial.
+    expect(document.querySelector('[data-device-access="usb:A"]')).toBeNull();
     await flip(false, 'Share CP2102 (ttyUSB0) with the Fort');
     expect(rowOf('serial:X')!.querySelector('[data-device-bridge-use]')!.textContent).toBe('Not shared');
     await flip(true, 'Share Pixel 5 with the Fort');
     expect(toggle('Share Pixel 5 with the Fort')!.checked).toBe(true);
+    expect(document.querySelector('[data-device-access="usb:A"]')).not.toBeNull();
   });
 
   it('turns one browser off and on, with phones and serial ports off', async () => {
@@ -358,7 +361,7 @@ describe('DeviceBridgeSettings', () => {
     expect([caption('browser:bgr_1'), caption('browser:bgr_2')]).toEqual(['Not shared', 'Ready']);
     // It can still be removed.
     expect(actions()).toEqual(['void-state', 'void-dropdown-menu']);
-    expect(button('Edit access to Isolated browser 1')!.disabled).toBeFalsy();
+    expect(button('Edit access to Isolated browser 1')).toBeUndefined();
     await flip(true, 'Share Isolated browser 1 with the Fort');
     expect(toggle('Share Isolated browser 1 with the Fort')!.checked).toBe(true);
     expect([toggle()!.checked, toggle(PORTS)!.checked]).toEqual([false, false]);
@@ -587,7 +590,7 @@ describe('DeviceBridgeSettings', () => {
     expect(desktop.takeBackLocalDevice).toHaveBeenCalledWith('usb:A');
     expect(desktop.takeBackDevice).not.toHaveBeenCalled();
     await local(pixel({ device_id: null, enabled: false }));
-    expect(buttons()).toEqual(['Edit access to Pixel 5']);
+    expect(buttons()).toEqual([]);
   });
 
   it('offers only local containers while the phone is shared with another fort', async () => {

@@ -31,7 +31,11 @@ func newSetup(t *testing.T) *setup {
 	}
 	s := &setup{grants: grants}
 	s.browserSetup = &browserSetup{grants: grants, now: time.Now, theme: func(context.Context) string { return "light" },
-		adding: func() error { return nil }, created: func() { s.created++ }, close: func() { s.closed++ }}
+		adding: func() error { return nil }, created: func(id string) {
+			if s.created++; id != s.grants.List()[0].ID {
+				t.Errorf("made %q", id)
+			}
+		}, close: func() { s.closed++ }}
 	return s
 }
 
