@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 /**
  * Settings > Sharing (desktop only): the phones, serial ports, browsers and tabs of this
- * computer that agents may use. Each kind has a switch for all of it and a list; each device
+ * computer that agents may use, and the 3D printers on its network (`sharing-printers.tsx`). Each kind has a switch for all of it and a list; each device
  * has who is using it, who can use it, and a switch of its own. In a narrow window these
  * are three pages, one behind the other.
  */
@@ -33,6 +33,7 @@ import {
   type DeviceBridgeRequest,
   type DeviceBridgeStatus,
   type OpenDeviceAccess,
+  type Printer,
 } from '../lib/mobile';
 import { createNarrow } from '../lib/narrow';
 import { fortName } from '../stores/services';
@@ -40,6 +41,8 @@ import { addToast } from '../stores/toasts';
 import { voidOn } from '../lib/void-events';
 import { DeviceAccessDialog, reason, type Loaded } from './device-access';
 import SettingsGroup from './settings-group';
+import { Chevron, Icon } from './sharing-icon';
+import { createPrinters, printerActions, PrinterIcon, PrinterList, PrinterPage, printersState, PRINTERS_TITLE } from './sharing-printers';
 
 /** The macOS app has no bridge yet, and doesn't offer its commands. */
 export const canShare = (): boolean => isDesktopApp() && hostHas('get_device_bridge_status');
@@ -82,15 +85,6 @@ const ICON: Record<Kind, () => JSX.Element> = {
   serial: () => <path d="M9 2.5v5M15 2.5v5M6 7.5h12v4a6 6 0 0 1-12 0zM12 17.5v4" />,
   browser: () => <><rect x="2.5" y="4" width="19" height="16" rx="2" /><path d="M2.5 9h19M6 6.5h.01" /></>,
 };
-const Icon: Component<{ children: JSX.Element }> = (props) => (
-  <svg
-    class="sharing__icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"
-    stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"
-  >
-    {props.children}
-  </svg>
-);
-const Chevron: Component = () => <Icon><path d="m9 5 7 7-7 7" /></Icon>;
 
 /** A list of devices. Those of a browser kind have two. */
 type ListKind = 'adb' | 'serial' | 'tab' | 'browser';
@@ -108,6 +102,8 @@ export interface SharingPage {
   back: () => void;
   /** Only an isolated browser can be removed here. */
   remove?: () => void;
+  /** What else its menu has. */
+  actions?: Array<{ value: string; label: string; run: () => void }>;
 }
 
 /** Devices in use first, then by name, so that "Browser 2" is before "Browser 10". */
@@ -130,7 +126,8 @@ const SharingSettings: Component<{
   /** Counts how often Settings was opened. */
   const [opening, setOpening] = createSignal(0);
 
-  const [kind, setKind] = createSignal<Kind>('adb');
+  const printers = createPrinters();
+  const [kind, setKind] = createSignal<Kind | 'printer'>('adb');
   const [list, setList] = createSignal<'tab' | 'browser'>('tab');
   /** In a narrow window: the kind is a page of its own, or a device of it is. */
   const [inside, setInside] = createSignal(false);
@@ -143,6 +140,7 @@ const SharingSettings: Component<{
   /** The devices are shared with another fort than the open one, whose agents and access rules these would be. */
   const elsewhere = () => Boolean(status()?.fort && fortName() && status()!.fort !== fortName());
   const signedIn = () => !!status() && status()!.connection !== 'no_session';
+  const printerOf = (id: string | null) => (kind() === 'printer' ? printers.all()?.find((p) => p.id === id) : undefined);
   const deviceOf = (id: string | null) => status()?.devices.find((d) => d.local_id === id);
 
   /** The order stays as it was when Settings opened, so that no row moves under the pointer. New devices come last. */
@@ -195,7 +193,8 @@ const SharingSettings: Component<{
     const d = deviceOf(page());
     if (narrow() && !inside()) return [];
     if (narrow() && d) return [d];
-    return kind() === 'browser' ? ofList(list()) : ofKind(kind());
+    const k = kind();
+    return k === 'printer' ? [] : k === 'browser' ? ofList(list()) : ofKind(k);
   };
   function readGrants(d: DeviceBridgeDevice) {
     const key = grantsKey(d);
@@ -266,7 +265,7 @@ const SharingSettings: Component<{
     },
   );
 
-  function showKind(k: Kind) {
+  function showKind(k: Kind | 'printer') {
     waiting = false;
     setKind(k);
     setPage(null);
@@ -504,7 +503,7 @@ const SharingSettings: Component<{
           >
             <div
               class={['sharing-list__scroll', 'sharing-list__table', { 'sharing-list__table--menu': p.list === 'browser', 'sharing-list__table--local': local(), 'sharing-list__table--failed': !allFailed() && shown().some((d) => whyNot(d)) }]}
-              role="table" aria-label={KIND[kind()].title}
+              role="table" aria-label={KIND[p.list === 'tab' ? 'browser' : p.list].title}
             >
               <Show when={shown().some(canEdit)}>
                 <div role="row" class="sharing-list__row sharing-list__head">
@@ -540,6 +539,10 @@ const SharingSettings: Component<{
     </Show>
   );
 
+  /** The kind of devices that shows, if it isn't the printers. */
+  const shownKind = (): Kind[] => { const k = kind(); return k === 'printer' ? [] : [k]; };
+  const Printers: Component = () => <PrinterList printers={printers} narrow={narrow()} onOpen={setPage} />;
+
   const Wide: Component = () => (
     <div class="sharing">
       <void-nav-links orientation="vertical" role="navigation" aria-label="Sharing" class="sharing__kinds">
@@ -552,9 +555,19 @@ const SharingSettings: Component<{
             </a>
           )}
         </For>
+        <Show when={printers.all()}>
+          {(all) => (
+            <a href="#sharing" aria-current={kind() === 'printer' ? 'page' : undefined} data-sharing-kind="printer" onClick={(e) => { e.preventDefault(); showKind('printer'); }}>
+              <Icon><PrinterIcon /></Icon>
+              {PRINTERS_TITLE}
+              <span class="sharing__count">{all().length}</span>
+            </a>
+          )}
+        </Show>
       </void-nav-links>
       <div class="sharing__main">
-        <For each={[kind()]}>
+        <Show when={kind() === 'printer'}><Printers /></Show>
+        <For each={shownKind()}>
           {(k) => (
             <>
               <div class="sharing__head">
@@ -600,6 +613,19 @@ const SharingSettings: Component<{
             </void-row>
           )}
         </For>
+        <Show when={printers.all()}>
+          {(all) => (
+            <void-row class="sharing__card" data-sharing-kind="printer">
+              <Icon><PrinterIcon /></Icon>
+              <void-row-text>
+                <button type="button" onClick={() => showKind('printer')}>{PRINTERS_TITLE}</button>
+                <Show when={printersState(all())}><span data-void-type="caption" class="sharing__state">{printersState(all())}</span></Show>
+              </void-row-text>
+              <span class="sharing__count">{all().length}</span>
+              <Chevron />
+            </void-row>
+          )}
+        </Show>
       </void-rows>
     </SettingsGroup>
   );
@@ -670,25 +696,39 @@ const SharingSettings: Component<{
   const Narrow: Component = () => (
     <div class="sharing sharing--narrow">
       <Show when={inside()} fallback={<KindCards />}>
-        <Show when={deviceOf(page())} fallback={<For each={[kind()]}>{(k) => <KindPage kind={k} />}</For>}>
-          {(d) => <DevicePage device={d()} />}
+        <Show
+          when={kind() === 'printer'}
+          fallback={
+            <Show when={deviceOf(page())} fallback={<For each={shownKind()}>{(k) => <KindPage kind={k} />}</For>}>
+              {(d) => <DevicePage device={d()} />}
+            </Show>
+          }
+        >
+          <Show when={printerOf(page())} fallback={<Printers />}>{(p) => <PrinterPage printer={p()} printers={printers} />}</Show>
         </Show>
       </Show>
     </div>
   );
 
   createEffect(
-    (): { title: string; device?: DeviceBridgeDevice } | null => {
+    (): { title: string; device?: DeviceBridgeDevice; printer?: Printer } | null => {
       if (!narrow() || !inside() || !status()) return null;
+      const k = kind();
+      if (k === 'printer') {
+        const printer = printerOf(page());
+        return { title: printer?.name ?? PRINTERS_TITLE, printer };
+      }
       const device = deviceOf(page());
-      return device ? { title: nameOf(device), device } : { title: KIND[kind()].title };
+      return device ? { title: nameOf(device), device } : { title: KIND[k].title };
     },
     (p) => {
       const device = p?.device;
+      const printer = p?.printer;
       props.onPage?.(p && {
         title: p.title,
-        back: () => { waiting = false; if (device) setPage(null); else setInside(false); },
+        back: () => { waiting = false; if (device || printer) setPage(null); else setInside(false); },
         remove: device && canRemove(device) ? () => askToRemove(device) : undefined,
+        actions: printer && printerActions(printer, printers),
       });
     },
   );
@@ -701,6 +741,7 @@ const SharingSettings: Component<{
           <DeviceAccessDialog device={d()} onLoaded={(value) => showGrants(grantsKey(d()), value)} onClose={() => setEditing(null)} />
         )}
       </Show>
+      <Show when={printers.all()}><printers.Dialog /></Show>
       <Show when={hostHas(REMOVE_BROWSER)}>
         <Portal>
           <void-dialog

@@ -86,6 +86,7 @@ and the desktop commands. Each part of the host lists its own:
 | `devicebridge` | `get_device_bridge_status`, `set_device_bridge_enabled`, `set_device_kind_enabled`, `set_device_sharing_enabled`, `lend_device`, `extend_device_loan`, `take_back_device`, `lend_device_locally`, `take_back_local_device` |
 | `local`, `local/apps` | `local_*`, `get_local_stack_updates`, `apply_local_stack_updates` |
 | `scope-desktop` | `new_browser_open`: shows the window to set up a browser for agents, and nothing else; `remove_browser` (`localId`): ends an isolated browser's permission and closes it ([Browsers](../desktop/device-bridge.md#browsers)). Only where the app can run one |
+| `scope-desktop` | `printers_status`; `printers_add`: shows the window to add a 3D printer, and nothing else; `printers_share` (`id`, `enabled`); `printers_edit`, `printers_code` and `printers_reconnect` (`id`): only show the window where the user chooses what the fort can do, enters a new access code, or trusts the printer that answers now; `printers_credentials` (`id`): as `printers_code`, for [a request of a service UI](#requests-of-service-uis), and refused unless this computer connects the printer to the fort that is shown and the user is signed in there; `printers_remove` (`id`). None of them gets or returns an address, a serial number or an access code ([3D printers](../desktop/printers.md)) |
 | `sudoapproval` | `sudo_approval_summary`, `sudo_approval_open`, `sudo_approval_can_sign`, `sudo_approval_open_device`, `sudo_approval_open_jobs`, `sudo_approval_chimed` |
 | `hardwarekey` (in `cmd/scope-desktop`) | `hardware_key_open` (`requestId`; `null`, opens the native window), `hardware_key_status` (`requestId`; one word). `certificate-renewal` is the renewal of the fort's [CA certificates](../hardware-key.md#renewing-ca-certificates) |
 | `carenewal` | `certificate_renewal_pins`: `[{ fort, name, issuer, imported, state, following, not_after }]`, the forts whose [CA certificates](../hardware-key.md#renewing-ca-certificates) can be renewed, as far as the app knows by itself. `state`: `installing`, `stopped` or `""`; `following`: the app waits for the end of the install; `not_after`: Unix seconds, left out until verified. `certificate_renewal_discover`: the same after asking every fort. `certificate_renewal_open` (`fort`, its address; `null`, opens the native windows). `certificate_renewal_import`: the user chooses a file with pins in the system's dialog and confirms it in a native window; the list, or `null` if they didn't. The event `workfort:certificate-renewal` says that the list may have changed |
@@ -148,6 +149,18 @@ Native code dispatches these on `window` as a `CustomEvent`:
 | `workfort:store-update` | as the answer of `android_store_update_check` | Android, Google Play builds: an update is downloaded and waits for a restart |
 | `workfort:sudo-approvals` | `{ open, notices }` | Android: the number of open `sudo` requests changed |
 | `workfort:android-back` | | Android: Back was pressed while `android_back_intercept` is on |
+
+### Requests of service UIs
+
+A service UI dispatches `workfort:open-printer-credentials` on `window` to let the user enter a new access code for a printer that a desktop app connects to the fort:
+
+```js
+const event = new CustomEvent('workfort:open-printer-credentials', { detail: { printerId }, cancelable: true });
+window.dispatchEvent(event);
+if (!event.defaultPrevented) showNote(); // a browser, a phone, or another computer's printer
+```
+
+`printerId` is Replicator's. When this app connects that printer to the fort that is shown, the shell calls `preventDefault()` and the app opens its own window; the code goes from there to the system's keychain. The event is only a request. The app checks the fort, the sign-in and the printer itself, and neither the event nor the page ever has a code.
 
 ## Settings
 

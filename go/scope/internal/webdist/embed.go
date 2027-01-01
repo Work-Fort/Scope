@@ -11,7 +11,7 @@ import (
 
 // The files are named so that a build without the shell or the notices fails.
 //
-//go:embed all:dist dist/index.html dist/sudo-approval.html dist/new-browser.html dist/browser-request.html dist/share-files.html dist/THIRD-PARTY-NOTICES.txt
+//go:embed all:dist dist/index.html dist/sudo-approval.html dist/new-browser.html dist/browser-request.html dist/share-files.html dist/printer.html dist/THIRD-PARTY-NOTICES.txt
 var files embed.FS
 
 var embedded = func() fs.FS {

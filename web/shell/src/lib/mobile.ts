@@ -1279,3 +1279,47 @@ export function installHostPage(): void {
   if (isAndroid()) installFileLinkHandler();
   else if (hostHas('start_media_download')) installFileLinkHandler(startMediaDownload);
 }
+
+/** How a 3D printer's connection is (`go/scope/internal/printerbridge`). */
+export type PrinterState =
+  | 'off' | 'connecting' | 'connected'
+  | 'printer_offline' | 'printer_access_code' | 'printer_busy' | 'printer_changed'
+  // For a maker whose printers only take commands in that mode. The Centauri Carbon 2 has none.
+  | 'developer_mode_off'
+  | 'fort_offline' | 'signed_out' | 'no_service' | 'not_allowed' | 'replaced';
+
+/** A 3D printer on the user's network. The app keeps its address and access code to itself. */
+export interface Printer {
+  id: string;
+  name: string;
+  /** The maker and the model. */
+  model: string;
+  shared: boolean;
+  allow_control: boolean;
+  state: PrinterState;
+  /** The fort it is shared with. */
+  fort?: string;
+  fort_name?: string;
+  /** The fort has it from this computer, as far as the app knows: not from another one, and it didn't refuse it. */
+  bridged?: boolean;
+  /** The last file was on the user's own network, at an address they have not trusted. */
+  untrusted_storage?: boolean;
+}
+export interface PrintersStatus { printers: Printer[] }
+
+export const PRINTERS_STATUS = 'printers_status';
+export const PRINTERS_STATUS_EVENT = 'workfort://printers-status';
+
+export const getPrinters = (): Promise<PrintersStatus> => invokeHost(PRINTERS_STATUS);
+/** Opens the app's window to add one (`src/printer`). */
+export const openAddPrinter = (): Promise<PrintersStatus> => invokeHost('printers_add');
+/** On shares it with the fort that is open, read-only. Off closes its connections at once. */
+export const sharePrinter = (id: string, enabled: boolean): Promise<PrintersStatus> => invokeHost('printers_share', { id, enabled });
+/** These only open the app's window, where the user decides: what the fort can do, a new access code, or to trust another printer. */
+export const openEditPrinter = (id: string): Promise<PrintersStatus> => invokeHost('printers_edit', { id });
+export const openPrinterCode = (id: string): Promise<PrintersStatus> => invokeHost('printers_code', { id });
+/** As `openPrinterCode`, for a request of the fort's own interface (`printer-credentials.ts`): the app checks that the printer is that fort's. */
+export const PRINTERS_CREDENTIALS = 'printers_credentials';
+export const openPrinterCredentials = (id: string): Promise<PrintersStatus> => invokeHost(PRINTERS_CREDENTIALS, { id });
+export const openReconnectPrinter = (id: string): Promise<PrintersStatus> => invokeHost('printers_reconnect', { id });
+export const removePrinter = (id: string): Promise<PrintersStatus> => invokeHost('printers_remove', { id });

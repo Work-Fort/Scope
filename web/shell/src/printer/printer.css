@@ -1,0 +1,119 @@
+.printer-window {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+.printer-window__header {
+  display: flex;
+  flex-direction: column;
+  gap: var(--void-space-1, 0.25rem);
+  padding: var(--void-space-4, 1rem) var(--void-space-6, 1.5rem);
+  border-bottom: 1px solid var(--void-color-border);
+}
+
+.printer-window__body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--void-space-4, 1rem);
+  padding: var(--void-space-6, 1.5rem);
+}
+
+.printer-window__body > *,
+.printer-window__header {
+  flex-shrink: 0;
+}
+
+.printer-window h1,
+.printer-window h2 {
+  margin: 0;
+  font-weight: var(--void-weight-semibold, 600);
+  overflow-wrap: anywhere;
+}
+
+.printer-window h1 {
+  font-size: var(--void-text-lg);
+}
+
+.printer-window h2 {
+  font-size: var(--void-text-sm);
+  font-weight: var(--void-weight-medium, 500);
+}
+
+.printer-window__found {
+  display: flex;
+  flex-direction: column;
+  gap: var(--void-space-2, 0.5rem);
+}
+
+.printer-window__choice {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--void-space-1, 0.25rem);
+}
+
+.printer-window__note,
+.printer-window__text {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.printer-window__note {
+  color: var(--void-color-text-secondary);
+}
+
+/* Under the label: the circle is 1.125rem, and the gap --void-space-2. */
+.printer-window__caption {
+  padding-inline-start: calc(1.125rem + var(--void-space-2, 0.5rem));
+  font-size: var(--void-text-sm);
+}
+
+.printer-window__code {
+  --void-font-sans: var(--void-font-mono);
+}
+
+.printer-window__warning {
+  color: var(--void-color-caution);
+}
+
+.printer-window__footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--void-space-2, 0.5rem);
+  padding: var(--void-space-4, 1rem) var(--void-space-6, 1.5rem);
+  border-top: 1px solid var(--void-color-border);
+}
+
+.printer-window__left {
+  margin-inline-end: auto;
+}
+
+.printer-window__failed {
+  margin: 0;
+  color: var(--void-color-error);
+}
+
+.printer-window__failed:empty {
+  display: none;
+}
+
+/* One field only: no lines. */
+.printer-window--compact > .printer-window__header {
+  padding-block: var(--void-space-6, 1.5rem) 0;
+  border-bottom: 0;
+}
+
+.printer-window--compact > .printer-window__body {
+  padding-block: var(--void-space-4, 1rem);
+}
+
+.printer-window--compact > .printer-window__footer {
+  padding-block: 0 var(--void-space-6, 1.5rem);
+  border-top: 0;
+}

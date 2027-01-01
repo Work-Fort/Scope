@@ -3,7 +3,7 @@ android-sdk = "latest"
 java = "21"
 node = "lts"
 "npm:pnpm" = "10"
-go = "1.26"
+go = "1.27"
 
 [env]
 BINARY_NAME = "workfort"

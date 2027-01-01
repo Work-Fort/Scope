@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"slices"
+	"strings"
 
 	"github.com/gorilla/websocket"
 
@@ -160,4 +161,20 @@ func (s *Server) AskPylon(ctx context.Context, fort, path string, asUser bool) (
 		}
 		return out, nil
 	}
+}
+
+// WSPath is the WebSocket of a fort's service that ends in suffix, as the service
+// advertises it, or "".
+func (s *Server) WSPath(ctx context.Context, fort, name, suffix string) string {
+	for _, svc := range s.services(ctx, fort) {
+		if svc.Name != name || svc.Hosted() {
+			continue
+		}
+		for _, p := range svc.WSPaths {
+			if strings.HasSuffix(p, suffix) {
+				return p
+			}
+		}
+	}
+	return ""
 }

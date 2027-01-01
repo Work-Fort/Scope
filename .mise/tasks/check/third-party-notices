@@ -88,7 +88,7 @@ function goModules() {
     }
   }
   const goroot = execFileSync('go', ['env', 'GOROOT'], { cwd, encoding: 'utf8' }).trim();
-  // Without a version: any Go of the 1.26 series may build a release.
+  // Without a version: any Go of the 1.27 series may build a release.
   found.set('Go standard library and runtime', new Set(licenseFiles(goroot)));
   return found;
 }

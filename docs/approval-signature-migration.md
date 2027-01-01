@@ -148,7 +148,7 @@ Only maintained, standard ones; no cryptography of our own. Checked on 2026-12-2
 | Where | P-384 | ML-DSA-87 |
 |---|---|---|
 | Rust | `ring` 0.17, already used | Not in `ring` 0.17. `aws-lc-rs` 1.20.0 has it in its stable interface, except for context strings. |
-| Go | Standard library | [`crypto/mldsa`](https://pkg.go.dev/crypto/mldsa) and `crypto/x509` [from Go 1.27](https://go.dev/doc/go1.27). This repository is on 1.26. |
+| Go | Standard library | [`crypto/mldsa`](https://pkg.go.dev/crypto/mldsa) and `crypto/x509` [from Go 1.27](https://go.dev/doc/go1.27). This repository is on 1.27. |
 | Android | Keystore; [StrongBox lists only P-256](https://developer.android.com/privacy-and-security/keystore) | [Keystore from API level 37](https://developer.android.com/reference/android/security/keystore/KeyProperties#KEY_ALGORITHM_ML_DSA_87). The app supports level 24 and is compiled against 36. Which phones do it in secure hardware is not verified. |
 
 So on phones with StrongBox, either new algorithm would probably mean leaving it. That is a real loss against someone

@@ -26,11 +26,11 @@ var (
 	// which joins the hardware key, its windows and the sign-in for the desktop command.
 	wiring = []string{"cmd", "internal/carenewal", "internal/native", "pkg/embed"}
 	// adapters are the providers. Only wiring imports them.
-	adapters = []string{"internal/browserbridge", "internal/discovery", "internal/notify", "internal/oidc", "internal/passport", "internal/proxy", "internal/serialbridge", "internal/store",
+	adapters = []string{"internal/browserbridge", "internal/discovery", "internal/notify", "internal/oidc", "internal/passport", "internal/printerbridge", "internal/proxy", "internal/serialbridge", "internal/store",
 		"internal/desktop", "internal/devicebridge", "internal/downloads", "internal/hardwarekey", "internal/local", "internal/nativemessaging", "internal/providersignin", "internal/sudoapproval", "internal/sudoapprover"}
 	// parts are the desktop's adapters. They get what they need as options, so one
 	// that approves or lends can be read by itself: none knows another.
-	parts = []string{"internal/browserbridge", "internal/desktop", "internal/devicebridge", "internal/downloads", "internal/hardwarekey", "internal/local", "internal/nativemessaging", "internal/providersignin", "internal/serialbridge", "internal/sudoapproval"}
+	parts = []string{"internal/browserbridge", "internal/desktop", "internal/devicebridge", "internal/downloads", "internal/hardwarekey", "internal/local", "internal/nativemessaging", "internal/printerbridge", "internal/providersignin", "internal/serialbridge", "internal/sudoapproval"}
 	// core must not reach an adapter or its tools, not even through another package.
 	core = []string{"internal/account", "internal/clock", "internal/domain", "internal/host", "internal/server", "internal/webview"}
 	// tools of the adapters: outgoing connections and the Proto messages.
@@ -40,6 +40,7 @@ var (
 		"internal/hardwarekey/screen/screentest"}
 
 	proto     = []string{"github.com/Work-Fort/Proto", "google.golang.org/protobuf", "github.com/golang/protobuf"}
+	drivers   = []string{"github.com/Work-Fort/Replicator"}
 	databases = []string{"database/sql", "github.com/jackc/pgx", "github.com/mattn/go-sqlite3", "modernc.org/sqlite"}
 )
 
@@ -88,6 +89,9 @@ func violations(files []file) (out []string) {
 			}
 			if within(i, proto) && !within(pkg, []string{"internal/wire"}) {
 				report(i, "only internal/wire knows Proto")
+			}
+			if within(i, drivers) && !within(pkg, []string{"internal/printerbridge"}) {
+				report(i, "only internal/printerbridge drives printers")
 			}
 			if within(i, databases) && !within(pkg, []string{"internal/store"}) {
 				report(i, "only internal/store knows databases")
@@ -258,6 +262,11 @@ func TestTheRulesBite(t *testing.T) {
 		{"internal/nativemessaging/a.go", "internal/browserbridge", true},
 		{"internal/devicebridge/a.go", "internal/browserbridge", true},
 		{"cmd/scope-desktop/a.go", "internal/browserbridge", false},
+		{"cmd/scope-desktop/a.go", "internal/printerbridge", false},
+		{"cmd/scope-desktop/a.go", "github.com/Work-Fort/Replicator/pkg/driver/cc2", true},
+		{"internal/printerbridge/a.go", "github.com/Work-Fort/Replicator/pkg/driver/cc2", false},
+		{"internal/printerbridge/a.go", "internal/local/stack", true},
+		{"internal/host/a.go", "internal/printerbridge", true},
 		{"cmd/scope-desktop/a.go", "internal/nativemessaging", false},
 		{"internal/hardwarekey/screen/a.go", "internal/hardwarekey/screen/screentest", true},
 		{"internal/local/apps/a.go", "internal/local/stack", false},

@@ -530,6 +530,46 @@ void-nav-bar {
   white-space: nowrap;
 }
 
+/* "Connect again" is the longest button here. */
+.sharing-list__table--printers {
+  --sharing-use: 8.5rem;
+}
+
+.printer__state {
+  display: flex;
+  min-width: 0;
+}
+
+.printer__model,
+.printer__fort {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.printer__model {
+  min-width: 0;
+}
+
+/* Another fort's name stays readable: the model makes room for it. */
+.printer__fort {
+  flex-shrink: 0;
+  max-width: 65%;
+  white-space: pre;
+}
+
+.printer__state [data-color='error'] {
+  color: var(--void-color-error);
+}
+
+.printer__state [data-color='caution'] {
+  color: var(--void-color-caution);
+}
+
+.printer__title {
+  overflow-wrap: anywhere;
+}
+
 .sharing--narrow {
   flex-direction: column;
   gap: var(--void-gap-inside);

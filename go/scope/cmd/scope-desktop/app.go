@@ -76,6 +76,7 @@ type app struct {
 	bridgeFort bridgeFort
 	review     review
 	newBrowser newBrowser
+	printers   printers
 	request    browserRequest
 	fileShare  fileShare
 
@@ -90,7 +91,7 @@ type app struct {
 func (a *app) route(commands []string, f invoke) {
 	for _, c := range commands {
 		if a.commands[c] != nil || slices.Contains(sudoapproval.ReviewCommands, c) || slices.Contains(newBrowserCommands, c) ||
-			slices.Contains(browserRequestCommands, c) || slices.Contains(shareFilesCommands, c) {
+			slices.Contains(browserRequestCommands, c) || slices.Contains(shareFilesCommands, c) || slices.Contains(printerWindowCommands, c) {
 			panic("command " + c + " can't be the main page's") // a mistake in this program
 		}
 		a.commands[c] = f
@@ -121,7 +122,7 @@ func (a *app) secondInstance(args []string) {
 func (a *app) start(launch *update.Launch) error {
 	a.ctx, a.cancel = context.WithCancel(context.Background())
 	a.commands = map[string]invoke{}
-	a.review, a.newBrowser = review{app: a}, newBrowser{app: a}
+	a.review, a.newBrowser, a.printers = review{app: a}, newBrowser{app: a}, printers{app: a}
 	a.request.init(a)
 	a.fileShare.init(a)
 	paths := stack.NewLocalPaths(a.at.config)
@@ -164,6 +165,7 @@ func (a *app) start(launch *update.Launch) error {
 		a.route(devicebridge.Commands, func(ctx context.Context, c string, args json.RawMessage) (any, error) {
 			return a.invokeBridge(ctx, c, args)
 		})
+		a.route(printerCommands, a.printers.invokeMain)
 	}
 	if hasIsolatedBrowsers {
 		a.route([]string{openNewBrowser}, a.newBrowser.invokeMain)
@@ -249,6 +251,7 @@ func (a *app) start(launch *update.Launch) error {
 			Fort:            func() (string, string) { f := a.bridgeFort.get(); return f, h.Label(a.ctx, f) },
 			RefreshServices: func(context.Context) { h.RefreshServices() }, OnStatus: func(devicebridge.Status) { a.desk.Refresh() }})
 		a.browsers.tabs.adding = a.shareTab
+		a.printers.init()
 	}
 	if err := a.startLocal(paths); err != nil {
 		h.Close()
@@ -342,6 +345,7 @@ func (a *app) open() error {
 	a.work.Go(func() { a.updates.Run(a.ctx) })
 	if a.bridge != nil {
 		a.work.Go(func() { a.bridge.Run(a.ctx) })
+		a.work.Go(func() { a.printers.bridge.Run(a.ctx) })
 	}
 	if a.browsers != nil && a.instance != nil {
 		if l, err := a.instance.Listen(browserChannel); err != nil {
@@ -394,6 +398,7 @@ func (a *app) stop() {
 	}
 	a.review.end()
 	a.newBrowser.end()
+	a.printers.end()
 	a.request.end()
 	a.fileShare.end()
 	if err := a.host.Close(); err != nil {

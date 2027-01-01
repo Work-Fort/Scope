@@ -6,7 +6,7 @@ set -euo pipefail
 source packaging/version.sh
 bash .mise/tasks/build/go-web
 [ $# -gt 0 ] || set -- arm64 x64
-export MACOSX_DEPLOYMENT_TARGET=12.0
+export MACOSX_DEPLOYMENT_TARGET=13.0
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 

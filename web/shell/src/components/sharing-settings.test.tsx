@@ -24,7 +24,7 @@ const desktop = vi.hoisted(() => ({
 vi.mock('../lib/mobile', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../lib/mobile')>()),
   isDesktopApp: () => desktop.isDesktop,
-  hostHas: (command: string) => (['new_browser_open', 'remove_browser'].includes(command) ? desktop.hasBrowsers : desktop.hasBridge),
+  hostHas: (command: string) => command !== 'printers_status' && (['new_browser_open', 'remove_browser'].includes(command) ? desktop.hasBrowsers : desktop.hasBridge),
   openNewBrowser: desktop.openNewBrowser,
   removeBrowser: desktop.removeBrowser,
   getDeviceBridgeStatus: desktop.getDeviceBridgeStatus,

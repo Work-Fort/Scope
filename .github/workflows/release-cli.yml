@@ -201,7 +201,7 @@ jobs:
           Ubuntu 24.04, unpack \`workfort-desktop-linux-amd64.tar.xz\` (or
           \`-arm64\`) and run \`sudo ./install.sh\`; its README.md lists what it needs.
 
-          ### macOS 12 or later (Apple Silicon / Intel)
+          ### macOS 13 or later (Apple Silicon / Intel)
           Download \`workfort-desktop-macos-arm64.dmg\` (Apple Silicon) or
           \`workfort-desktop-macos-x64.dmg\` (Intel), open it and drag WorkFort
           to Applications. Builds made without a Developer ID are only
