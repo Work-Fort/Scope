@@ -99,7 +99,9 @@ test('the list of forts and a fort say that they are loading too', async ({ page
   await expect(reload(page)).toHaveCount(0);
   await shot(page, 'fort-loading', info.project.name);
   await page.clock.fastForward(5_000);
-  await expect(page.getByRole('link', { name: 'Delete WorkFort Cloud account' })).toBeVisible();
+  await expect(reload(page)).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Menu', exact: true })).toBeVisible();
+  await expect(page.locator('a[data-cloud-account-deletion]')).toHaveCount(0);
   await shot(page, 'fort-loading-slow', info.project.name);
   await session.release();
   await services.release();

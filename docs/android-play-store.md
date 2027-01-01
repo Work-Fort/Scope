@@ -295,11 +295,10 @@ Enter this address in Play Console > App content > Data safety, as the account d
 
 ### In the app
 
-**Delete WorkFort Cloud account** opens the page in the system's browser. It is:
-
-- under the sign-in form, also when nobody is signed in or the fort can't be reached
-- in the fort picker, and on the loading screen of a fort that takes long to answer
-- in **Settings > General**
+**Delete WorkFort Cloud account** opens the page in the system's browser. It is only in
+**Menu > Settings > General**, where nobody presses it by accident. The menu is in the top bar, and
+also on the pages without one: the sign-in form, also when the fort can't be reached, the loading
+screen of a fort, and the fort picker.
 
 The app doesn't check for a Cloud session first: finding the page needs no sign-in. The page
 itself asks people to sign in and confirm. Its address is fixed in the app
@@ -347,7 +346,8 @@ automated tests.
       created needs a way to delete it.
 - [ ] **System browser on a real device:** on a phone with the Play build,
       **Delete WorkFort Cloud account** opens the page in the system's browser, not inside
-      the app: from the sign-in page while signed out, with the fort down, and from Settings.
+      the app: from **Menu > Settings > General** on the sign-in page while signed out, with the fort
+      down, and when signed in.
 - [ ] **Deletion without the app:** uninstall the app, then complete a deletion in the
       browser, including the export, hibernation or deletion of a fort by its only owner.
 - [ ] **Stuck deletions reach an operator:** a support case for a stuck deletion raises an

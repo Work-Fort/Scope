@@ -5,6 +5,7 @@ import App from '../app';
 import * as mobile from '../lib/mobile';
 import { resetLastLocationForTests } from '../lib/last-location';
 import { CloudAccountDeletionLink } from './cloud-account-deletion';
+import { SLOW_AFTER_MS } from './loading-view';
 import SettingsDialog from './settings-dialog';
 import SetupForm from './setup-form';
 import { enterNative, leaveNative } from '../lib/native.fixture';
@@ -42,6 +43,16 @@ describe('Delete WorkFort Cloud account', () => {
     link()!.dispatchEvent(event);
     return event;
   };
+  const tab = () => (document.querySelector('.settings-tabs > void-tabs') as HTMLElement & { value: string } | null)?.value;
+  /** Opens Settings from the menu; again when the page in front of the fort was just replaced by the next one. */
+  const openFromMenu = (item: 'settings' | 'about') =>
+    vi.waitFor(() => {
+      if (!tab()) {
+        document.querySelector(`void-dropdown-menu-item[value="${item}"]`)!
+          .dispatchEvent(new CustomEvent('void-select', { bubbles: true }));
+      }
+      expect(tab()).toBe(item === 'about' ? 'about' : 'general');
+    });
   const openApp = (path: string, api: (url: string) => Promise<Response>) => {
     vi.stubGlobal('WebSocket', FakeSocket);
     vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => api(String(input))));
@@ -65,40 +76,78 @@ describe('Delete WorkFort Cloud account', () => {
     vi.restoreAllMocks();
   });
 
+  const forts = (...names: string[]) => Response.json(names.map((name) => ({ name, local: true })));
+  const pages: [string, string, (url: string) => Promise<Response>, string][] = [
+    ['the sign-in page', '/forts/home', (url) =>
+      Promise.resolve(
+        url === '/api/forts' ? forts('home')
+          : url.endsWith('/api/services') ? Response.json({ fort: 'home', services: [], conflicts: [] })
+            : Response.json({ authenticated: false }),
+      ), 'h1'],
+    ['the sign-in page of a fort that is down', '/forts/down', () =>
+      Promise.reject(new TypeError('Failed to fetch')), '[data-action="retry-methods"]'],
+    ['the loading page of a fort', '/forts/hangs', (url) =>
+      url === '/api/forts' ? Promise.resolve(forts('hangs')) : new Promise(() => {}), '.fort-loading'],
+    ['the list of forts', '/', (url) =>
+      Promise.resolve(url === '/api/forts' ? forts('a', 'b') : new Response('{}', { status: 404 })), 'void-list-item'],
+    ['the picker without a fort', '/', (url) =>
+      Promise.resolve(url === '/api/forts' ? forts() : new Response('{}', { status: 404 })), '.fort-picker__message'],
+    ['the picker when the list of forts fails', '/', () =>
+      Promise.reject(new TypeError('Failed to fetch')), '.fort-picker__message'],
+  ];
+
+  describe.each(pages)('on %s', (_, path, api, there) => {
+    beforeEach(async () => {
+      openApp(path, api);
+      await vi.waitFor(() => expect(document.querySelector(there)).not.toBeNull());
+    });
+
+    it('is not on the page itself', () => {
+      expect(link()).toBeNull();
+      expect(document.body.textContent).not.toContain('Delete');
+    });
+
+    it('is behind Menu > Settings…', async () => {
+      expect(document.querySelectorAll('void-button[aria-label="Menu"]')).toHaveLength(1);
+      expect([...document.querySelectorAll('void-dropdown-menu-item')].map((el) => el.textContent)).toEqual(['Settings…', 'About…']);
+      await openFromMenu('settings');
+      expectLink();
+      expect(link()!.closest('void-tabs-content')!.getAttribute('value')).toBe('general');
+      document.querySelector('void-dialog.settings')!.dispatchEvent(new CustomEvent('void-close'));
+      await vi.waitFor(() => expect(link()).toBeNull());
+      await vi.waitFor(() => expect(document.querySelector(there)).not.toBeNull());
+    });
+
+    it('has About… in the menu too', async () => {
+      await openFromMenu('about');
+    });
+  });
+
+  it('stays away when a fort takes long to answer', async () => {
+    vi.useFakeTimers();
+    openApp('/forts/hangs', (url) =>
+      url === '/api/forts' ? Promise.resolve(Response.json([{ name: 'hangs', local: false }])) : new Promise(() => {}));
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(document.querySelector('.fort-loading .loading-view__text')!.textContent).toBe('Loading hangs…');
+    expect(link()).toBeNull();
+    await vi.advanceTimersByTimeAsync(SLOW_AFTER_MS);
+    expect(document.querySelector('.fort-loading')).not.toBeNull();
+    expect(link()).toBeNull();
+  });
+
+  it('the picker shows what changed in Settings once that closes', async () => {
+    let names = ['a', 'b'];
+    openApp('/', (url) =>
+      Promise.resolve(url === '/api/forts' ? forts(...names) : new Response('{}', { status: 404 })));
+    const listed = () => [...document.querySelectorAll('void-list-item')].map((el) => el.textContent);
+    await vi.waitFor(() => expect(listed()).toEqual(['a', 'b']));
+    await openFromMenu('settings');
+    names = ['b', 'c'];
+    document.querySelector('void-dialog.settings')!.dispatchEvent(new CustomEvent('void-close'));
+    await vi.waitFor(() => expect(listed()).toEqual(['b', 'c']));
+  });
+
   describe('is reachable', () => {
-    it('on the sign-in page of a fort that is down', async () => {
-      openApp('/forts/down', () => Promise.reject(new TypeError('Failed to fetch')));
-      await vi.waitFor(() => expect(document.querySelector('[data-action="retry-methods"]')).not.toBeNull());
-      expectLink();
-    });
-
-    it('while a fort does not answer', async () => {
-      vi.useFakeTimers();
-      openApp('/forts/hangs', (url) =>
-        url === '/api/forts' ? Promise.resolve(Response.json([{ name: 'hangs', local: false }])) : new Promise(() => {}));
-      await vi.advanceTimersByTimeAsync(1_000);
-      expect(document.querySelector('.fort-loading .loading-view__text')!.textContent).toBe('Loading hangs…');
-      expect(link()).toBeNull();
-      await vi.advanceTimersByTimeAsync(5_000);
-      expectLink();
-    });
-
-    it('not yet while the list of forts loads, which the page says', async () => {
-      openApp('/', () => new Promise(() => {}));
-      await vi.waitFor(() => expect(document.querySelector('.loading-view__text')?.textContent).toBe('Loading your forts…'));
-      expect(link()).toBeNull();
-    });
-
-    it.each([
-      ['in the list of forts', () => Promise.resolve(Response.json([{ name: 'a', local: true }, { name: 'b', local: true }]))],
-      ['without a fort', () => Promise.resolve(Response.json([]))],
-      ['when the list of forts fails', () => Promise.reject(new TypeError('Failed to fetch'))],
-    ])('%s', async (_, forts) => {
-      openApp('/', (url) => (url === '/api/forts' ? forts() : Promise.resolve(new Response('{}', { status: 404 }))));
-      await vi.waitFor(() => expect(link()).not.toBeNull());
-      expectLink();
-    });
-
     it('in Settings, apart from forts, plans and store subscriptions', () => {
       mount(() => <SettingsDialog open onClose={() => {}} />);
       expectLink();
@@ -117,7 +166,8 @@ describe('Delete WorkFort Cloud account', () => {
           ? Response.json({ fort: 'home', services: [], conflicts: [], passport_url: evil, account_deletion_url: evil })
           : Response.json({ authenticated: false, account_deletion_url: evil }),
       ));
-    await vi.waitFor(() => expect(link()).not.toBeNull());
+    await vi.waitFor(() => expect(document.querySelector('h1')?.textContent).toBe('Sign In'));
+    await openFromMenu('settings');
     expectLink();
     expect(document.body.innerHTML).not.toContain('evil.example');
   });

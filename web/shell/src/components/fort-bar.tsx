@@ -6,6 +6,7 @@ import { onOpenSettingsRequest } from '../stores/settings-request';
 import FortButton from './fort-button';
 import FortList from './fort-list';
 import LeaveFortDialog from './leave-fort-dialog';
+import PreShellMenu from './pre-shell-menu';
 import SettingsDialog, { type SettingsTab } from './settings-dialog';
 
 /** A fort that answers is past these pages by then, or waits for a sign-in. */
@@ -13,7 +14,7 @@ const CHECK_AFTER_MS = 1_500;
 
 /**
  * Above the pages in front of a fort (loading, sign-in, setup), which have no top bar:
- * which fort it is, and the way to the others. A fort that doesn't answer keeps nobody.
+ * which fort it is, the way to the others, and a menu with Settings. A fort that doesn't answer keeps nobody.
  */
 const FortBar: Component<{ fort: string; onRetry: () => void }> = (props) => {
   const [open, setOpen] = createSignal(false);
@@ -41,7 +42,10 @@ const FortBar: Component<{ fort: string; onRetry: () => void }> = (props) => {
       <Show
         when={open()}
         fallback={
-          <FortButton fort={props.fort} ref={(el) => (button = el)} onOpen={() => setOpen(true)} />
+          <div class="fort-bar__top">
+            <FortButton fort={props.fort} ref={(el) => (button = el)} onOpen={() => setOpen(true)} />
+            <PreShellMenu onOpen={setSettings} />
+          </div>
         }
       >
         <FortList current={props.fort} onBack={back} onDone={() => setOpen(false)} />

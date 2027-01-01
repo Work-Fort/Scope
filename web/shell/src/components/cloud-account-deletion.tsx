@@ -45,14 +45,6 @@ export const CloudAccountDeletionLink: Component<{ class?: string }> = (props) =
   );
 };
 
-/** The link with a short explanation, for the pages outside a signed-in fort. */
-export const CloudAccountDeletionNote: Component = () => (
-  <div class="cloud-account-deletion">
-    <CloudAccountDeletionLink class="cloud-account-deletion__link" />
-    <p>For WorkFort Cloud accounts only. Opens workfort.app in your browser.</p>
-  </div>
-);
-
 /** While a fort is asked for its services. One that is down can keep people here for long. */
 export const FortLoading: Component<{ fort: string }> = (props) => (
   <div class="fort-loading">
@@ -61,7 +53,6 @@ export const FortLoading: Component<{ fort: string }> = (props) => (
       compact
       // The bar above says then that the fort can't be reached, with "Try again".
       slowNotice={fortState(props.fort) !== 'unreachable'}
-      slowExtra={<CloudAccountDeletionNote />}
     />
   </div>
 );

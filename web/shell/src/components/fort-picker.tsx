@@ -1,4 +1,4 @@
-import { createMemo, createSignal, onSettled, Errored, Show, For, Loading, Switch, Match, type Component } from 'solid-js';
+import { createMemo, createSignal, onSettled, refresh, Errored, Show, For, Loading, Switch, Match, type Component } from 'solid-js';
 import { useNavigate } from '@solidjs/router';
 import { fetchForts, checkFortServices, type FortInfo } from '../lib/api';
 import { getOidcSession, isNativeApp, isDesktopApp, localWizardStateGet, peekPendingRoute } from '../lib/mobile';
@@ -10,7 +10,8 @@ import { voidOn } from '../lib/void-events';
 import LoadingView from './loading-view';
 import Redirect from './redirect';
 import OnboardingWizard from './onboarding-wizard';
-import { CloudAccountDeletionNote } from './cloud-account-deletion';
+import PreShellMenu from './pre-shell-menu';
+import SettingsDialog, { type SettingsTab } from './settings-dialog';
 
 /** Names of the Pylon forts that expose any service over plain HTTP. */
 async function httpWarningsFor(forts: FortInfo[]): Promise<Record<string, boolean>> {
@@ -62,17 +63,39 @@ export async function wizardNeeded(forts: readonly FortInfo[]): Promise<boolean>
   return false;
 }
 
+/**
+ * Above the picker, which has no top bar: its title, if any, and the menu with Settings,
+ * where forts can be added, renamed and removed.
+ */
+const PickerHeader: Component<{ title?: string; onSettingsClosed: () => void }> = (props) => {
+  const [settings, setSettings] = createSignal<SettingsTab | null>(null);
+  const close = () => {
+    setSettings(null);
+    props.onSettingsClosed();
+  };
+  return (
+    <div class="fort-picker__header">
+      <Show when={props.title}>{(title) => <h2 class="fort-picker__title">{title()}</h2>}</Show>
+      <PreShellMenu onOpen={setSettings} />
+      <Show when={settings()}>
+        {(tab) => <SettingsDialog open initialTab={tab()} onClose={close} />}
+      </Show>
+    </div>
+  );
+};
+
 /** The picker's page when there is no fort to pick. */
-const NoForts: Component<{ message: string }> = (props) => (
+const NoForts: Component<{ message: string; onSettingsClosed: () => void }> = (props) => (
   <div class="fort-picker">
+    <PickerHeader onSettingsClosed={props.onSettingsClosed} />
     <p class="fort-picker__message">{props.message}</p>
-    <CloudAccountDeletionNote />
   </div>
 );
 
 const FortPicker: Component = () => {
   const navigate = useNavigate();
   const forts = createMemo(() => fetchForts());
+  const reload = () => refresh(forts);
   // Never waited for: one fort that doesn't answer must not hold up the others.
   const [httpWarnings, setHttpWarnings] = createSignal<Record<string, boolean>>({});
   onSettled(() => {
@@ -85,9 +108,9 @@ const FortPicker: Component = () => {
   });
 
   return (
-    <Errored fallback={<NoForts message="The list of forts could not be loaded. Reload to try again." />}>
+    <Errored fallback={<NoForts message="The list of forts could not be loaded. Reload to try again." onSettingsClosed={reload} />}>
       <Loading fallback={<LoadingView label="your forts" compact />}>
-        <Switch fallback={<NoForts message="No forts configured." />}>
+        <Switch fallback={<NoForts message="No forts configured." onSettingsClosed={reload} />}>
           <Match when={wizard()}>
             <OnboardingWizard />
           </Match>
@@ -96,7 +119,7 @@ const FortPicker: Component = () => {
           </Match>
           <Match when={forts().length > 1}>
             <div class="fort-picker">
-              <h2 class="fort-picker__title">Select a Fort</h2>
+              <PickerHeader title="Select a Fort" onSettingsClosed={reload} />
               <void-list dividers aria-label="Select a Fort">
                 <For each={forts()}>
                   {(fort) => (
@@ -112,7 +135,6 @@ const FortPicker: Component = () => {
                   )}
                 </For>
               </void-list>
-              <CloudAccountDeletionNote />
             </div>
           </Match>
           <Match when={forts().length === 1}>

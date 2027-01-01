@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 /**
- * "Delete WorkFort Cloud account" is there without a session or a working fort,
- * and in Settings, and always opens the same page in the system browser.
+ * "Delete WorkFort Cloud account" is only in Settings, which the menu also opens
+ * without a session or a working fort, and always opens the same page in the system browser.
  */
 import { expect, test, type Page } from '@playwright/test';
 import { CHAT_PATH, FORT, ShellHarness } from './harness';
@@ -16,10 +16,23 @@ async function expectLink(page: Page): Promise<void> {
   await expect(link(page)).toHaveAttribute('rel', 'noopener noreferrer');
 }
 
+/** Nothing on the page itself; Settings has it, from the menu. */
+async function openInSettings(page: Page): Promise<void> {
+  const menu = page.getByRole('button', { name: 'Menu', exact: true });
+  await expect(menu).toBeInViewport({ ratio: 1 });
+  await expect(page.locator('a[data-cloud-account-deletion]')).toHaveCount(0);
+  await menu.click();
+  await expect(page.getByRole('menuitem')).toHaveText(['Settings…', 'About…']);
+  for (const item of await page.getByRole('menuitem').all()) await expect(item).toBeInViewport({ ratio: 1 });
+  await page.getByRole('menuitem', { name: 'Settings…' }).click();
+  await link(page).scrollIntoViewIfNeeded();
+  await expectLink(page);
+}
+
 const fortDown = (page: Page) =>
   page.route((url) => url.pathname.startsWith(`/forts/${FORT}/api/`), (route) => route.abort());
 
-test('browser: a fort that is down still offers the page, in a new tab', async ({ page, context }, info) => {
+test('browser: the sign-in page of a fort that is down has it in Settings, in a new tab', async ({ page, context }, info) => {
   await new ShellHarness(page, 'web').install();
   await fortDown(page);
   const asked: string[] = [];
@@ -29,8 +42,8 @@ test('browser: a fort that is down still offers the page, in a new tab', async (
   });
   await page.goto(`/forts/${FORT}/status`);
   await expect(page.locator('[data-action="retry-methods"]')).toBeVisible();
-  await expectLink(page);
   await page.screenshot({ path: info.outputPath('sign-in.png') });
+  await openInSettings(page);
 
   const [tab] = await Promise.all([context.waitForEvent('page'), link(page).click()]);
   await tab.waitForLoadState();
@@ -39,14 +52,17 @@ test('browser: a fort that is down still offers the page, in a new tab', async (
   expect(await tab.evaluate(() => [window.opener, document.referrer])).toEqual([null, '']);
 });
 
-test('browser: the fort picker offers the page', async ({ page }, info) => {
+test('browser: the fort picker has it in Settings, and the keyboard gets back to the menu', async ({ page }, info) => {
   await new ShellHarness(page, 'web').install();
   await page.route((url) => url.pathname === '/api/forts', (route) =>
     route.fulfill({ json: [{ name: 'alpha', local: true }, { name: 'beta', local: true }] }));
   await page.goto('/');
   await expect(page.locator('void-list-item')).toHaveCount(2);
-  await expectLink(page);
   await page.screenshot({ path: info.outputPath('picker.png') });
+  await openInSettings(page);
+  await page.keyboard.press('Escape');
+  await expect(link(page)).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Menu', exact: true })).toBeFocused();
 });
 
 test('desktop: Settings opens the page in the system browser', async ({ page }, info) => {
@@ -84,8 +100,8 @@ test('Android: signed out with the fort down, opens the page in the system brows
   });
   await page.goto(`/forts/${FORT}/status`);
   await expect(page.locator('void-input[name="fort_url"]')).toBeVisible();
-  await expectLink(page);
   await page.screenshot({ path: info.outputPath('sign-in-phone.png') });
+  await openInSettings(page);
   await link(page).click();
   await expect.poll(() => opened).toEqual([['open_external_url', { url: URL }]]);
   expect(context.pages()).toHaveLength(1);
