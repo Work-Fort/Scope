@@ -611,15 +611,22 @@ func TestForeignPage(t *testing.T) {
 	w := openWindow(t, Options{Title: "foreign", Page: loopback.Bootstrap{Origin: site.URL, Token: a.boot.Token}})
 	in.loaded(t)
 
+	// On Windows a request sometimes stalls for 5 s before WebView2 goes on with it. Wait
+	// for the real answer: a timeout would fail the script, pass as a refusal elsewhere,
+	// and leave a request on its way when we count the pokes.
+	const patient = ", 15000)" // less than ask waits
 	target := quote(a.boot.Origin)
 	for _, x := range []struct{ what, body, want string }{
-		{"fetch with the token", "return refused(() => soon(fetch(" + target + "+'/_host/invoke', {method: 'POST', body: '{\"command\":\"test_poke\"}', headers: {'X-Workfort-Loopback': host.token}})))", "refused"},
-		{"blind fetch", "await refused(() => soon(fetch(" + target + "+'/_host/invoke', {method: 'POST', mode: 'no-cors', credentials: 'include', body: '{\"command\":\"test_poke\"}'}))); return 'sent'", "sent"},
-		{"script", "return soon(new Promise(yes => { const s = document.createElement('script'); s.src = " + target + "+'/index.html'; s.onload = () => yes('loaded'); s.onerror = () => yes('refused'); document.head.append(s) }))", "refused"},
-		{"WebSocket with the token", "return refused(() => soon(new Promise((yes, no) => { const s = new WebSocket(" + target + ".replace('http', 'ws')+'/ws/shell', ['workfort-loopback', 'workfort-token.'+host.token]); s.onopen = yes; s.onerror = no })))", "refused"},
+		{"fetch with the token", "return refused(() => soon(fetch(" + target + "+'/_host/invoke', {method: 'POST', body: '{\"command\":\"test_poke\"}', headers: {'X-Workfort-Loopback': host.token}})" + patient + ")", "refused"},
+		{"blind fetch", "await refused(() => soon(fetch(" + target + "+'/_host/invoke', {method: 'POST', mode: 'no-cors', credentials: 'include', body: '{\"command\":\"test_poke\"}'})" + patient + "); return 'sent'", "sent"},
+		{"script", "return soon(new Promise(yes => { const s = document.createElement('script'); s.src = " + target + "+'/index.html'; s.onload = () => yes('loaded'); s.onerror = () => yes('refused'); document.head.append(s) })" + patient, "refused"},
+		{"WebSocket with the token", "return refused(() => soon(new Promise((yes, no) => { const s = new WebSocket(" + target + ".replace('http', 'ws')+'/ws/shell', ['workfort-loopback', 'workfort-token.'+host.token]); s.onopen = yes; s.onerror = no })" + patient + ")", "refused"},
 		{"frame", "const f = document.createElement('iframe'); f.src = " + target + "; document.body.append(f); await new Promise(r => setTimeout(r, 500)); return refused(() => f.contentWindow.document.title === 'test' ? 'the shell' : Promise.reject())", "refused"},
 	} {
-		if got := in.ask(t, w, x.body); got != x.want {
+		start := time.Now()
+		got := in.ask(t, w, x.body)
+		t.Logf("%s: %q after %v", x.what, got, time.Since(start).Round(time.Millisecond))
+		if got != x.want {
 			t.Errorf("%s: %q, want %q", x.what, got, x.want)
 		}
 	}
