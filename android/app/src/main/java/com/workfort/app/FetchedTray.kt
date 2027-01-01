@@ -10,7 +10,6 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import androidx.core.app.NotificationCompat
-import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 
 /**
@@ -87,7 +86,8 @@ object FetchedTray {
         if (!msg.body.isNullOrEmpty()) {
             builder.setContentText(msg.body).setStyle(NotificationCompat.BigTextStyle().bigText(msg.body))
         }
-        NotificationManagerCompat.from(context).notify(tag, id, builder.build())
+        MessageTray.group(context, builder, tier)
+        MessageTray.post(context, tag, id, builder.build())
     }
 
     /** Takes away what was read elsewhere, at this fort and account only. */
@@ -108,10 +108,11 @@ object FetchedTray {
             return
         }
         val source = FortNotificationStreams.source(key.fort, key.service)
-        for (n in shown) {
+        val gone = shown.filter { n ->
             val extras = n.notification.extras
             val own = if (n.tag == null) extras.getString(EXTRA_SOURCE) == source else n.tag == tag
-            if (own && which(extras)) NotificationManagerCompat.from(context).cancel(n.tag, n.id)
+            own && which(extras)
         }
+        MessageTray.cancel(context, gone.map { it.tag to it.id })
     }
 }

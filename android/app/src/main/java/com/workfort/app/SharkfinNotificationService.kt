@@ -1029,7 +1029,8 @@ class SharkfinNotificationService : Service() {
         if (!msg.channel.isNullOrEmpty() && msg.id > 0L) {
             recordPostedNotification(notifId, fort, streamService, msg.channel, msg.id)
         }
-        NotificationManagerCompat.from(this).notify(notifId, builder.build())
+        MessageTray.group(this, builder, tier)
+        MessageTray.post(this, null, notifId, builder.build())
     }
 
     private fun recordPostedNotification(notifId: Int, fort: String, service: String, channel: String, messageId: Long) {
@@ -1059,10 +1060,7 @@ class SharkfinNotificationService : Service() {
             }
         }
         if (toCancel.isEmpty()) return
-        val nm = NotificationManagerCompat.from(this)
-        for (id in toCancel) {
-            nm.cancel(id)
-        }
+        MessageTray.cancel(this, toCancel.map { null to it })
         Log.i(TAG, "Dismissed ${toCancel.size} notification(s) for $service channel=$channel up_to_id=$upToId")
     }
 
@@ -1072,8 +1070,7 @@ class SharkfinNotificationService : Service() {
         val gone = synchronized(postedLock) {
             postedNotifications.filter { it.fort == fort }.also { postedNotifications.removeAll(it) }
         }
-        val nm = NotificationManagerCompat.from(this)
-        gone.forEach { nm.cancel(it.notifId) }
+        MessageTray.cancel(this, gone.map { null to it.notifId })
     }
 
     private fun postSessionExpiredNotification() {
