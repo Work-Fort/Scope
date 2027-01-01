@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -52,7 +53,14 @@ func TestEmbeddedAndFlowWorkerLiveDesignHMR(t *testing.T) {
 		t.Errorf("%d sockets", n)
 	}
 	a.want("an update", "return until('update second')", "yes")
-	a.want("no camera for it", "return until('camera refused NotAllowedError')", "yes")
+	if runtime.GOOS == "windows" {
+		// Chromium looks for a camera before it looks at the policy, so without one, as in CI,
+		// any page gets NotFoundError. What the policy says doesn't depend on the computer.
+		a.want("no camera for it", "return until('camera policy false')", "yes")
+		a.want("no camera when it asks", "return Promise.race(['NotAllowedError', 'NotFoundError'].map(e => until('camera refused ' + e)))", "yes")
+	} else {
+		a.want("no camera for it", "return until('camera refused NotAllowedError')", "yes")
+	}
 	a.want("its origin", "return told.every(x => x.startsWith(preview.origin + ' ')) && preview.origin !== location.origin", "true")
 	a.want("the window stays, and so does its session", "return location.pathname + (await call('test_poke')).status", "/200")
 	if a.pokes.Load() != 1 {
