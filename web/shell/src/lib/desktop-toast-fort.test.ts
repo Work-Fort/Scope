@@ -11,6 +11,7 @@ afterEach(() => {
   leaveNative();
   resetFortsForTests();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 it.each([
@@ -18,6 +19,7 @@ it.each([
   ['several forts', [{ name: 'a', label: 'Acme' }, { name: 'b', label: 'B' }], 'Acme: #ops'],
 ])('a toast leads back to its fort, and names it when there are others (%s)', async (_, list, title) => {
   const shown: any[] = [];
+  vi.spyOn(document, 'hasFocus').mockReturnValue(false); // a focused window shows no toast
   enterNative((command, args) => void (command === 'show_desktop_notification' && shown.push(args)));
   vi.stubGlobal('fetch', vi.fn(async () => Response.json(list)));
   await loadForts();

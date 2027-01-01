@@ -19,25 +19,26 @@
     "@module-federation/runtime": "^2.9.7",
     "@noble/hashes": "2.5.1",
     "@solidjs/router": "^2.0.1",
-    "@solidjs/web": "^2.0.5",
+    "@solidjs/web": "^2.0.6",
     "@voidable/highlight": "0.82.1",
     "@voidable/theme": "0.82.1",
     "@voidable/ui": "0.82.1",
-    "@workfort/proto": "^0.196.0",
-    "@workfort/ui": "0.70.0",
-    "age-encryption": "0.3.1",
-    "solid-js": "^2.0.5"
+    "@workfort/proto": "^0.203.0",
+    "@workfort/ui": "0.80.0",
+    "age-encryption": "0.4.0",
+    "solid-js": "^2.0.6"
   },
   "devDependencies": {
-    "@module-federation/vite": "^1.26.1",
+    "@module-federation/vite": "^1.26.3",
     "@playwright/test": "^1.66.1",
     "@solidjs/vite-plugin": "^3.0.1",
-    "@types/node": "^22.20.8",
-    "@unocss/preset-wind": "^66.14.0",
-    "jsdom": "^26.1.0",
-    "typescript": "^5.7.0",
-    "unocss": "^66.14.0",
-    "vite": "^8.0.0",
+    "@types/node": "^26.6.12",
+    "@unocss/preset-wind": "^66.15.0",
+    "jsdom": "^31.3.0",
+    "typescript": "^7.1.2",
+    "typescript-6": "npm:typescript@^6.0.3",
+    "unocss": "^66.15.0",
+    "vite": "^8.4.6",
     "vitest": "^5.1.2"
   }
 }

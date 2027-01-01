@@ -4,7 +4,7 @@
 The image that Scope's web tests and screenshots run in as Nexus jobs, so that workers need no browsers and little
 memory. It has:
 
-- Node LTS and pnpm 10, installed by mise from `mise.toml`
+- Node LTS and pnpm 12, installed by mise from `mise.toml`
 - Playwright's Chromium and WebKit, in the version of `web/pnpm-lock.yaml`, with the system libraries and fonts that
   Playwright installs on Ubuntu 24.04
 - Inter and JetBrains Mono, the first choice of Voidable's theme, so that screenshots look as designed

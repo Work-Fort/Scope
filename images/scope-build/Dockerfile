@@ -8,8 +8,8 @@
 # system libraries and fonts as in ci.yml.
 FROM ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09
 
-ARG MISE_VERSION=2026.12.16
-ARG MISE_SHA256=18b1203efc742337a38bac69d0ad0e083ac1209c1f0f5ba63d69cce79d5cc3c5
+ARG MISE_VERSION=2026.12.23
+ARG MISE_SHA256=de056bf64d652e1c35b1454f1ac17f4eea1ca03338aa05ec25aaba031509291b
 
 # A Nexus pool job passes on only these; other settings are in mise.toml here.
 ENV HOME=/root \
@@ -31,7 +31,7 @@ COPY images/scope-build/mise.toml /etc/mise/config.toml
 
 WORKDIR /opt/scope-build
 
-# Node LTS and pnpm 10, as mise.toml says.
+# Node LTS and pnpm 12, as mise.toml says.
 COPY mise.toml ./
 RUN mise install \
  && node --version \

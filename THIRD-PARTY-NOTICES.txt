@@ -9,12 +9,12 @@ In the programs:
   Go standard library and runtime
   filippo.io/age v1.4.0
   filippo.io/hpke v0.4.0
-  fyne.io/systray v1.12.2
+  fyne.io/systray v1.12.3
   github.com/Microsoft/go-winio v0.6.4
-  github.com/Work-Fort/Proto v0.198.0
-  github.com/Work-Fort/Replicator v0.0.0-20270101125208-a84ddf587ff9
+  github.com/Work-Fort/Proto v0.203.0
+  github.com/Work-Fort/Replicator v0.0.0-20270101170136-a4e3afcc8e6a
   github.com/dustin/go-humanize v1.1.0
-  github.com/eclipse/paho.mqtt.golang v1.5.1
+  github.com/eclipse/paho.mqtt.golang v1.5.2
   github.com/fxamacker/cbor/v2 v2.10.0
   github.com/godbus/dbus/v5 v5.2.4
   github.com/google/uuid v1.6.0
@@ -25,7 +25,7 @@ In the programs:
   github.com/jackc/puddle/v2 v2.2.4
   github.com/mattn/go-isatty v0.0.24
   github.com/mattn/go-sqlite3 v1.14.55
-  github.com/ncruces/go-strftime v1.1.0
+  github.com/ncruces/go-strftime v1.3.0
   github.com/pelletier/go-toml/v2 v2.4.3
   github.com/qmuntal/stateless v1.8.0
   github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec
@@ -41,7 +41,7 @@ In the programs:
   google.golang.org/protobuf v1.36.12
   modernc.org/libc v1.80.2
   modernc.org/mathutil v1.7.1
-  modernc.org/memory v1.12.1
+  modernc.org/memory v1.13.2
   modernc.org/sqlite v1.64.0
 
 In the web interface:
@@ -54,26 +54,25 @@ In the web interface:
   @module-federation/runtime 2.9.7
   @module-federation/runtime-core 2.9.7
   @module-federation/sdk 2.9.7
-  @module-federation/vite 1.26.1
+  @module-federation/vite 1.26.3
   @noble/ciphers 2.5.0
-  @noble/curves 2.0.1
   @noble/curves 2.5.1
-  @noble/hashes 2.0.1
+  @noble/curves 2.5.2
   @noble/hashes 2.5.1
-  @noble/post-quantum 0.5.4
+  @noble/post-quantum 0.8.2
   @scure/base 2.5.1
   @shikijs/engine-javascript 4.8.2
   @shikijs/vscode-textmate 10.1.0
   @solidjs/router 2.0.1
-  @solidjs/signals 2.0.5
-  @solidjs/web 2.0.5
+  @solidjs/signals 2.0.6
+  @solidjs/web 2.0.6
   @voidable/highlight 0.82.1
   @voidable/theme 0.82.1
   @voidable/ui 0.82.1
   @workfort/proto 0.137.0
-  @workfort/proto 0.196.0
-  @workfort/ui 0.70.0
-  age-encryption 0.3.1
+  @workfort/proto 0.203.0
+  @workfort/ui 0.80.0
+  age-encryption 0.4.0
   lit 3.3.2
   lit-element 4.2.2
   lit-html 3.3.2
@@ -82,9 +81,9 @@ In the web interface:
   regex 6.1.0
   regex-recursion 6.0.2
   regex-utilities 2.3.0
-  rolldown 1.5.1
-  solid-js 2.0.5
-  vite 8.4.4
+  rolldown 1.6.0
+  solid-js 2.0.6
+  vite 8.4.6
 
 ================================================================================
 @bufbuild/protobuf 2.17.0
@@ -144,8 +143,8 @@ limitations under the License.
 ================================================================================
 @bufbuild/protobuf 2.17.0
 @workfort/proto 0.137.0
-@workfort/proto 0.196.0
-github.com/Work-Fort/Proto v0.198.0
+@workfort/proto 0.203.0
+github.com/Work-Fort/Proto v0.203.0
 --------------------------------------------------------------------------------
 
                                  Apache License
@@ -662,7 +661,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ================================================================================
-@module-federation/vite 1.26.1
+@module-federation/vite 1.26.3
 --------------------------------------------------------------------------------
 
 MIT License
@@ -715,9 +714,8 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ================================================================================
-@noble/curves 2.0.1
 @noble/curves 2.5.1
-@noble/hashes 2.0.1
+@noble/curves 2.5.2
 @noble/hashes 2.5.1
 @scure/base 2.5.1
 --------------------------------------------------------------------------------
@@ -745,7 +743,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ================================================================================
-@noble/post-quantum 0.5.4
+@noble/post-quantum 0.8.2
 --------------------------------------------------------------------------------
 
 The MIT License (MIT)
@@ -850,7 +848,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ================================================================================
-@solidjs/signals 2.0.5
+@solidjs/signals 2.0.6
 --------------------------------------------------------------------------------
 
 MIT License
@@ -876,8 +874,8 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ================================================================================
-@solidjs/web 2.0.5
-solid-js 2.0.5
+@solidjs/web 2.0.6
+solid-js 2.0.6
 --------------------------------------------------------------------------------
 
 MIT License
@@ -1568,7 +1566,7 @@ FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
 OTHER DEALINGS IN THE SOFTWARE.
 
 ================================================================================
-@workfort/ui 0.70.0
+@workfort/ui 0.80.0
 --------------------------------------------------------------------------------
 
 Apache License
@@ -1839,7 +1837,7 @@ rights granted to you under this License for this implementation of Go
 shall terminate as of the date such litigation is filed.
 
 ================================================================================
-age-encryption 0.3.1
+age-encryption 0.4.0
 --------------------------------------------------------------------------------
 
 Copyright 2023 The age Authors
@@ -1905,7 +1903,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ================================================================================
-fyne.io/systray v1.12.2
+fyne.io/systray v1.12.3
 --------------------------------------------------------------------------------
 
                                  Apache License
@@ -2137,7 +2135,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ================================================================================
-github.com/Work-Fort/Replicator v0.0.0-20270101125208-a84ddf587ff9
+github.com/Work-Fort/Replicator v0.0.0-20270101170136-a4e3afcc8e6a
 --------------------------------------------------------------------------------
 
                                  Apache License
@@ -2369,7 +2367,7 @@ SOFTWARE.
 <http://www.opensource.org/licenses/mit-license.php>
 
 ================================================================================
-github.com/eclipse/paho.mqtt.golang v1.5.1
+github.com/eclipse/paho.mqtt.golang v1.5.2
 --------------------------------------------------------------------------------
 
 # Notices for paho.mqtt.golang
@@ -2451,7 +2449,7 @@ possession, or use, and re-export of encryption software, to see if this is
 permitted.
 
 ================================================================================
-github.com/eclipse/paho.mqtt.golang v1.5.1
+github.com/eclipse/paho.mqtt.golang v1.5.2
 --------------------------------------------------------------------------------
 
 Eclipse Public License - v 2.0 (EPL-2.0)
@@ -3013,7 +3011,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ================================================================================
-github.com/ncruces/go-strftime v1.1.0
+github.com/ncruces/go-strftime v1.3.0
 --------------------------------------------------------------------------------
 
 MIT License
@@ -3680,7 +3678,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ================================================================================
-modernc.org/memory v1.12.1
+modernc.org/memory v1.13.2
 --------------------------------------------------------------------------------
 
 Copyright (c) 2009 The Go Authors. All rights reserved.
@@ -3712,7 +3710,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ================================================================================
-modernc.org/memory v1.12.1
+modernc.org/memory v1.13.2
 --------------------------------------------------------------------------------
 
 Copyright (c) 2011, Evan Shaw <edsrzf@gmail.com>
@@ -3741,7 +3739,7 @@ ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ================================================================================
-modernc.org/memory v1.12.1
+modernc.org/memory v1.13.2
 --------------------------------------------------------------------------------
 
 Copyright (c) 2017 The Memory Authors. All rights reserved.
@@ -3773,7 +3771,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ================================================================================
-modernc.org/memory v1.12.1
+modernc.org/memory v1.13.2
 --------------------------------------------------------------------------------
 
 https://commons.wikimedia.org/wiki/File:Memory_infra_logo.png
@@ -5590,7 +5588,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ================================================================================
-rolldown 1.5.1
+rolldown 1.6.0
 --------------------------------------------------------------------------------
 
 MIT License
@@ -5620,7 +5618,7 @@ end of terms and conditions
 The licenses of externally maintained libraries from which parts of the Software is derived are listed [here](https://github.com/rolldown/rolldown/blob/main/THIRD-PARTY-LICENSE).
 
 ================================================================================
-vite 8.4.4
+vite 8.4.6
 --------------------------------------------------------------------------------
 
 # Vite core license

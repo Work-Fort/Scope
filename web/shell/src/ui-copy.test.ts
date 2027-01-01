@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-import ts from 'typescript';
+import ts from 'typescript-6'; // TypeScript 7 has no JavaScript API
 import { describe, expect, it } from 'vitest';
 
 // User-facing copy has no em-dashes: use a period, comma or colon. Comments may have them.
