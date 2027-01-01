@@ -7,7 +7,7 @@
  */
 import { For, Show, createEffect, createMemo, createSignal, onSettled, type Component } from 'solid-js';
 import { Portal, type JSX } from '@solidjs/web';
-import { Button, MenuAction, MoreActions, Search } from '../access/parts';
+import { Banner, Button, MenuAction, MoreActions, Search } from '../access/parts';
 import { websites } from '../lib/browser-summary';
 import { grantsSummary, knowsGrantee, learnNames, loadGrants, type Grantee } from '../lib/device-grants';
 import {
@@ -193,7 +193,8 @@ const SharingSettings: Component<{
   }
   const seen = () => {
     const d = deviceOf(page());
-    if (narrow()) return inside() && d ? [d] : [];
+    if (narrow() && !inside()) return [];
+    if (narrow() && d) return [d];
     return kind() === 'browser' ? ofList(list()) : ofKind(kind());
   };
   function readGrants(d: DeviceBridgeDevice) {
@@ -378,7 +379,7 @@ const SharingSettings: Component<{
     <Show when={p.device.last_error}>
       {(error) => (
         <span data-void-type="caption" class="sharing__error" data-device-error={p.device.local_id}>
-          {p.short && p.device.busy ? 'Used by another program' : error()}
+          {!p.short ? error() : p.device.busy ? 'Used by another program' : 'Not available'}
         </span>
       )}
     </Show>
@@ -424,14 +425,15 @@ const SharingSettings: Component<{
     </Show>
   );
 
-  const WideRow: Component<{ device: DeviceBridgeDevice }> = (p) => (
+  /** `noAccess`: the list says for all of its devices that who can use them isn't known. */
+  const WideRow: Component<{ device: DeviceBridgeDevice; noAccess: boolean }> = (p) => (
     <div role="row" class="sharing-list__row" data-device={p.device.local_id}>
       <div role="cell" class="sharing-list__name">
         <span>{nameOf(p.device)}</span>
         <State device={p.device} />
         <LastError device={p.device} />
       </div>
-      <Show when={canEdit(p.device)} fallback={<><div role="cell" /><div role="cell" /></>}>
+      <Show when={canEdit(p.device) && !p.noAccess} fallback={<><div role="cell" /><div role="cell" /></>}>
         <div role="cell" class="sharing-list__who" title={whyNot(p.device)} data-device-who>{who(p.device)}</div>
         <div role="cell">
           <Show
@@ -473,6 +475,9 @@ const SharingSettings: Component<{
     const all = () => ofList(p.list);
     const shown = createMemo(() => filterBy(all(), query(), nameOf));
     const { many, none } = LIST[p.list];
+    /** Also those that the search leaves out, so that the line stays while someone types. */
+    const asked = () => all().filter(canEdit);
+    const allFailed = createMemo(() => asked().length > 0 && asked().every((d) => whyNot(d) !== undefined));
     const canMake = p.list === 'browser' && hostHas(OPEN_NEW_BROWSER);
     return (
       <div class="sharing-list" data-device-list={p.list}>
@@ -480,6 +485,12 @@ const SharingSettings: Component<{
           <div class="sharing-list__tools">
             <Show when={all().length}><Search label={`Search ${all().length.toLocaleString('en')} ${many}`} onInput={setQuery} /></Show>
             <Show when={canMake}><Button onPress={() => void newBrowser()}>New browser</Button></Show>
+          </div>
+        </Show>
+        <Show when={allFailed()}>
+          <div role="alert" class="sharing-list__failure" title={whyNot(asked()[0]!)} data-list-failed>
+            <Banner color="error">Could not load who can use these {many}.</Banner>
+            <Button onPress={() => asked().forEach(retry)}>Try again</Button>
           </div>
         </Show>
         <Show when={shown().length} fallback={<p class="sharing-list__none" data-device-none>{all().length ? `No ${many} match.` : none}</p>}>
@@ -492,7 +503,7 @@ const SharingSettings: Component<{
             }
           >
             <div
-              class={['sharing-list__scroll', 'sharing-list__table', { 'sharing-list__table--menu': p.list === 'browser', 'sharing-list__table--local': local(), 'sharing-list__table--failed': shown().some((d) => whyNot(d)) }]}
+              class={['sharing-list__scroll', 'sharing-list__table', { 'sharing-list__table--menu': p.list === 'browser', 'sharing-list__table--local': local(), 'sharing-list__table--failed': !allFailed() && shown().some((d) => whyNot(d)) }]}
               role="table" aria-label={KIND[kind()].title}
             >
               <Show when={shown().some(canEdit)}>
@@ -501,7 +512,7 @@ const SharingSettings: Component<{
                   <span role="columnheader">Who can use it</span>
                 </div>
               </Show>
-              <For each={shown()} keyed={(d) => d.local_id}>{(d) => <WideRow device={d()} />}</For>
+              <For each={shown()} keyed={(d) => d.local_id}>{(d) => <WideRow device={d()} noAccess={allFailed()} />}</For>
             </div>
           </Show>
         </Show>

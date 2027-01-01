@@ -84,6 +84,7 @@ function mockApp([first, lists]: [Status, Record<string, Grant[]>]): void {
   let status = first;
   w.__grantCalls = [];
   w.__refuseSaves = '';
+  w.__refuseReads = '';
   const update = (next: Partial<Status>) => {
     status = { ...status, ...next };
     w.__host.emit('workfort://device-bridge-status', status);
@@ -99,6 +100,7 @@ function mockApp([first, lists]: [Status, Record<string, Grant[]>]): void {
     const body = init?.body ? JSON.parse(String(init.body)) : undefined;
     w.__grantCalls.push({ method, path: path.replace('/forts/default/api', ''), ...(body ? { grants: body.grants ?? [] } : {}) });
     if (method !== 'GET' && w.__refuseSaves) return Response.json({ detail: w.__refuseSaves }, { status: 503 });
+    if (method === 'GET' && w.__refuseReads) return Response.json({ detail: w.__refuseReads }, { status: 503 });
     if (method === 'PUT') lists[id] = body.grants ?? [];
     if (method === 'DELETE') {
       lists[id] = [];
@@ -419,6 +421,39 @@ test.describe('on a phone', () => {
   });
 });
 
+/** The fort can't say who can use anything. */
+async function openUnread(page: Page, scheme?: 'light' | 'dark', status?: Partial<Status>): Promise<void> {
+  await start(page, scheme, status);
+  await page.evaluate(() => { (window as any).__refuseReads = 'The Fort is not available.'; });
+  await page.getByRole('button', { name: 'Menu', exact: true }).click();
+  await page.locator('void-dropdown-menu-item[value="settings"]').click();
+  await dialog(page).locator('void-tabs-trigger[value="sharing"]').click();
+}
+const unread = (page: Page) => dialog(page).locator('[data-list-failed]');
+const DENIED = "Can't open the phone: permission denied";
+
+for (const width of [1440, 390]) {
+  test(`says once that no list can be loaded, and loads all of them again (${width})`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 });
+    await openUnread(page, 'dark', { devices: DEVICES.map((d) => (d.serial === 'P7' ? { ...d, last_error: DENIED } : d)) });
+    if (width === 390) await kindLink(page, 'adb').click();
+    await expect(unread(page)).toHaveCount(1);
+    await expect(unread(page)).toContainText('Could not load who can use these phones.');
+    const line = (await unread(page).boundingBox())!;
+    const field = (await dialog(page).locator('.sharing-list__tools').boundingBox())!;
+    expect([line.x, line.width]).toEqual([field.x, field.width]);
+    expect(line.y).toBeGreaterThan(field.y + field.height);
+    expect(line.y + line.height).toBeLessThan((await dialog(page).locator('.sharing-list__scroll').boundingBox())!.y);
+    await expect(dialog(page).getByRole('button', { name: /^Try again/ })).toHaveCount(1);
+    await expect(dialog(page).locator('[data-device-who]')).toHaveCount(0);
+    await expect(row(page, 'usb:P7').locator('[data-device-error]')).toHaveText(width === 390 ? 'Not available' : DENIED);
+    await page.evaluate(() => { (window as any).__refuseReads = ''; });
+    await unread(page).getByRole('button', { name: 'Try again' }).click();
+    await expect(unread(page)).toHaveCount(0);
+    if (width === 1440) await expect(row(page, 'usb:P8').locator('[data-device-who]')).toHaveText('mobile-tester, +2');
+  });
+}
+
 const SIZES = { 1440: { width: 1440, height: 900 }, 390: { width: 390, height: 844 } };
 for (const scheme of ['dark', 'light'] as const) {
   for (const size of [1440, 390] as const) {
@@ -498,6 +533,13 @@ for (const scheme of ['dark', 'light'] as const) {
         if (!narrow) return;
         await row(page, 'usb:P8').click();
         await take(page, 'off-device');
+      });
+
+      test('lists that could not be loaded', async ({ page }) => {
+        await openUnread(page, scheme, { devices: DEVICES.map((d) => (d.serial === 'P7' ? { ...d, last_error: DENIED } : d)) });
+        if (narrow) await kindLink(page, 'adb').click();
+        await expect(unread(page)).toBeVisible();
+        await take(page, 'lists-not-loaded');
       });
 
       test('an empty list', async ({ page }) => {

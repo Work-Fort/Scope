@@ -432,6 +432,17 @@ void-nav-bar {
   min-inline-size: 0;
 }
 
+.sharing-list__failure {
+  display: flex;
+  align-items: center;
+  gap: var(--void-space-3);
+}
+
+.sharing-list__failure > void-banner {
+  flex: 1;
+  min-inline-size: 0;
+}
+
 .sharing-list__none {
   margin: 0;
   color: var(--void-color-text-secondary);

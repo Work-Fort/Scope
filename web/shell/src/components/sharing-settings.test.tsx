@@ -374,26 +374,80 @@ describe('SharingSettings', () => {
     expect(dialog()).not.toBeNull();
   });
 
-  it('says that a list can’t be loaded, and tries again', async () => {
+  /** The fort answers only for the devices that `works` names. */
+  const failExcept = (works: (url: string) => boolean) => {
     const answer = vi.mocked(fetch).getMockImplementation()!;
-    vi.mocked(fetch).mockImplementation(async () => new Response('{}', { status: 502 }));
+    vi.mocked(fetch).mockImplementation(async (url, init) => (works(String(url)) ? answer(url, init) : new Response('{}', { status: 502 })));
+    return () => vi.mocked(fetch).mockImplementation(answer);
+  };
+  const failure = () => document.querySelector('[data-list-failed]');
+
+  it('says in its row that the list of one of several devices can’t be loaded, and tries again', async () => {
+    const repair = failExcept((url) => url.includes('/B/'));
     await mount();
-    await show(pixel());
-    expect(part('usb:A', 'who')).toBe('Could not load the list.');
+    await show(pixel(), pixel({ local_id: 'usb:B', serial: 'B', label: 'Pixel 8' }));
+    expect([part('usb:A', 'who'), part('usb:B', 'who')]).toEqual(['Could not load the list.', 'Only you']);
+    expect(failure()).toBeNull();
     expect(button('Edit who can use Pixel 5')).toBeUndefined();
-    vi.mocked(fetch).mockImplementation(answer);
+    repair();
     await press('Try again: Pixel 5');
     expect(part('usb:A', 'who')).toBe('Only you');
     expect(button('Edit who can use Pixel 5')).toBeDefined();
   });
 
-  it('says in few words in a narrow list that another program has a phone, and all of it on its page', async () => {
+  it.each([
+    ['adb', 'phones', [pixel(), pixel({ local_id: 'usb:B', serial: 'B' })]],
+    ['serial', 'serial ports', [serial(), serial({ local_id: 'serial:Y', serial: 'Y' })]],
+    ['tab', 'tabs', [tab(), tab({ local_id: 'browser:tab_2', serial: 'tab_2', device_id: 'rdev_t2' })]],
+    ['browser', 'browsers', [isolated(1), isolated(2)]],
+  ] as const)('says once that no list can be loaded (%s), and tries all again', async (list, many, devices) => {
+    const repair = failExcept(() => false);
+    await mount();
+    // One that is off doesn't count, and is never asked about.
+    await show(...devices, { ...devices[0], ...off, local_id: 'off', serial: 'OFF' });
+    await showKind(list === 'tab' ? 'browser' : list);
+    if (list === 'browser') await showList('browser');
+    expect(document.querySelectorAll('[data-list-failed]')).toHaveLength(1);
+    expect(failure()!.querySelector('void-banner')!.textContent).toBe(`Could not load who can use these ${many}.`);
+    expect(buttons().filter((b) => /^(Edit|Try again)/.test(b))).toEqual(['Try again']);
+    expect(devices.map((d) => part(d.local_id, 'who'))).toEqual([undefined, undefined]);
+    repair();
+    asked = [];
+    await press('Try again');
+    expect(asked).toHaveLength(2);
+    expect(failure()).toBeNull();
+    expect(devices.map((d) => part(d.local_id, 'who'))).toEqual(['Only you', 'Only you']);
+  });
+
+  it('says it once above a narrow list too, and on the page of a device for that one', async () => {
     narrow.is = true;
-    const last_error = 'Another program is using this phone. Close it to share the phone.';
-    desktop.status = base({ devices: [pixel({ busy: true, last_error })] });
+    const repair = failExcept(() => false);
+    desktop.status = base({ devices: [pixel(), pixel({ local_id: 'usb:B', serial: 'B', label: 'Pixel 8' })] });
     await mount();
     await showKind('adb');
-    expect(row('usb:A')!.querySelector('void-row-text')!.textContent).toBe('Pixel 5Used by another program');
+    expect(failure()!.querySelector('void-banner')!.textContent).toBe('Could not load who can use these phones.');
+    row('usb:A')!.querySelector('button')!.click();
+    await settle();
+    expect(failure()).toBeNull();
+    expect(document.querySelector('[data-device-who]')!.textContent).toContain('Could not load the list.');
+    repair();
+    await press('Try again: Pixel 5');
+    expect(document.querySelector('[data-device-who]')!.textContent).toBe('Who can use itOnly you');
+    page!.back();
+    await settle();
+    // Not for only some of them.
+    expect(failure()).toBeNull();
+  });
+
+  it.each([
+    [true, 'Another program is using this phone. Close it to share the phone.', 'Used by another program'],
+    [false, 'Can’t open the phone: permission denied', 'Not available'],
+  ])('says in few words in a narrow list why a phone can’t be used (busy: %s), and all of it on its page', async (busy, last_error, few) => {
+    narrow.is = true;
+    desktop.status = base({ devices: [pixel({ busy, last_error })] });
+    await mount();
+    await showKind('adb');
+    expect(row('usb:A')!.querySelector('void-row-text')!.textContent).toBe(`Pixel 5${few}`);
     row('usb:A')!.querySelector('button')!.click();
     await settle();
     expect(document.querySelector('[data-device-error]')!.textContent).toBe(last_error);
@@ -474,7 +528,8 @@ describe('SharingSettings', () => {
     expect(page!.title).toBe('Pixel 8');
     // Only the switch.
     expect(document.querySelectorAll('.sharing void-row')).toHaveLength(1);
-    expect(asked).toEqual([]);
+    // For the list, and not about the one that is off.
+    expect(asked).toEqual(['A']);
     page!.back();
     await settle();
     await go('usb:A');
