@@ -91,6 +91,9 @@ jobs:
       - run: bash .mise/tasks/check/go-updaters
       # With cgo, so on a machine of its own architecture.
       - run: bash .mise/tasks/build/go-sudo-approver
+      - run: bash .mise/tasks/build/go-browser ${{ matrix.arch }}
+      - name: A lent tab with the packaged scope-browser
+        run: bash .mise/tasks/test-go-browser-package
       - name: Tests with the shell inside, as a direct download
         working-directory: go/scope
         run: go test -count=1 -tags desktop,embed_web,direct_download ./internal/webdist ./internal/desktop/update ./cmd/scope-server
@@ -104,6 +107,7 @@ jobs:
           path: |
             dist/go/workfort-desktop-linux-*.tar.xz
             dist/go/workfort-sudo-approver-linux-*.tar.xz
+            dist/go/scope-browser-linux-*.tar.xz
           if-no-files-found: error
           retention-days: 14
 

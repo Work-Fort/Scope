@@ -178,11 +178,17 @@ func (f *fort) device(some bool) (serial string) {
 	}
 }
 
-// open leases the device to an agent, whose stream it opens.
-func (f *fort) open() *agentConn {
+// lend leases the device to an agent.
+func (f *fort) lend() {
 	f.t.Helper()
 	f.leases++
 	f.send(`{"type":"lease_updated","device_id":"rdev_b","lease_generation":"%d","lease":{"lease_id":"l%[1]d","device_id":"rdev_b","lessee":"Ada","lent_by":"owner","until_revoked":true}}`, f.leases)
+}
+
+// open leases the device to an agent, whose stream it opens.
+func (f *fort) open() *agentConn {
+	f.t.Helper()
+	f.lend()
 	c := f.openAs("browser", f.leases)
 	if why := within(f.t, c.opened, "stream"); why != "" {
 		f.t.Fatal("not opened:", why)

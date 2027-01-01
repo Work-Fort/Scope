@@ -2,8 +2,9 @@
 
 // scope-browser is how an agent in a VM or job uses the browser tab that a user
 // lends it. It speaks workfort.scope.v1 to Scope on the user's computer, over the
-// address in NEXUS_DEVICE_BROWSER. Each run is one connection with one action;
-// only "files" asks once per page of its list.
+// address from --endpoint, NEXUS_DEVICE_BROWSER or Nexus's list of what is lent.
+// Each run is one connection with one action; only "files" asks once per page of
+// its list.
 package main
 
 import (
@@ -47,7 +48,11 @@ const (
 	exitLost
 )
 
+// version is set by the release build (-ldflags "-X main.version=…").
+var version = "dev"
+
 const usage = `Usage: scope-browser [--endpoint <ip>:<port>] <command> [options]
+       scope-browser --version
 
   capabilities                               what the user allows now
   snapshot                                   the page as a tree; its refs name elements
@@ -76,7 +81,12 @@ A session is one connection. Ctrl-C and SIGTERM cancel the action of this run.
 "cancel" can only name a request of its own session, so it answers NOT_FOUND for
 that of another run; but as any new connection it ends what that run was doing.
 
-The address comes from ` + endpointEnv + `.
+The address is that of --endpoint, else of ` + endpointEnv + `, else of the one
+browser in the list that Nexus keeps of the devices lent to this machine. Every run
+reads the list again, from the file in ` + devicesEnv + `, else in
+` + adjutantDevicesEnv + `, else ` + devicesFile + `.
+Without a browser in it the exit code is 3. With several it is 2, and "browsers" has
+the lease_id and endpoint of each, for --endpoint.
 `
 
 type failure struct {
@@ -97,7 +107,9 @@ type output struct {
 	Screenshot        *screenshot     `json:"screenshot,omitempty"`
 	Files             *[]sharedFile   `json:"files,omitempty"`
 	CancelResult      *cancelResult   `json:"cancel_result,omitempty"`
-	Error             *failure        `json:"error,omitempty"`
+	// Browsers are those to choose from, when several are lent.
+	Browsers []lentBrowser `json:"browsers,omitempty"`
+	Error    *failure      `json:"error,omitempty"`
 }
 
 type screenshot struct {
@@ -128,7 +140,8 @@ func main() {
 
 // command is one run.
 type command struct {
-	name     string
+	name string
+	// endpoint is empty when Nexus's list has to say it.
 	endpoint string
 	request  *browserv1.BrowserBridgeRequest
 	// file is where a screenshot goes.
@@ -136,6 +149,10 @@ type command struct {
 }
 
 func run(ctx context.Context, args []string, env func(string) string, stdin io.Reader, stdout, stderr io.Writer) int {
+	if len(args) == 1 && args[0] == "--version" {
+		fmt.Fprintln(stdout, "scope-browser", version)
+		return exitOK
+	}
 	c, err := parse(args, env, stdin)
 	if errors.Is(err, flag.ErrHelp) {
 		fmt.Fprint(stdout, usage)
@@ -150,7 +167,13 @@ func run(ctx context.Context, args []string, env func(string) string, stdin io.R
 	if err != nil {
 		out.Error = &failure{"USAGE", err.Error(), true}
 	} else {
-		code = c.perform(ctx, &out, stdout)
+		code = exitOK
+		if c.endpoint == "" {
+			code = c.find(env, &out)
+		}
+		if code == exitOK {
+			code = c.perform(ctx, &out, stdout)
+		}
 	}
 	out.OK = out.Error == nil
 	e := json.NewEncoder(report)
@@ -184,7 +207,7 @@ func milliseconds(d time.Duration) (uint32, error) {
 func parse(args []string, env func(string) string, stdin io.Reader) (*command, error) {
 	c := &command{}
 	global := flags("scope-browser")
-	global.StringVar(&c.endpoint, "endpoint", env(endpointEnv), "")
+	global.StringVar(&c.endpoint, "endpoint", "", "")
 	if err := global.Parse(args); err != nil {
 		return nil, err
 	}
@@ -352,8 +375,11 @@ func parse(args []string, env func(string) string, stdin io.Reader) (*command, e
 	if r.TimeoutMs, err = milliseconds(*timeout); err != nil {
 		return nil, err
 	}
-	if c.endpoint == "" {
-		return nil, fmt.Errorf("no browser is lent to this machine: %s is not set", endpointEnv)
+	// An empty --endpoint is a mistake, and no reason to take another browser.
+	if !isSet(global, "endpoint") && !isSet(f, "endpoint") {
+		if c.endpoint = env(endpointEnv); c.endpoint == "" {
+			return c, nil
+		}
 	}
 	if _, err := netip.ParseAddrPort(c.endpoint); err != nil {
 		return nil, errors.New("the endpoint must be <ip>:<port>")
