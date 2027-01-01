@@ -499,28 +499,38 @@ test.describe('isolated browsers', () => {
       await expect(remove).toBeVisible();
       await expect(remove).toHaveText('Remove');
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-      // The switches are in one column, also where a browser in use has no room beside its buttons.
+      // The switches are in one column, also of a browser in use.
       const ends = await page.locator('[data-group="browsers"] void-switch').evaluateAll((all) => all.map((e) => Math.round(e.getBoundingClientRect().right)));
       expect(ends).toHaveLength(3);
       expect(new Set(ends).size).toBe(1);
+      // Each is beside its browser's name. On a phone, who uses it and the buttons are below both.
+      for (const id of ['bgr_1', 'bgr_2', 'bgr_3']) {
+        const box = async (selector: string) => (await browser(id).locator(selector).boundingBox())!;
+        const [text, own, actions] = [await box('void-row-text'), await box('void-switch'), await box('void-actions')];
+        expect(Math.abs(own.y + own.height / 2 - text.y - text.height / 2)).toBeLessThan(4);
+        if (width === 390 && id === 'bgr_1') expect(actions.y).toBeGreaterThanOrEqual(Math.max(text.y + text.height, own.y + own.height));
+        else expect(actions.x + actions.width).toBeLessThan(own.x);
+      }
       await shot(page, `browsers-1-menu-${scheme}-${width}`);
       await page.keyboard.press('Escape');
       await expect(remove).toBeHidden();
+      await shot(page, `browsers-0-in-use-${scheme}-${width}`);
 
       // An agent may be working in it, so it asks first.
       const removeCalls = () => page.evaluate(() => (window as any).__host.calls.filter((c: any) => c.cmd === 'remove_browser'));
       const warning = page.locator('[data-dialog="remove-browser"]');
       await browser('bgr_1').getByRole('button', { name: 'More actions for Isolated browser 1' }).click();
       await browser('bgr_1').locator('[data-action="remove"]').click();
-      await expect(warning.getByText('Remove this browser?')).toBeVisible();
+      await expect(warning.getByText('Remove Isolated browser 1?')).toBeVisible();
       await expect(warning).toContainText(/This browser can open shop\.example, pay\.example\.\s+It closes right away, and agents can't use it anymore\./);
       await shot(page, `browsers-2-warning-${scheme}-${width}`);
       await warning.getByRole('button', { name: 'Cancel' }).click();
-      await expect(warning.getByText('Remove this browser?')).toBeHidden();
+      await expect(warning.getByText('Remove Isolated browser 1?')).toBeHidden();
       await expect(summaries).toHaveCount(3);
       expect(await removeCalls()).toHaveLength(0);
       await more.click();
       await remove.click();
+      await expect(warning.getByText('Remove Isolated browser 2?')).toBeVisible();
       await expect(warning).toContainText('This browser can open any website.');
       await warning.getByRole('button', { name: 'Remove' }).click();
       await expect(summaries).toHaveText(['shop.example, pay.example. Until the browser closes.', 'shop.example. Until you remove it.']);
