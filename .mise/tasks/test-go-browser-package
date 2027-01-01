@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+#MISE description="Use a shared tab with the scope-browser from its package in dist/go (build:go-browser), for this Linux machine's processor; needs WebKitGTK 4.1 to build"
+set -euo pipefail
+
+package=$PWD/dist/go/scope-browser-linux-$(go env GOARCH).tar.xz
+[ -s "$package" ] || { echo "no $package: run build:go-browser first" >&2; exit 1; }
+log=$(mktemp)
+trap 'rm -f "$log"' EXIT
+test=TestBrowserClientFromPackagedRuntime
+(cd go/scope && SCOPE_BROWSER_PACKAGE=$package go test -tags desktop -count=1 -timeout 2m -v -run "^$test\$" ./cmd/scope-desktop) | tee "$log"
+# A test that was renamed or skipped proves nothing.
+grep "^--- PASS: $test " "$log" > /dev/null

@@ -47,7 +47,11 @@ const (
 	exitLost
 )
 
+// version is set by the release build (-ldflags "-X main.version=…").
+var version = "dev"
+
 const usage = `Usage: scope-browser [--endpoint <ip>:<port>] <command> [options]
+       scope-browser --version
 
   capabilities                               what the user allows now
   snapshot                                   the page as a tree; its refs name elements
@@ -136,6 +140,10 @@ type command struct {
 }
 
 func run(ctx context.Context, args []string, env func(string) string, stdin io.Reader, stdout, stderr io.Writer) int {
+	if len(args) == 1 && args[0] == "--version" {
+		fmt.Fprintln(stdout, "scope-browser", version)
+		return exitOK
+	}
 	c, err := parse(args, env, stdin)
 	if errors.Is(err, flag.ErrHelp) {
 		fmt.Fprint(stdout, usage)
