@@ -55,7 +55,8 @@ Within one version, the host sends nothing that isn't in this file.
 | `file_received` | `transfer_id`, `offset` | the page has this many bytes of a file over 32 MiB |
 | `file_cancel` | `transfer_id` | send no more of it |
 | `share_files` | `share_id` | the user pressed **Share files**: the host opens its window for that |
-| `tab_title` | `share_id`, `title` | after `share` and when the title of the page changes, only after `tab_title_wanted`; up to 300 characters |
+| `open_device_access` | `share_id` | the user pressed **Edit access…**: the host opens its window with who can use the tab; only after `device_access_offered` |
+| `tab_title` | `share_id`, `title`, `origin` | after `share` and when the title or the website of the page changes, only after `tab_title_wanted`; the title has up to 300 characters, and `origin` is empty for a page without a website |
 | `share_ended` | `share_id`, `reason` | the tab isn't shared any more |
 
 `kind` is `NAVIGATION` or `POPUP`. `reason` is `USER_STOPPED`, `TAB_CLOSED`,
@@ -67,6 +68,7 @@ Within one version, the host sends nothing that isn't in this file.
 | --- | --- | --- |
 | `hello` | `protocol_version` | |
 | `tab_title_wanted` | | the host takes `tab_title`; only to an extension that knows it |
+| `device_access_offered` | | the host takes `open_device_access`; only to an extension that knows it |
 | `session_start` | `share_id`, `session_generation`, `agent_name`, `policy` | an agent's stream is verified and may begin; `agent_name` is optional, up to 200 characters |
 | `policy` | `share_id`, `policy` | replaces what the user allows, at once |
 | `request` | a `BrowserBridgeRequest` | |
@@ -92,10 +94,19 @@ needs no new `policy`. `"allow_any_origin": true` in an entry lets the file go t
 extension from before these two fields refuses them in the same way. A host from before
 `share_files` and `file_received` ends the connection when it gets one.
 
-An `extension_version` that ends with `+tab_title` says that the extension knows
-`tab_title_wanted`. Only then the host sends it, and only then the extension sends
-`tab_title`, so either side can be older. The title is for the user, in the app's own
-Settings: the host never passes it on to the fort or the agent, or logs it.
+What else an extension knows is in the build part of its `extension_version`, after the
+`+`, as names with dots between them: `0.1.0+tab_title.open_device_access`. A host from
+before them takes any version. Either side can be older:
+
+| In the version | The host may send | After which the extension may send |
+| --- | --- | --- |
+| `tab_title` | `tab_title_wanted` | `tab_title` |
+| `open_device_access` | `device_access_offered` | `open_device_access` |
+
+Without `device_access_offered` the popup has no **Edit access…**. The title and its website
+are for the user, in the app's own Settings: the host never passes them on to the fort or the
+agent, or logs them. `open_device_access` changes nothing by itself: the user chooses in the
+app's window.
 
 ## Sharing and sessions
 

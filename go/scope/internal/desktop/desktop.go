@@ -30,7 +30,8 @@ import (
 const ShowFlag = "--show"
 
 const (
-	// openSettingsEvent names a tab of Settings ("about"), or null for General.
+	// openSettingsEvent names a tab of Settings ("about"), or null for General. With a
+	// deviceAccess it is for who can use a device.
 	openSettingsEvent = "workfort://open-settings"
 	phoneRequestEvent = "workfort://device-bridge-request"
 
@@ -320,11 +321,22 @@ type phoneRequest struct {
 	Message string `json:"message,omitempty"`
 }
 
+// deviceAccess is the detail of openSettingsEvent for one shared device.
+type deviceAccess struct {
+	Device string `json:"device"` // its local ID
+}
+
+// EditAccess shows the window with who can use a shared device. It may wait for the main thread.
+func (d *Desktop) EditAccess(localID string) {
+	d.ShowMain()
+	d.o.Emit(openSettingsEvent, deviceAccess{localID})
+}
+
 // phone: who may use it is changed in Settings; disconnecting works here, also
 // while the window is hidden.
 func (d *Desktop) phone(action, localID string) {
 	if action == phoneAccess {
-		d.selected(menuSettings)
+		d.EditAccess(localID)
 		return
 	}
 	if d.o.Bridge == nil {

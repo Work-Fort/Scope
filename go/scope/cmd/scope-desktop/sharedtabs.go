@@ -43,13 +43,15 @@ type sharedTabs struct {
 	adding func(id string)
 	// chooseFiles: the user wants to share files in this tab. It must not wait either.
 	chooseFiles func(id string)
+	// editAccess: the user wants to choose who may use this tab. It must not wait either.
+	editAccess func(id string)
 
 	mu   sync.Mutex
 	byID map[string]*sharedTab
 }
 
 func newSharedTabs(generationsPath string, lessee func(string) string) *sharedTabs {
-	return &sharedTabs{generations: generations{path: generationsPath}, lessee: lessee, changed: func() {}, adding: func(string) {}, chooseFiles: func(string) {}, byID: map[string]*sharedTab{}}
+	return &sharedTabs{generations: generations{path: generationsPath}, lessee: lessee, changed: func() {}, adding: func(string) {}, chooseFiles: func(string) {}, editAccess: func(string) {}, byID: map[string]*sharedTab{}}
 }
 
 // sharedTab is one share, from the user's click until its end.
@@ -64,7 +66,8 @@ type sharedTab struct {
 	deciding sync.Mutex
 
 	mu      sync.Mutex
-	title   string // of the page, for the user only
+	title   string // of the page, with its website: for the user only
+	origin  string
 	policy  nativemessaging.Policy
 	blocked *nativemessaging.Blocked
 	live    *tabStream
@@ -85,7 +88,7 @@ func (s *sharedTabs) list() (out []devicebridge.LocalDevice) {
 	for _, id := range slices.Sorted(maps.Keys(s.byID)) {
 		d, t := browserDevice(id, tabLabel, true), s.byID[id]
 		t.mu.Lock()
-		d.PageTitle = t.title
+		d.PageTitle, d.PageOrigin = t.title, t.origin
 		t.mu.Unlock()
 		out = append(out, d)
 	}
@@ -207,10 +210,10 @@ func (x *extension) BlockGone(_, block string) {
 }
 
 // TabTitle is listed when the device bridge looks the next time.
-func (x *extension) TabTitle(_, title string) {
+func (x *extension) TabTitle(_, title, origin string) {
 	if t := x.shared(); t != nil {
 		t.mu.Lock()
-		t.title = strings.TrimSpace(title)
+		t.title, t.origin = strings.TrimSpace(title), origin
 		t.mu.Unlock()
 	}
 }
@@ -218,6 +221,12 @@ func (x *extension) TabTitle(_, title string) {
 func (x *extension) ShareFiles(string) {
 	if t := x.shared(); t != nil {
 		x.tabs.chooseFiles(t.id)
+	}
+}
+
+func (x *extension) OpenDeviceAccess(string) {
+	if t := x.shared(); t != nil {
+		x.tabs.editAccess(t.id)
 	}
 }
 

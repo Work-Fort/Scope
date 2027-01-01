@@ -7,7 +7,8 @@ package=$PWD/dist/go/scope-browser-linux-$(go env GOARCH).tar.xz
 [ -s "$package" ] || { echo "no $package: run build:go-browser first" >&2; exit 1; }
 log=$(mktemp)
 trap 'rm -f "$log"' EXIT
-test=TestBrowserClientFromPackagedRuntime
-(cd go/scope && SCOPE_BROWSER_PACKAGE=$package go test -tags desktop -count=1 -timeout 2m -v -run "^$test\$" ./cmd/scope-desktop) | tee "$log"
+tests=(TestBrowserClientFromPackagedRuntime TestSettingsTabSelectClaimRevokeReshare)
+(cd go/scope && SCOPE_BROWSER_PACKAGE=$package go test -tags desktop -count=1 -timeout 2m -v -run "^($(IFS='|'; echo "${tests[*]}"))\$" ./cmd/scope-desktop) | tee "$log"
 # A test that was renamed or skipped proves nothing.
-grep "^--- PASS: $test " "$log" > /dev/null
+for test in "${tests[@]}"; do grep "^--- PASS: $test " "$log" > /dev/null; done
+! grep -- '--- SKIP' "$log"

@@ -22,10 +22,17 @@ import { Toolbar } from './toolbar';
 export type View =
   | { status: 'connecting' | 'disconnected' | 'idle' | 'failed' }
   /** `working`: an agent is connected. `agent` is its name, '' if it has sent none. */
-  | { status: 'shared'; working: boolean; agent: string; origin: string };
+  | {
+      status: 'shared';
+      working: boolean;
+      agent: string;
+      origin: string;
+      /** The desktop app can show who may use the tab. */
+      access: boolean;
+    };
 
 /** What the popup asks for. */
-export type PopupRequest = { share: number } | { files: true } | { stop: true };
+export type PopupRequest = { share: number } | { access: true } | { files: true } | { stop: true };
 
 interface Share {
   id: string;
@@ -50,8 +57,11 @@ interface Transfer {
 
 /** How long the desktop app may take to say hello. */
 const HELLO_TIME = 5000;
-/** Tells the desktop app that this extension knows `tab_title_wanted`. Older apps take any version, but no other field. */
-const TELLS_TITLES = '+tab_title';
+/**
+ * Tells the desktop app that this extension knows `tab_title_wanted` and
+ * `device_access_offered`. Older apps take any version, but no other field.
+ */
+const KNOWS = '+tab_title.open_device_access';
 const MAX_TITLE = 300;
 /** Where the shared tab is remembered, should the browser restart this worker. */
 const ATTACHED = 'attachedTab';
@@ -62,6 +72,7 @@ export class Copilot {
   private host: chrome.runtime.Port | null = null;
   private greeted = false;
   private wantsTitles = false;
+  private offersAccess = false;
   private helloTimer: ReturnType<typeof setTimeout> | undefined;
   private share: Share | null = null;
   /** The popup whose tab could not be shared. */
@@ -98,6 +109,7 @@ export class Copilot {
     });
     port.onMessage.addListener((m: PopupRequest) => {
       if ('share' in m) void this.start(m.share, port);
+      else if ('access' in m) this.openAccess();
       else if ('files' in m) this.shareFiles();
       else if ('stop' in m) this.end('USER_STOPPED');
     });
@@ -107,7 +119,11 @@ export class Copilot {
 
   private view(popup: chrome.runtime.Port): View {
     const { share } = this;
-    if (share) return { status: 'shared', working: share.session !== null, agent: share.agent, origin: share.origin };
+    if (share) {
+      // Until the desktop app knows of it, there is nothing to choose for.
+      const access = this.offersAccess && share.known;
+      return { status: 'shared', working: share.session !== null, agent: share.agent, origin: share.origin, access };
+    }
     if (!this.host) return { status: 'disconnected' };
     if (this.failed === popup) return { status: 'failed' };
     return { status: this.greeted ? 'idle' : 'connecting' };
@@ -168,7 +184,13 @@ export class Copilot {
 
   private tellTitle(): void {
     const { share } = this;
-    if (this.wantsTitles && share?.known) this.send({ tab_title: { share_id: share.id, title: share.title.slice(0, MAX_TITLE) } });
+    if (!this.wantsTitles || !share?.known) return;
+    this.send({ tab_title: { share_id: share.id, title: share.title.slice(0, MAX_TITLE), origin: share.origin } });
+  }
+
+  /** The desktop app opens its window, where the user chooses who may use the tab. */
+  private openAccess(): void {
+    if (this.offersAccess && this.share?.known) this.send({ open_device_access: { share_id: this.share.id } });
   }
 
   /** The desktop app opens its window, where the user chooses. */
@@ -214,13 +236,13 @@ export class Copilot {
   tabUpdated(tabId: number, tab: chrome.tabs.Tab): void {
     const { share } = this;
     if (share?.tab.tabId !== tabId) return;
-    if (share.title !== (tab.title ?? '')) {
-      share.title = tab.title ?? '';
-      this.tellTitle();
-    }
-    if (share.origin === originOf(tab.url)) return;
-    share.origin = originOf(tab.url);
-    this.show();
+    const origin = originOf(tab.url);
+    const moved = share.origin !== origin;
+    if (!moved && share.title === (tab.title ?? '')) return;
+    share.title = tab.title ?? '';
+    share.origin = origin;
+    this.tellTitle();
+    if (moved) this.show();
   }
 
   debuggerEvent(source: chrome.debugger.DebuggerSession, method: string, params?: object): void {
@@ -249,7 +271,7 @@ export class Copilot {
       if (this.host === host) this.disconnected();
     });
     this.helloTimer = setTimeout(() => this.disconnect(), HELLO_TIME);
-    this.send({ hello: { protocol_version: PROTOCOL_VERSION, extension_version: chrome.runtime.getManifest().version + TELLS_TITLES } });
+    this.send({ hello: { protocol_version: PROTOCOL_VERSION, extension_version: chrome.runtime.getManifest().version + KNOWS } });
   }
 
   private disconnect(): void {
@@ -262,6 +284,7 @@ export class Copilot {
     this.host = null;
     this.greeted = false;
     this.wantsTitles = false;
+    this.offersAccess = false;
     this.end('HOST_ENDED');
     this.show();
   }
@@ -299,6 +322,10 @@ export class Copilot {
     if (m.kind === 'tab_title_wanted') {
       this.wantsTitles = true;
       return this.tellTitle();
+    }
+    if (m.kind === 'device_access_offered') {
+      this.offersAccess = true;
+      return this.show();
     }
     if (m.kind === 'file_chunk') return this.fileChunk(m);
     if (m.kind === 'file_refused') {

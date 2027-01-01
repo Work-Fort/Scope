@@ -8,6 +8,7 @@ import { originOf } from './origin';
 export const TEXT = {
   ready: 'Share this tab with an agent.',
   share: 'Share this tab',
+  access: 'Edit access…',
   files: 'Share files',
   stop: 'Stop sharing',
   waiting: 'Shared, waiting for an agent',
@@ -29,6 +30,8 @@ interface Content {
   /** `stop` comes with `files` above it. */
   button?: 'share' | 'stop';
   disabled?: boolean;
+  /** `access` is above `files`. */
+  access?: boolean;
 }
 
 /** A website as people know it. Only an unencrypted one keeps its scheme. */
@@ -42,6 +45,7 @@ function contentOf(view: View, tabOrigin: string): Content {
       status: view.working ? TEXT.sharedWith(view.agent || TEXT.unnamed) : TEXT.waiting,
       detail: website(view.origin),
       button: 'stop',
+      access: view.access,
     };
   }
   if (view.status === 'disconnected') return { mark: 'warning', status: TEXT.disconnected, detail: TEXT.start };
@@ -52,7 +56,7 @@ function contentOf(view: View, tabOrigin: string): Content {
 }
 
 export function render(root: Document, view: View, tabOrigin: string): void {
-  const { mark, status, detail, button, disabled = false } = contentOf(view, tabOrigin);
+  const { mark, status, detail, button, disabled = false, access = false } = contentOf(view, tabOrigin);
   const show = (id: string, shown: boolean) => {
     const element = root.getElementById(id)!;
     element.toggleAttribute('hidden', !shown);
@@ -62,6 +66,7 @@ export function render(root: Document, view: View, tabOrigin: string): void {
   show('warning', mark === 'warning');
   root.getElementById('status')!.textContent = status;
   show('detail', detail !== '').textContent = detail;
+  show('access', access).textContent = TEXT.access;
   show('files', button === 'stop').textContent = TEXT.files;
   const control = show('button', button !== undefined);
   control.textContent = button ? TEXT[button] : '';
@@ -80,6 +85,9 @@ export async function main(): Promise<void> {
     render(document, view, origin);
   });
   const ask = (m: PopupRequest) => worker.postMessage(m);
+  document.getElementById('access')!.addEventListener('click', () => {
+    if (view.status === 'shared' && view.access) ask({ access: true });
+  });
   document.getElementById('files')!.addEventListener('click', () => {
     if (view.status === 'shared') ask({ files: true });
   });

@@ -37,7 +37,8 @@ func (r recorder) Response(g uint64, m *wire.BrowserResponse) {
 	r.add("response %d %q %T %s", g, m.GetRequestId(), m.GetResult(), m.GetError().GetCode())
 }
 func (r recorder) Blocked(b Blocked)                 { r.add("blocked %s %s %s", b.BlockID, b.Kind, b.Origin) }
-func (r recorder) TabTitle(id, title string)         { r.add("title %s %q", id, title) }
+func (r recorder) TabTitle(id, title, origin string) { r.add("title %s %q %s", id, title, origin) }
+func (r recorder) OpenDeviceAccess(id string)        { r.add("open access %s", id) }
 func (r recorder) ShareFiles(id string)              { r.add("share files %s", id) }
 func (r recorder) BlockGone(_, id string)            { r.add("block gone %s", id) }
 func (r recorder) ShareEnded(id string, e EndReason) { r.add("share ended %s %s", id, e) }
@@ -567,18 +568,25 @@ func TestShareFilesIsForTheSharedTab(t *testing.T) {
 }
 
 // An extension from before it would end the connection.
-func TestTabTitleIsAskedOfAnExtensionThatKnowsIt(t *testing.T) {
-	for version, asked := range map[string]bool{"0.1.0": false, "0.1.0+tab_title": true} {
+func TestTheHostSaysWhatItTakesToAnExtensionThatKnowsIt(t *testing.T) {
+	const wanted, offered = `{"tab_title_wanted":{}}`, `{"device_access_offered":{}}`
+	for version, says := range map[string][]string{
+		"0.1.0": nil, "0.1.0+build": nil, "0.1.0-tab_title": nil, "0.1.0+tab_title": {wanted},
+		"0.1.0+open_device_access": {offered}, "0.1.0+tab_title.open_device_access": {wanted, offered},
+	} {
 		x := connect(t, nil, time.Minute)
 		x.say(`{"hello":{"protocol_version":1,"extension_version":"` + version + `"}}`)
 		x.say(`{"share":{"share_id":"s1","target_origin":"https://shop.example"}}`)
-		if asked {
-			x.host(`{"tab_title_wanted":{}}`)
+		for _, m := range says {
+			x.host(m)
 		}
 		x.event("shared s1 " + shop)
-		x.say(`{"tab_title":{"share_id":"s0","title":"Other"}}`)
-		x.say(`{"tab_title":{"share_id":"s1","title":"Cart"}}`)
-		x.event(`title s1 "Cart"`)
+		x.say(`{"tab_title":{"share_id":"s0","title":"Other","origin":""}}`)
+		x.say(`{"tab_title":{"share_id":"s1","title":"Cart","origin":"https://shop.example"}}`)
+		x.event(`title s1 "Cart" ` + shop)
+		x.say(`{"open_device_access":{"share_id":"s0"}}`)
+		x.say(`{"open_device_access":{"share_id":"s1"}}`)
+		x.event("open access s1")
 		x.must(x.bridge.EndShare("s1"))
 		x.host(`{"share_end":{"share_id":"s1"}}`)
 	}

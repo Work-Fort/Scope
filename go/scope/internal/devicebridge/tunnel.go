@@ -344,7 +344,7 @@ func (s *session) register() {
 			return o.LocalID == d.LocalID && (o.Busy || o.Lease != nil && o.Lease.Local)
 		})
 		// Not for the fort. A pointer is never equal to the last one, either.
-		d.Browser, d.PageTitle = nil, ""
+		d.Browser, d.PageTitle, d.PageOrigin = nil, "", ""
 		list = append(list, registerDevice{d, busy})
 	}
 	if s.registered != nil && slices.Equal(list, s.registered) {
@@ -353,7 +353,7 @@ func (s *session) register() {
 	s.registered = list
 	devices := make([]wire.Device, 0, len(list))
 	for _, d := range list {
-		devices = append(devices, wire.Device{LocalID: d.LocalID, Kind: d.Kind, Serial: d.Serial, Label: d.Label, Busy: d.Busy})
+		devices = append(devices, wire.Device{LocalID: d.LocalID, Kind: d.Kind, Serial: d.Serial, Label: d.Label, Busy: d.Busy, SessionOnly: d.SessionOnly})
 	}
 	s.control(wire.RegisterDevices(devices))
 }

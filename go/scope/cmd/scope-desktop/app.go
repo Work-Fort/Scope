@@ -232,6 +232,7 @@ func (a *app) start(launch *update.Launch) error {
 		a.browsers = newBrowsers(a.ctx, a.at.data, browserbridge.Launcher{}, func(localID string) string { return a.lessee(localID) })
 		a.browsers.onChange(func() { a.request.refresh(); a.fileShare.refresh() })
 		a.browsers.tabs.chooseFiles = a.fileShare.open
+		a.browsers.tabs.editAccess = func(id string) { go a.desk.EditAccess(devicebridge.BrowserLocalID(id)) }
 		a.bridge = devicebridge.New(devicebridge.Options{Nexus: &a.bridgeFort, Serial: newSerialPorts(serialbridge.NewSystem()), Browsers: a.browsers, Ready: a.nexus, ConfigDir: a.at.config, Emit: a.emit,
 			Fort:            func() (string, string) { f := a.bridgeFort.get(); return f, h.Label(a.ctx, f) },
 			RefreshServices: func(context.Context) { h.RefreshServices() }, OnStatus: func(devicebridge.Status) { a.desk.Refresh() }})

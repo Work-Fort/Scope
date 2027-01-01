@@ -174,7 +174,7 @@ func (f *fixture) wantRegister(devices ...registerDevice) {
 	f.t.Helper()
 	want := make([]wire.Device, 0, len(devices))
 	for _, d := range devices {
-		want = append(want, wire.Device{LocalID: d.LocalID, Kind: d.Kind, Serial: d.Serial, Label: d.Label, Busy: d.Busy})
+		want = append(want, wire.Device{LocalID: d.LocalID, Kind: d.Kind, Serial: d.Serial, Label: d.Label, Busy: d.Busy, SessionOnly: d.SessionOnly})
 	}
 	frame, err := wire.RegisterDevices(want)
 	if err != nil {
@@ -730,12 +730,14 @@ func TestRescan(t *testing.T) {
 // at each look, which is no change to tell the fort.
 func TestTheFortDoesNotLearnABrowsersWebsites(t *testing.T) {
 	isolated := browser("bgr_1")
+	isolated.SessionOnly = false
 	fake := newFake(isolated)
 	fake.devices[0].Browser = &BrowserAccess{Origins: []string{"https://shop.example"}, Term: "session"}
 	f := setUp(t, fake, nil)
 	f.connect(registerDevice{LocalDevice: isolated}) // compares the whole frame
 	fake.mu.Lock()
 	fake.devices[0].Browser = &BrowserAccess{Origins: []string{"https://shop.example"}, Term: "until_revoked"}
+	fake.devices[0].PageTitle, fake.devices[0].PageOrigin = "Cart", "https://shop.example"
 	fake.mu.Unlock()
 	eventually(t, "the new term", func() bool {
 		d := f.bridge.Status().Devices

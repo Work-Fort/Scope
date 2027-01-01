@@ -71,10 +71,14 @@ type fort struct {
 	streams map[uint32]*agentConn
 	last    uint32
 	leases  int
+	calls   []string // what the app itself asked of the fort
 }
 
 // Call takes the leases that the app asks for, and tells of them over the tunnel.
 func (f *fort) Call(_ context.Context, service, method, path string, body []byte) (int, []byte, error) {
+	f.mu.Lock()
+	f.calls = append(f.calls, service+" "+method+" "+path)
+	f.mu.Unlock()
 	if service != "nexus" || path != "/v1/remote-devices/rdev_b/lease" {
 		return 0, nil, fmt.Errorf("%s %s %s", service, method, path)
 	}
@@ -83,7 +87,7 @@ func (f *fort) Call(_ context.Context, service, method, path string, body []byte
 		if want := `{"vm_id":"vm_1","until_revoked":true}`; string(body) != want {
 			return 0, nil, fmt.Errorf("lease %s, want %s", body, want)
 		}
-		f.grant()
+		f.lend()
 	case http.MethodDelete:
 		f.revoke()
 	}
@@ -210,7 +214,8 @@ func (f *fort) device(some bool) (serial string) {
 		}
 		d := devices[0].(map[string]any)
 		serial = d["serial"].(string)
-		if len(devices) != 1 || d["kind"] != "browser" || d["local_id"] != "browser:"+serial {
+		// Nexus keeps who may use a tab only for this share, so it has to know which is one.
+		if tab := strings.HasPrefix(serial, "tab_"); len(devices) != 1 || d["kind"] != "browser" || d["local_id"] != "browser:"+serial || (d["session_only"] == true) != tab {
 			f.t.Fatalf("%v", devices)
 		}
 		f.send(`{"type":"registered","devices":[{"id":"rdev_b","kind":"browser","serial":%q}]}`, serial)
@@ -221,8 +226,13 @@ func (f *fort) device(some bool) (serial string) {
 // lend leases the device to an agent.
 func (f *fort) lend() {
 	f.t.Helper()
+	f.lendTo("Ada")
+}
+
+func (f *fort) lendTo(agent string) {
+	f.t.Helper()
 	f.leases++
-	f.send(`{"type":"lease_updated","device_id":"rdev_b","lease_generation":"%d","lease":{"lease_id":"l%[1]d","device_id":"rdev_b","lessee":"Ada","vm_id":"vm_1","lent_by":"owner","until_revoked":true}}`, f.leases)
+	f.send(`{"type":"lease_updated","device_id":"rdev_b","lease_generation":"%d","lease":{"lease_id":"l%[1]d","device_id":"rdev_b","lessee":%q,"vm_id":"vm_1","lent_by":"owner","until_revoked":true}}`, f.leases, agent)
 }
 
 // open leases the device to an agent, whose stream it opens.
@@ -679,9 +689,9 @@ func TestSessionOnlyTabLendAndRevokeFromSettings(t *testing.T) {
 	refused()
 
 	// The title is for the user: the page gets it, and the fort no new list.
-	x.say(&nativemessaging.TabTitle{ShareID: "s1", Title: " Cart "})
+	x.say(&nativemessaging.TabTitle{ShareID: "s1", Title: " Cart ", Origin: shop})
 	status("titled", func(d []devicebridge.DeviceStatus) bool {
-		return free(d) && d[0].PageTitle == "Cart" && d[0].Label == tabLabel
+		return free(d) && d[0].PageTitle == "Cart" && d[0].PageOrigin == shop && d[0].Label == tabLabel
 	})
 	select {
 	case m := <-f.frames:

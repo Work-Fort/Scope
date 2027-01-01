@@ -16,6 +16,8 @@ import (
 type Device struct {
 	LocalID, Kind, Serial, Label string
 	Busy                         bool
+	// SessionOnly: Serial is made up for one share, so the fort keeps nothing under it.
+	SessionOnly bool
 }
 
 // RegisterDevices is the full list of attached devices.
@@ -23,7 +25,7 @@ func RegisterDevices(devices []Device) ([]byte, error) {
 	f := &nexusv1.RegisterRemoteDevicesFrame{Type: "register"}
 	for _, d := range devices {
 		f.Devices = append(f.Devices, &nexusv1.RemoteDeviceRegistration{
-			Kind: d.Kind, Serial: d.Serial, Label: d.Label, LocalId: d.LocalID, Busy: d.Busy,
+			Kind: d.Kind, Serial: d.Serial, Label: d.Label, LocalId: d.LocalID, Busy: d.Busy, SessionOnly: d.SessionOnly,
 		})
 	}
 	return protowire.Marshal(f)
