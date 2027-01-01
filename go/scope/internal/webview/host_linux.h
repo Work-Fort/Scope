@@ -18,6 +18,9 @@ typedef struct {
 	int hidden, background;
 } wf_look;
 
+// What wfCamera answers.
+enum { WF_CAMERA_DENY, WF_CAMERA_ALLOW, WF_CAMERA_ASK };
+
 int wf_init(int *guard);
 void wf_post(uintptr_t id);
 wf_window wf_open(uintptr_t id, const char *title, wf_look look, const char *origin, const char *boot_header, const char *boot, const char *script, const char *https_proxy, const char *extensions, const char *preview, const char *preview_key, const char *preview_script);

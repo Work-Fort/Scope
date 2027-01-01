@@ -79,8 +79,14 @@ static void no_script_paste(WKPreferences *preferences) {}
 	return nil;
 }
 
+// The camera only, and for the page itself: WebKit and macOS then ask the user.
 - (void)webView:(WKWebView *)view requestMediaCapturePermissionForOrigin:(WKSecurityOrigin *)origin initiatedByFrame:(WKFrameInfo *)frame type:(WKMediaCaptureType)type decisionHandler:(void (^)(WKPermissionDecision))decide API_AVAILABLE(macos(12.0)) {
-	decide(WKPermissionDecisionDeny);
+	if (type != WKMediaCaptureTypeCamera || !frame.isMainFrame) {
+		decide(WKPermissionDecisionDeny);
+		return;
+	}
+	NSString *address = [NSString stringWithFormat:@"%@://%@:%ld", origin.protocol, origin.host, (long)origin.port];
+	decide(wfCamera(self.number, (char *)address.UTF8String) ? WKPermissionDecisionPrompt : WKPermissionDecisionDeny);
 }
 
 // The user's own choice of files, for <input type="file">.

@@ -53,6 +53,30 @@ func TestNavigation(t *testing.T) {
 	}
 }
 
+func TestCameraIsForThePageItself(t *testing.T) {
+	const preview = "http://pv-4567.localhost:40002"
+	o := Options{Page: loopback.Bootstrap{Origin: origin, PreviewOrigin: preview}}
+	if o.camera(origin + "/") {
+		t.Error("a window that wasn't given it")
+	}
+	o.Camera = true
+	for address, want := range map[string]bool{
+		origin: true, origin + "/": true, origin + "/forts/a/chat?x=1": true,
+		preview: false, preview + "/": false, "about:blank": false, "about:srcdoc": false, "": false, "null": false,
+		"https://example.com/": false, "http://wf-0123.localhost:40002/": false, "http://wf-0123.localhost:400011/": false,
+		"https://wf-0123.localhost:40001/": false, "http://127.0.0.1:40001/": false, "http://user@wf-0123.localhost:40001/": false,
+		"blob:" + origin + "/1": false,
+	} {
+		if got := o.camera(address); got != want {
+			t.Errorf("%q: allowed %v", address, got)
+		}
+	}
+	o.Page = loopback.Bootstrap{}
+	if o.camera("") || o.camera("http://") {
+		t.Error("a window without a page")
+	}
+}
+
 // Text from outside can't end the script it is put in.
 func TestScriptsQuote(t *testing.T) {
 	o := Options{Page: loopback.Bootstrap{Origin: origin, Token: "tok"}, HourCycle: "h23"}

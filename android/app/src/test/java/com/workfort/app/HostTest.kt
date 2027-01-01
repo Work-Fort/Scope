@@ -71,8 +71,18 @@ class HostTest {
             .filter { "android:exported=\"true\"" in it.value }
             .map { Regex("android:name=\"([^\"]+)\"").find(it.value)!!.groupValues[1] }.toSet()
         assertEquals(setOf(".MainActivity", ".BootReceiver"), exported)
-        for (unused in listOf("RECORD_AUDIO", "CAMERA", "EXTERNAL_STORAGE", "REQUEST_INSTALL_PACKAGES", "DATA_SYNC", "LOCATION")) {
+        for (unused in listOf("RECORD_AUDIO", "EXTERNAL_STORAGE", "REQUEST_INSTALL_PACKAGES", "DATA_SYNC", "LOCATION")) {
             assertFalse(unused, unused in manifest)
+        }
+    }
+
+    /** Google Play hides the app from devices without what it requires, such as tablets and Chromebooks. */
+    @Test
+    fun `no device needs a camera for the app`() {
+        val manifest = File(project, "src/main/AndroidManifest.xml").readText()
+        assertTrue("android.permission.CAMERA" in manifest)
+        for (feature in listOf("camera", "camera.autofocus", "camera.front")) {
+            assertTrue(feature, "<uses-feature android:name=\"android.hardware.$feature\" android:required=\"false\" />" in manifest)
         }
     }
 }

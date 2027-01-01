@@ -55,6 +55,7 @@ const (
 	setErrorPage    = 20
 	setStatusBar    = 10
 	argsGetURI      = 3 // of navigation, new window and permission; of a request too
+	permGetKind     = 4
 	navPutCancel    = 8
 	winPutHandled   = 6
 	reqGetRequest   = 3
@@ -62,7 +63,9 @@ const (
 	documents       = 1 // COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT
 	permPutState    = 7
 	downloadCancel  = 5
+	permissionAsk   = 0 // COREWEBVIEW2_PERMISSION_STATE_DEFAULT
 	permissionDeny  = 2
+	permissionCam   = 2 // COREWEBVIEW2_PERMISSION_KIND_CAMERA
 	comQuery        = 0
 	comRelease      = 2
 	noInterface     = 0x80004002
@@ -489,9 +492,19 @@ func (w *Window) refuse(env, view, view4 *object) error {
 		// Handled, and no window of ours. The policy of internal/loopback stops the page
 		// before this: here WebView2 may already have sent the new window's request.
 		on(view, viewAddNewWindow, func(args *object) { args.call(winPutHandled, 1) }),
-		on(view, viewAddPermission, func(args *object) { args.call(permPutState, permissionDeny) }),
+		on(view, viewAddPermission, func(args *object) { args.call(permPutState, w.permission(args)) }),
 		on(view4, view4AddDownload, func(args *object) { args.call(downloadCancel, 1) }),
 	)
+}
+
+// permission lets WebView2, and then Windows, ask the user about the camera for the page
+// itself. The address is that of whoever asks. All else is refused.
+func (w *Window) permission(args *object) uintptr {
+	var kind uint32
+	if args.call(permGetKind, uintptr(unsafe.Pointer(&kind))) == nil && kind == permissionCam && w.camera(args.text(argsGetURI)) {
+		return permissionAsk
+	}
+	return permissionDeny
 }
 
 // answer lets the request for a document go to our own server only. Any other gets an

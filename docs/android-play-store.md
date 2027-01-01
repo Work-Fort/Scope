@@ -141,6 +141,11 @@ Don't ask for the battery permission: FCM wakes the app in Doze ([Push](#push)),
 Flow's requests. What has no push, such as other services and forts that don't use the relay, may be
 late in Doze until the user makes the exemption in the settings.
 
+Every build has the optional `CAMERA` permission, for photos that the user takes in Chat. Android asks the user the first
+time. The app works without it: `android.hardware.camera`, `.camera.front` and `.camera.autofocus` have
+`android:required="false"`, so Google Play also offers the app to tablets and Chromebooks without a camera. Only the
+shell's own page can use the camera (`CameraPermission.kt`). There is no microphone permission.
+
 ## Push
 
 The Play build (`build:go-android-play`) has Firebase Cloud Messaging; no other build has.
@@ -231,6 +236,7 @@ permission, a library or a new kind of data.
 | Password | Typed into the fort's sign-in page in the browser. Only the first administrator of a new fort types one into the app, which sends it to that fort |
 | Messages, files and other content | Exchanged with the fort. Downloads are saved to the phone |
 | Notification settings, sounds and read positions | On the device |
+| Photos that the user takes with the camera in Chat | Sent to the fort only when the user attaches them |
 | Push token of this installation (a device ID), only once the user is signed in to a fort that uses the push relay | Sent to `push.wfpn.net`, which passes it to Google's FCM to deliver a push. Never sent to a fort |
 | Push metadata: a random name for each of a fort's two services that send wakes, their public push keys, the network address, and when a fort sends a wake | `push.wfpn.net` and, for the delivery, Google's FCM. No message content, names or fort addresses. The random name, its send-only key and the phone's model go to that fort |
 
@@ -241,7 +247,7 @@ permission, a library or a new kind of data.
   are Firebase Cloud Messaging, which also has an installation ID of its own that it sends to Google, and
   [In-App Updates](#updates), which asks the Play Store app on the phone.
 - **Collected or shared:** data sent off the device counts as collected, even when it
-  goes to a server the user picked. Declare name, email address, user IDs, messages, and
+  goes to a server the user picked. Declare name, email address, user IDs, messages, photos, and
   files as collected for app functionality and account management, and not shared. Declare the
   push token and Firebase's installation ID as "Device or other IDs", collected for app functionality.
   Compare with [what Firebase says about its SDKs](https://firebase.google.com/docs/android/play-data-disclosure).

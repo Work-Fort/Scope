@@ -79,6 +79,9 @@ const s = new WebSocket('ws://' + location.host + '/hmr', 'vite-hmr');
 s.onmessage = (e) => { document.getElementById('p').textContent = e.data; tell('update ' + e.data) };
 s.onclose = () => tell('closed');
 s.onopen = () => tell('connected ' + s.protocol);
+Promise.resolve().then(() => navigator.mediaDevices.getUserMedia({video: true})).then(() => tell('camera reached'), e => tell('camera refused ' + e.name));
+const inner = (how) => { const f = document.createElement('iframe'); f.allow = 'camera'; if (how === 'srcdoc') f.srcdoc = '<p>x'; document.body.append(f); const go = () => Promise.resolve().then(() => f.contentWindow.navigator.mediaDevices.getUserMedia({video: true})).then(() => tell('inner ' + how + ' reached'), e => tell('inner ' + how + ' refused ' + e.name)); if (how === 'now') go(); else f.onload = go; };
+['now', 'srcdoc'].forEach(inner);
 `
 
 func (p *Previews) routes(mux *http.ServeMux) {

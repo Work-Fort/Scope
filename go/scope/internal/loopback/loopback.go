@@ -80,6 +80,14 @@ const (
 	documentCSP = "sandbox; frame-ancestors 'none'"
 )
 
+// What a page may ask the engine for, where the engine knows this header (Chromium). The
+// shell may ask for the camera and can't pass that on to a frame of another origin. Native
+// code decides too: see webview.Options.Camera.
+const (
+	shellDevices = "camera=(self), microphone=(), geolocation=(), display-capture=()"
+	noDevices    = "camera=(), microphone=(), geolocation=()"
+)
+
 // policy is csp, and on Windows no new windows: WebView2 asks its host about one only
 // after the engine has made it, when the request may be on its way. Links don't need
 // them: the shell sends those to open_external_url. Not elsewhere, as an engine may
@@ -358,6 +366,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	out.Set("Referrer-Policy", "same-origin")
 	out.Set("Cross-Origin-Resource-Policy", "same-origin")
 	out.Set("Cross-Origin-Opener-Policy", "same-origin")
+	out.Set("Permissions-Policy", noDevices)
+	if s.services {
+		out.Set("Permissions-Policy", shellDevices)
+	}
 
 	if status, why := s.check(r); status != 0 {
 		slog.Warn("loopback: refused", "why", why) // no URL: it could hold a secret
@@ -468,11 +480,12 @@ func (a *answer) WriteHeader(status int) {
 	if ours := a.policy["Content-Security-Policy"]; len(own) >= len(ours) && slices.Equal(own[:len(ours)], ours) {
 		own = own[len(ours):] // the service added its own to ours, or has none
 	}
-	for _, name := range []string{"Content-Security-Policy", "X-Frame-Options", "X-Content-Type-Options", "Referrer-Policy", "Cross-Origin-Resource-Policy", "Cross-Origin-Opener-Policy"} {
+	for _, name := range []string{"Content-Security-Policy", "X-Frame-Options", "X-Content-Type-Options", "Referrer-Policy", "Cross-Origin-Resource-Policy", "Cross-Origin-Opener-Policy", "Permissions-Policy"} {
 		h[name] = a.policy[name]
 	}
 	if a.signed {
 		h.Add("Vary", "Sec-Fetch-Dest") // the policy differs
+		h.Set("Permissions-Policy", noDevices)
 		switch {
 		case a.dest == "iframe" && !sandboxed(own):
 			if a.done {

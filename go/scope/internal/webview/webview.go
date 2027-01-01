@@ -16,8 +16,9 @@
 //     script that native code runs. The shell sends the links that the user clicks
 //     to its server's open_external_url;
 //     A frame may also show the page's previews, at the one origin that its server names;
-//   - opens no further windows, and gets no permission: clipboard reading, camera,
-//     microphone, location, notifications;
+//   - opens no further windows, and gets no permission: clipboard reading, microphone,
+//     location, notifications, screen. Only a window with Options.Camera may use the
+//     camera, without the microphone, in the page itself, and once the user agreed;
 //   - keeps cookies and storage in memory, or in a folder that ends with it;
 //   - has no developer tools.
 package webview
@@ -37,6 +38,8 @@ type Options struct {
 	Page loopback.Bootstrap
 	// HourCycle is the system's clock format, "h12", "h23" or "" if unknown.
 	HourCycle string
+	// Camera lets the page ask the user for the camera. Not for windows that approve.
+	Camera bool
 	// Closed is called on the main thread once the window is gone; nil is fine.
 	Closed func()
 
@@ -97,6 +100,9 @@ func (o Options) navigate(address string) (allow bool) {
 	// The previews' server answers a frame only: a window that asks stays where it is.
 	return owns(o.Page.Origin, address) || owns(o.Page.PreviewOrigin, address) || address == "about:blank" || address == "about:srcdoc"
 }
+
+// camera: whether the page at address may ask for the camera. A preview has another origin.
+func (o Options) camera(address string) bool { return o.Camera && owns(o.Page.Origin, address) }
 
 func quote(v any) string {
 	b, _ := json.Marshal(v) // escapes <, > and the line separators too

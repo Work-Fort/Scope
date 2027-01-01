@@ -38,9 +38,10 @@ for name in "$@"; do
   sed "s/@VERSION@/$version/" packaging/macos/Info.plist > "$app/Contents/Info.plist"
   plutil -lint "$app/Contents/Info.plist"
   cp packaging/icons/icon.icns THIRD-PARTY-NOTICES.txt "$app/Contents/Resources/"
-  # Notarizing asks for the hardened runtime. The app needs no exception from it: pages
-  # run in WebKit's own processes.
-  sign --options runtime "$app"
+  # Notarizing asks for the hardened runtime. The app needs the camera from it, and no
+  # exception for its code: pages run in WebKit's own processes.
+  plutil -lint packaging/macos/WorkFort.entitlements
+  sign --options runtime --entitlements packaging/macos/WorkFort.entitlements "$app"
   codesign --verify --strict --verbose=2 "$app"
   # The app gets a ticket of its own, so that it starts offline once it left the disk image.
   ditto -c -k --keepParent "$app" "$work/$name.zip"

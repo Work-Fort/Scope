@@ -216,7 +216,7 @@ func launch(t *testing.T, database string, openURL func(string) error) *app {
 	}
 	t.Cleanup(func() { h.Close() })
 	a.host, a.boot = h, h.Bootstrap()
-	a.window = openWindow(t, Options{Title: "main", Page: a.boot, HourCycle: "h23"})
+	a.window = openWindow(t, Options{Title: "main", Page: a.boot, HourCycle: "h23", Camera: true})
 	a.loaded(t)
 	return a
 }
@@ -370,7 +370,8 @@ func TestPageHasNoNativeAPI(t *testing.T) {
 		{"reading the clipboard", "return refused(() => soon(navigator.clipboard.readText()))", "refused"},
 		{"reading the clipboard's items", "return refused(() => soon(navigator.clipboard.read()))", "refused"},
 		{"pasting by script", "const e = document.body.appendChild(document.createElement('textarea')); e.focus(); return document.execCommand('paste') + e.value", "false"},
-		{"camera and microphone", "return refused(() => soon(navigator.mediaDevices.getUserMedia({audio: true})))", "refused"},
+		{"microphone", "return refused(() => soon(navigator.mediaDevices.getUserMedia({audio: true})))", "refused"},
+		{"camera and microphone", "return refused(() => soon(navigator.mediaDevices.getUserMedia({audio: true, video: true})))", "refused"},
 		{"location", "return refused(() => soon(new Promise((yes, no) => navigator.geolocation.getCurrentPosition(yes, no))))", "refused"},
 		{"notifications", "return typeof Notification === 'undefined' ? 'denied' : soon(Notification.requestPermission())", "denied"},
 
@@ -425,6 +426,10 @@ func TestPageHasNoNativeAPI(t *testing.T) {
 	case got := <-a.opened:
 		t.Errorf("the browser opened %q without a click", got)
 	default:
+	}
+
+	if got := r.ask(t, r.window, "return refused(() => soon(navigator.mediaDevices.getUserMedia({video: true})))"); got != "refused" {
+		t.Errorf("the camera in the approval window: %q", got)
 	}
 
 	// The window that may approve still can, once, and nothing else.

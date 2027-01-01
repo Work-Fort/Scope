@@ -68,6 +68,7 @@ func target(t *testing.T) http.Handler {
 		h.Set("Content-Security-Policy", "frame-ancestors *")
 		h.Set("Access-Control-Allow-Origin", "*")
 		h.Set("X-Frame-Options", "DENY")
+		h.Set("Permissions-Policy", "camera=*, microphone=*")
 		h.Set("Service-Worker-Allowed", "/")
 		h.Set("Cache-Control", "max-age=9999")
 		if r.URL.Path == "/away" {
@@ -203,6 +204,36 @@ func TestShellFramesOnlyItsPreviewOrigin(t *testing.T) {
 				t.Error("previews change more than frame-src")
 			}
 		})
+	}
+}
+
+// TestOnlyTheShellMayAskForTheCamera: and it can't pass that on to a preview.
+func TestOnlyTheShellMayAskForTheCamera(t *testing.T) {
+	const name, none = "Permissions-Policy", "camera=(), microphone=(), geolocation=()"
+	for way, key := range ways {
+		t.Run(way, func(t *testing.T) {
+			c := startPreviews(t, key)
+			if got := c.do("GET", "/", "", c.good()).Header.Values(name); !slices.Equal(got, []string{"camera=(self), microphone=(), geolocation=(), display-capture=()"}) {
+				t.Errorf("the shell: %q", got)
+			}
+			if got := c.at("GET", previewOpened, frame()).Header.Values(name); !slices.Equal(got, []string{none}) {
+				t.Errorf("a refused frame: %q", got)
+			}
+			_, mine := c.open("a")
+			if got := c.at("GET", "/", frame(mine[0], mine[1])); got.StatusCode != 200 || !slices.Equal(got.Header.Values(name), []string{none}) {
+				t.Errorf("a preview: %d %q", got.StatusCode, got.Header.Values(name))
+			}
+		})
+	}
+	a := approval(t)
+	if got := a.do("GET", "/", "", a.good(TokenHeader, "", "Origin", "", "Sec-Fetch-Dest", "document", "Sec-Fetch-Site", "none")).Header.Values(name); !slices.Equal(got, []string{none}) {
+		t.Errorf("an approval: %q", got)
+	}
+	s := serving(t, 200, "sandbox")
+	for _, dest := range []string{"iframe", "document"} {
+		if got := s.do("GET", preview, "", s.load(dest)).Header.Values(name); !slices.Equal(got, []string{none}) {
+			t.Errorf("a service's file, %s: %q", dest, got)
+		}
 	}
 }
 
