@@ -49,6 +49,7 @@ import java.util.concurrent.Executors
 class MainActivity : AppCompatActivity() {
     private val worker = Executors.newSingleThreadExecutor()
     private lateinit var frame: FrameLayout
+    private lateinit var camera: CameraPermission
     private lateinit var picker: FilePicker
     private lateinit var downloads: Downloads
     private lateinit var fullscreenVideo: FullscreenVideoHelper
@@ -82,7 +83,8 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge(SystemBarStyle.dark(Color.TRANSPARENT), SystemBarStyle.dark(Color.TRANSPARENT))
         super.onCreate(savedInstanceState)
-        picker = FilePicker(this)
+        camera = CameraPermission(this) { origin }
+        picker = FilePicker(this, camera)
         downloads = Downloads(this)
         frame = FrameLayout(this)
         ViewCompat.setOnApplyWindowInsetsListener(frame) { v, insets ->
@@ -209,6 +211,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun closePage() {
         synchronized(pendingLock) { listens = false }
+        camera.drop()
         val old = webView ?: return
         webView = null
         frame.removeView(old)

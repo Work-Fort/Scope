@@ -164,6 +164,16 @@ func wfRun(id C.uintptr_t) { runPosted(uintptr(id)) }
 //export wfClosed
 func wfClosed(id C.uintptr_t) { gone(uintptr(id)) }
 
+// wfCamera: whether the page at address may ask the user for the camera.
+//
+//export wfCamera
+func wfCamera(id C.uintptr_t, address *C.char) C.int {
+	if w := find(uintptr(id)); w != nil && w.camera(C.GoString(address)) {
+		return 1
+	}
+	return 0
+}
+
 //export wfNavigate
 func wfNavigate(id C.uintptr_t, address *C.char) C.int {
 	if navigate(uintptr(id), C.GoString(address)) {

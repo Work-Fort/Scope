@@ -107,7 +107,8 @@ The approval window in the tests proves only that the two windows are separate. 
 | Page token | start script, top frame only | start script, main frame only | start script; checks frame and origin itself, as WebView2 runs it in every frame |
 | Leaving our origin | refused in `decide-policy` | refused in the navigation delegate | cancelled in `NavigationStarting`, frames too; the request for a foreign document is answered by the host (`WebResourceRequested`) |
 | New windows | none | none | none; the policy's `sandbox` stops them in the engine |
-| Permissions (camera, location, …) | all denied | camera and microphone denied | all denied |
+| Permissions (microphone, location, …) | all denied | microphone denied | all denied |
+| Camera without microphone, for the page of the main window only | the app asks once per run, **Deny** is the default, nothing is stored | WebKit and macOS ask | WebView2 and Windows ask |
 | Clipboard reading by script | off (`javascript-can-access-clipboard`) | refused: WebKit's Paste menu for scripts is off (macOS 13.3 and later) | denied as a permission |
 | Cookies and storage | in memory, per window | in memory, per window | InPrivate, own folder, deleted at the end |
 | Process sandbox | `bwrap`, turned on by us | WebKit's own | WebView2's own |
@@ -135,7 +136,7 @@ with it on.
 | `TestSandbox` | The page's process has its own user, mount and PID namespaces, a system call filter and no new privileges, and can't see a file of the user |
 | `TestPageHasNoNativeAPI` | 32 attempts, all refused: Wails and Tauri globals, message handlers, `/wails/runtime`, clipboard, camera, location, approving by command or on the other server, frames, pop-ups, leaving, closing or moving the window. The approver got nothing; then the approval window approved exactly once |
 | `TestOtherPortGetsNoSecrets` | Another server on this machine, under our own host name and another port, got no request at all from the page: `fetch`, beacon, WebSocket, markup, forms, new windows, leaving. A second window did reach it, and brought neither `X-Workfort-Boot` nor a cookie |
-| `TestPermissionsAreDenied` | The permission handler denies a request that the test makes itself, so it needs no camera or location service. Linux and macOS ask the handler of a real window. Windows runs the window's own registration against a stand-in for WebView2, and checks new windows, downloads, leaving and requests for foreign documents too |
+| `TestPermissionsAreDenied` | The permission handler denies a request that the test makes itself, so it needs no camera or location service. The camera alone, for the page of the main window, leads to a question instead; on Linux `TestCamera…` has that, with WebKit's mock cameras. Linux and macOS ask the handler of a real window. Windows runs the window's own registration against a stand-in for WebView2, and checks new windows, downloads, leaving and requests for foreign documents too |
 | `TestSecretsOfALaunch` | A used or old bootstrap value, a wrong host, origin or frame, and a token without its cookie are refused. No secret in the URL, page, storage or log. After a restart the old port and secrets are dead |
 | `TestForeignPage` | A website in a WebView of the same process, holding the real page token, gets nowhere with `fetch`, script, frame or WebSocket |
 | `TestPageCanWork` | WASM runs. Media from `https:` isn't blocked by the policy; from `http:` it is. Clock format and time zone reach the page |

@@ -66,7 +66,7 @@ changes. The project's code signing policy (who may sign what, and the privacy s
 | `APPLE_API_PRIVATE_KEY` | contents of `AuthKey_<KEYID>.p8`; the job writes it to a file and sets `APPLE_API_KEY_PATH` |
 
 Signing turns on when `APPLE_CERTIFICATE` and `APPLE_SIGNING_IDENTITY` are set; notarization when all three `APPLE_API_*`
-secrets are set as well. `build:go-macos` then signs the app with the hardened runtime, and notarizes and staples the app and
+secrets are set as well. `build:go-macos` then signs the app with the hardened runtime and the camera entitlement (`packaging/macos/WorkFort.entitlements`), and notarizes and staples the app and
 the disk image. Without them the app is ad-hoc signed, which Apple Silicon requires to run at all; users then allow it once
 under System Settings > Privacy & Security > Open Anyway.
 

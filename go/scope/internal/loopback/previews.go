@@ -213,10 +213,14 @@ func (p *Previews) opened(r *http.Request) *previewing {
 
 // PreviewScript is what native code runs at the start of every page of the previews at
 // origin, on the systems where these have a key. It is part of the preview, which may read
-// or replace it: it only holds what the preview can ask for anyway.
+// or replace it: it only holds what the preview can ask for anyway. Except for the camera,
+// which it takes away for good, also from the preview's own empty frames: WebKit ignores
+// Permissions-Policy, and WebKitGTK doesn't tell native code which frame asks.
 func PreviewScript(origin string) string {
 	at, _ := json.Marshal(origin)
-	return `(()=>{if(window===window.top||location.origin!==` + string(at) + `)return;const Real=WebSocket;` +
+	return `(()=>{if(window===window.top||window.origin!==` + string(at) + `)return;` +
+		`if(window.MediaDevices)Object.defineProperty(MediaDevices.prototype,'getUserMedia',{value:async()=>{throw new DOMException('Not for previews','NotAllowedError')}});` +
+		`if(location.origin!==window.origin)return;const Real=WebSocket;` +
 		`window.WebSocket=new Proxy(Real,{construct(target,args,as){let [url,protocols]=args;try{` +
 		`const u=new URL(url,location.href);if(u.host===location.host){const x=new XMLHttpRequest();x.open('POST','` + previewSocket + `',false);x.send();` +
 		`if(x.status===200)protocols=[...[].concat(protocols??[]),'` + PreviewProtocol + `','` + PreviewProtocol + `.'+x.responseText]}}catch{}` +
@@ -332,6 +336,7 @@ func (p *Previews) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	out.Set("Cache-Control", "no-store") // the next preview has the same addresses
 	out.Set("Referrer-Policy", "no-referrer")
 	out.Set("X-Content-Type-Options", "nosniff")
+	out.Set("Permissions-Policy", noDevices) // previewAnswer keeps it, whatever the preview says
 	out.Set("Cross-Origin-Resource-Policy", "same-origin")
 
 	if r.Host == p.host && r.Header.Get("Sec-Fetch-Dest") == "document" {

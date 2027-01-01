@@ -265,6 +265,10 @@ func TestEmbeddedAndFlowWorkerLiveDesignHMR(t *testing.T) {
 				t.Errorf("Pylon's relay got %q", leaks)
 			}
 
+			if resp, _ := get("/", "iframe"); resp.StatusCode != 200 || !slices.Equal(resp.Header.Values("Permissions-Policy"), []string{"camera=(), microphone=(), geolocation=()"}) {
+				t.Errorf("a preview may ask for devices: %d %q", resp.StatusCode, resp.Header.Values("Permissions-Policy"))
+			}
+
 			s.fort.Previews.Lose()
 			if !closed(ws) {
 				t.Error("the socket outlives the access")

@@ -39,8 +39,68 @@ static gboolean decide(WebKitWebView *view, WebKitPolicyDecision *decision, WebK
 
 static GtkWidget *no_window(WebKitWebView *view, WebKitNavigationAction *action, gpointer id) { return NULL; }
 
-static gboolean no_permission(WebKitWebView *view, WebKitPermissionRequest *request, gpointer id) {
-	webkit_permission_request_deny(request);
+static GSList *camera_waiting; // requests that wait for the user's answer
+static gboolean camera_asking;
+
+static void camera_settle(gboolean allow) {
+	GSList *requests = camera_waiting;
+	camera_waiting = NULL;
+	for (GSList *r = requests; r; r = r->next) {
+		if (allow)
+			webkit_permission_request_allow(r->data);
+		else
+			webkit_permission_request_deny(r->data);
+	}
+	g_slist_free_full(requests, g_object_unref);
+}
+
+static void camera_answered(GtkDialog *dialog, int response, gpointer unused) {
+	wfCameraAnswered(response == GTK_RESPONSE_ACCEPT);
+	camera_settle(response == GTK_RESPONSE_ACCEPT);
+	gtk_widget_destroy(GTK_WIDGET(dialog));
+}
+
+// camera_closed: with its window too, and then without an answer.
+static void camera_closed(GtkWidget *dialog, gpointer unused) {
+	camera_asking = FALSE;
+	camera_settle(FALSE);
+}
+
+// camera_ask asks the user, once for all requests that come meanwhile.
+static void camera_ask(WebKitWebView *view, WebKitPermissionRequest *request) {
+	camera_waiting = g_slist_prepend(camera_waiting, g_object_ref(request));
+	if (camera_asking)
+		return;
+	camera_asking = TRUE;
+	GtkWidget *dialog = gtk_message_dialog_new(GTK_WINDOW(gtk_widget_get_toplevel(GTK_WIDGET(view))), GTK_DIALOG_DESTROY_WITH_PARENT,
+		GTK_MESSAGE_QUESTION, GTK_BUTTONS_NONE, "Allow WorkFort to use your camera?");
+	gtk_dialog_add_buttons(GTK_DIALOG(dialog), "Deny", GTK_RESPONSE_REJECT, "Allow", GTK_RESPONSE_ACCEPT, NULL);
+	gtk_dialog_set_default_response(GTK_DIALOG(dialog), GTK_RESPONSE_REJECT);
+	g_signal_connect(dialog, "response", G_CALLBACK(camera_answered), NULL);
+	g_signal_connect(dialog, "destroy", G_CALLBACK(camera_closed), NULL);
+	gtk_window_present(GTK_WINDOW(dialog));
+}
+
+// for_camera: the camera and nothing else, no microphone and no screen.
+static gboolean for_camera(WebKitPermissionRequest *request) {
+	if (!WEBKIT_IS_USER_MEDIA_PERMISSION_REQUEST(request))
+		return FALSE;
+	WebKitUserMediaPermissionRequest *media = WEBKIT_USER_MEDIA_PERMISSION_REQUEST(request);
+	return webkit_user_media_permission_is_for_video_device(media) && !webkit_user_media_permission_is_for_audio_device(media) &&
+		!webkit_user_media_permission_is_for_display_device(media);
+}
+
+// permission: WebKit names the page that the window shows, and not the frame that asks.
+// It refuses a frame of another origin itself, unless the page's markup lets it, and
+// loopback.PreviewScript takes the camera from the previews in any case.
+static gboolean permission(WebKitWebView *view, WebKitPermissionRequest *request, gpointer id) {
+	int answer = for_camera(request) ? wfCamera((uintptr_t)id, (char *)webkit_web_view_get_uri(view)) : WF_CAMERA_DENY;
+	if (answer == WF_CAMERA_ASK)
+		camera_ask(view, request);
+	else if (answer == WF_CAMERA_ALLOW)
+		webkit_permission_request_allow(request);
+	else
+		webkit_permission_request_deny(request);
 	return TRUE;
 }
 
@@ -167,6 +227,7 @@ wf_window wf_open(uintptr_t id, const char *title, wf_look look, const char *ori
 		"allow-file-access-from-file-urls", FALSE,
 		"allow-universal-access-from-file-urls", FALSE,
 		"disable-web-security", FALSE,
+		"enable-media-stream", TRUE, // the camera: see permission
 		NULL);
 
 	wf_window out;
@@ -184,7 +245,7 @@ wf_window wf_open(uintptr_t id, const char *title, wf_look look, const char *ori
 	g_signal_connect(out.view, "notify::uri", G_CALLBACK(keep_uri), NULL);
 	g_signal_connect(out.view, "web-process-terminated", G_CALLBACK(process_ended), data);
 	g_signal_connect(out.view, "notify::is-web-process-responsive", G_CALLBACK(responsive), data);
-	g_signal_connect(out.view, "permission-request", G_CALLBACK(no_permission), data);
+	g_signal_connect(out.view, "permission-request", G_CALLBACK(permission), data);
 	lock_zoom(out.view);
 
 	out.window = gtk_window_new(GTK_WINDOW_TOPLEVEL);

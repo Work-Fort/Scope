@@ -306,7 +306,7 @@ func (a *app) open() error {
 	if err := a.desk.StartTray(); err != nil {
 		slog.Warn("no tray icon; closing the window quits", "error", err)
 	}
-	o := webview.Options{Title: a.title(), Page: a.host.Bootstrap(), HourCycle: a.cycle, Hidden: a.desk.StartHidden(),
+	o := webview.Options{Title: a.title(), Page: a.host.Bootstrap(), HourCycle: a.cycle, Camera: true, Hidden: a.desk.StartHidden(),
 		MinWidth: desktop.MinWidth, MinHeight: desktop.MinHeight, Width: desktop.DefaultWidth, Height: desktop.DefaultHeight,
 		CloseRequested: func() bool { a.savePlace(); return a.desk.OnCloseRequested() },
 		Focused:        a.updates.CheckBinary, Moved: a.moved, Closed: webview.Quit}

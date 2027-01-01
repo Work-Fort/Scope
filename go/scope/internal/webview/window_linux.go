@@ -220,6 +220,33 @@ func wfResponsive(yes C.int) {
 	}
 }
 
+// cameraAnswer is the user's, for this run of the app: never stored. Main thread only.
+var cameraAnswer = cameraUnasked
+
+const (
+	cameraUnasked  = int(C.WF_CAMERA_ASK)
+	cameraAllowed  = int(C.WF_CAMERA_ALLOW)
+	cameraDeclined = int(C.WF_CAMERA_DENY)
+)
+
+// wfCamera decides about the camera for the page at address.
+//
+//export wfCamera
+func wfCamera(id C.uintptr_t, address *C.char) C.int {
+	if w := find(uintptr(id)); w == nil || !w.camera(C.GoString(address)) {
+		return C.WF_CAMERA_DENY
+	}
+	return C.int(cameraAnswer)
+}
+
+//export wfCameraAnswered
+func wfCameraAnswered(allow C.int) {
+	cameraAnswer = cameraDeclined
+	if allow != 0 {
+		cameraAnswer = cameraAllowed
+	}
+}
+
 //export wfRun
 func wfRun(id C.uintptr_t) { runPosted(uintptr(id)) }
 

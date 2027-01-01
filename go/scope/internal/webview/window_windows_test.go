@@ -22,6 +22,7 @@ type fake struct {
 	object *object
 	calls  []fakeCall
 	uri    string
+	kind   uint32  // of a permission
 	gives  *object // the request of a request's arguments, or a new response
 }
 
@@ -55,6 +56,10 @@ var (
 		*out = ptr(p)
 		return 0
 	})
+	fakeKind = syscall.NewCallback(func(this uintptr, out *uint32) uintptr {
+		*out = fakes[this].kind
+		return 0
+	})
 	fakeGet = syscall.NewCallback(func(this uintptr, out **object) uintptr {
 		*out = fakes[this].gives
 		return 0
@@ -82,7 +87,7 @@ func newFake(t *testing.T, uri string) *fake {
 // The handlers that every window registers refuse whatever the machine has. They
 // are the ones of lock, called as WebView2 calls them.
 func TestPermissionsAreDenied(t *testing.T) {
-	w := &Window{Options: Options{Page: loopback.Bootstrap{Origin: origin}}, id: ^uintptr(0)}
+	w := &Window{Options: Options{Camera: true, Page: loopback.Bootstrap{Origin: origin, PreviewOrigin: "http://pv-4567.localhost:40002"}}, id: ^uintptr(0)}
 	defer handlers.Range(func(h, id any) bool {
 		if id == w.id {
 			handlers.Delete(h)
@@ -107,7 +112,6 @@ func TestPermissionsAreDenied(t *testing.T) {
 		uri    string
 		want   []fakeCall
 	}{
-		{"a permission", view, viewAddPermission, "", []fakeCall{{permPutState, permissionDeny}}},
 		{"a new window", view, viewAddNewWindow, "", []fakeCall{{winPutHandled, 1}}},
 		{"a download", view4, view4AddDownload, "", []fakeCall{{downloadCancel, 1}}},
 		{"leaving", view, viewAddNavigation, "https://example.com/", []fakeCall{{navPutCancel, 1}}},
@@ -120,6 +124,34 @@ func TestPermissionsAreDenied(t *testing.T) {
 		if !slices.Equal(args.calls, x.want) {
 			t.Errorf("%s: calls %v, want %v", x.what, args.calls, x.want)
 		}
+	}
+
+	permission := (*handler)(ptr(registered(view, viewAddPermission)))
+	asks := func(uri string, kind uint32) []fakeCall {
+		args := newFake(t, uri)
+		args.kind = kind
+		args.object.methods[permGetKind] = fakeKind
+		syscall.SyscallN(permission.methods[3], uintptr(unsafe.Pointer(permission)), 0, uintptr(unsafe.Pointer(args.object)))
+		return args.calls
+	}
+	denied, prompt := []fakeCall{{permPutState, permissionDeny}}, []fakeCall{{permPutState, permissionAsk}}
+	for kind := range uint32(16) { // 1 is the microphone; 0 and those after 12 are for what we don't know
+		want := denied
+		if kind == permissionCam {
+			want = prompt
+		}
+		if got := asks(origin+"/", kind); !slices.Equal(got, want) {
+			t.Errorf("permission %d for the page: %v, want %v", kind, got, want)
+		}
+		for _, uri := range []string{"http://pv-4567.localhost:40002/", "https://example.com/", origin + "0/"} {
+			if got := asks(uri, kind); !slices.Equal(got, denied) {
+				t.Errorf("permission %d for %s: %v", kind, uri, got)
+			}
+		}
+	}
+	w.Camera = false
+	if got := asks(origin+"/", permissionCam); !slices.Equal(got, denied) {
+		t.Errorf("the camera in a window without it: %v", got)
 	}
 
 	// The request for a document, which WebView2 may send before it hears of a cancel.

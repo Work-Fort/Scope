@@ -7,6 +7,7 @@ import android.content.ContentResolver
 import android.content.Intent
 import android.net.Uri
 import android.webkit.MimeTypeMap
+import android.webkit.PermissionRequest
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebView
@@ -14,8 +15,11 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
 
-/** The system's file chooser for `<input type="file">`. Make it before the activity starts. */
-class FilePicker(private val activity: ComponentActivity) : WebChromeClient() {
+/**
+ * The system's file chooser for `<input type="file">`. Make it before the activity starts. As the
+ * page's [WebChromeClient] it also passes on what the page asks of the device, to [camera].
+ */
+class FilePicker(private val activity: ComponentActivity, private val camera: CameraPermission) : WebChromeClient() {
     private var waiting: ValueCallback<Array<Uri>>? = null
     private val chooser = activity.registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         answer(if (it.resultCode == Activity.RESULT_OK) chosen(it.data) else null)
@@ -38,6 +42,10 @@ class FilePicker(private val activity: ComponentActivity) : WebChromeClient() {
         }
         return true
     }
+
+    override fun onPermissionRequest(request: PermissionRequest) = camera.request(request)
+
+    override fun onPermissionRequestCanceled(request: PermissionRequest) = camera.canceled(request)
 
     /** An unanswered input never opens a chooser again. */
     fun answer(files: Array<Uri>?) {
