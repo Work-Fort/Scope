@@ -32,7 +32,7 @@ fun pushHttpClient(): OkHttpClient = OkHttpClient.Builder()
 
 private fun OkHttpClient.ask(request: Request): JSONObject = newCall(request).execute().use { r ->
     if (!r.isSuccessful) throw PushRefused(r.code, r.header("Retry-After")?.trim()?.toLongOrNull()?.let { it.coerceIn(0, 86_400) * 1000 })
-    val source = r.body?.source() ?: return JSONObject()
+    val source = r.body.source()
     if (source.request(MAX_ANSWER + 1)) throw IOException("the answer is too large")
     val text = source.readUtf8()
     try {

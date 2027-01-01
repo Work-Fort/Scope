@@ -6,7 +6,7 @@
  * They may not restyle it, use Voidable's private `--_void-*` variables, or
  * change the theme's colours for a part of the page.
  */
-import ts from 'typescript';
+import ts from 'typescript-6'; // TypeScript 7 has no JavaScript API
 import { describe, expect, it } from 'vitest';
 
 // Read from disk: Vitest empties CSS files that a test imports, also with `?raw`.

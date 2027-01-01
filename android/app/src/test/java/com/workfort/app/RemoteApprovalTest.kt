@@ -79,7 +79,7 @@ class RemoteApprovalTest {
         val statement = JSONObject(String(RemoteApproval.statement(remote, approve = true)))
         assertEquals(
             setOf("version", "purpose", "machine_id", "request_id", "request_sha256", "decision"),
-            statement.keySet(),
+            statement.keys().asSequence().toSet(),
         )
         assertEquals(1, statement.get("version"))
         assertEquals("workfort-remote-approval", statement.get("purpose"))
@@ -299,7 +299,7 @@ class RemoteApprovalTest {
     @Test
     fun statesThatExactlyThisJobIsSwitchedOff() {
         val statement = JSONObject(String(FixedJobs.statement(job)))
-        assertEquals(setOf("version", "purpose", "machine_id", "job_name", "nonce"), statement.keySet())
+        assertEquals(setOf("version", "purpose", "machine_id", "job_name", "nonce"), statement.keys().asSequence().toSet())
         assertEquals(1, statement.get("version"))
         assertEquals("workfort-remote-job-disable", statement.get("purpose"))
         assertEquals("srv-1", statement.get("machine_id"))
@@ -325,7 +325,7 @@ class RemoteApprovalTest {
         assertTrue(state.isNull("failed"))
         val item = state.getJSONArray("items").getJSONObject(0)
         assertEquals("wi_7", item.getString("item"))
-        assertEquals(setOf("machine_id", "fixed_job_state"), item.getJSONObject("fields").keySet())
+        assertEquals(setOf("machine_id", "fixed_job_state"), item.getJSONObject("fields").keys().asSequence().toSet())
         assertFalse(state.toString().contains("HARMLESS"))
 
         // Unchanged: only the list is read again.
@@ -338,7 +338,7 @@ class RemoteApprovalTest {
         val (path, sent) = fake.patched!!
         assertEquals("/v1/items/wi_7", path)
         val fields = sent.getJSONObject("fields_patch")
-        assertEquals(setOf("fixed_job_off"), fields.keySet())
+        assertEquals(setOf("fixed_job_off"), fields.keys().asSequence().toSet())
         val signature = JSONObject(fields.getString("fixed_job_off"))
         assertEquals("kid", signature.getString("key_id"))
         assertEquals("ecdsa-p256-sha256", signature.getString("algorithm"))

@@ -1,2 +1,6 @@
 packages:
   - "shell"
+# Our own packages are often used on the day of their release. All others must be a day old (pnpm's default).
+minimumReleaseAgeExclude:
+  - "@workfort/*"
+  - "@voidable/*"

@@ -85,7 +85,8 @@ for (const theme of ['dark', 'light'] as const) {
     await search(page, /Search 1,2\d\d teams/).fill('jonas reed');
     await page.getByRole('treeitem', { name: /jonas-reed/ }).click();
     const person = page.getByRole('region', { name: 'Access of jonas-reed' });
-    await expect(person).toContainText('repository payments-api, branch release/*');
+    await expect(person).toContainText('repository payments-api');
+    await expect(person).toContainText('branch release/*');
     await expect(person).toContainText('Through Payments Core');
     await shot(page, `person-${theme}`);
     // Combine says that the caller may change its policy, but doesn't answer `validate`: nothing offers a change.
@@ -223,7 +224,7 @@ for (const theme of ['dark', 'light'] as const) {
     await shot(page, `bundle-read-only-allows-${theme}`);
 
     // Another bundle has its own answer.
-    await page.getByRole('combobox', { name: 'Bundle' }).selectOption('reader');
+    await page.getByRole('tree', { name: 'Bundle', exact: true }).getByRole('treeitem', { name: /^Reader/ }).click();
     await expect(page.getByRole('button', { name: 'Give to kaia-ito' })).toBeVisible();
     await expect(banner).toHaveCount(0);
     await expect(push).toBeEnabled();
@@ -363,7 +364,7 @@ for (const theme of ['dark', 'light'] as const) {
       const give = async (capability: RegExp) => {
         await page.getByRole('button', { name: 'Add access' }).click();
         const add = dialogOf(page, 'Add access to Flow');
-        await expect(add).toContainText('Flow can’t use bundles from Hive yet');
+        await expect(add).toContainText('Flow can’t use bundles from Teams yet');
         await add.getByRole('checkbox', { name: capability }).click();
         await picture('add');
         await add.getByRole('button', { name: 'Add 1 capability' }).click();

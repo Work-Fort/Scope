@@ -33,20 +33,20 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.version }}
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
         with:
           package_json_file: web/package.json
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: lts/*
           cache: pnpm
           cache-dependency-path: web/pnpm-lock.yaml
       - name: Package it with the shell
         run: bash .mise/tasks/build/mfe-verifier
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: release-mfe-verifier
           path: |
@@ -66,17 +66,17 @@ jobs:
           - { arch: amd64, runner: ubuntu-24.04 }
           - { arch: arm64, runner: ubuntu-24.04-arm }
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.version }}
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go/scope/go.mod
           cache-dependency-path: go/scope/go.sum
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
         with:
           package_json_file: web/package.json
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: lts/*
           cache: pnpm
@@ -101,7 +101,7 @@ jobs:
       - name: WebKit's sandbox on a stock Ubuntu 24.04
         if: matrix.arch == 'amd64'
         run: bash .mise/tasks/test-go-linux-package
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: release-linux-${{ matrix.arch }}
           path: |
@@ -117,17 +117,17 @@ jobs:
     # Apple's notary service can take a while: four requests, one after the other.
     timeout-minutes: 200
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.version }}
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go/scope/go.mod
           cache-dependency-path: go/scope/go.sum
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
         with:
           package_json_file: web/package.json
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: lts/*
           cache: pnpm
@@ -196,7 +196,7 @@ jobs:
           cmp THIRD-PARTY-NOTICES.txt "$mount/WorkFort.app/Contents/Resources/THIRD-PARTY-NOTICES.txt"
           "$mount/WorkFort.app/Contents/MacOS/workfort" -version | grep -F "WorkFort $SCOPE_VERSION (direct download, with the shell)"
           hdiutil detach -quiet "$mount"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: release-macos
           path: dist/go/*.dmg
@@ -214,17 +214,17 @@ jobs:
       contents: read
       actions: read
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.version }}
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go/scope/go.mod
           cache-dependency-path: go/scope/go.sum
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
         with:
           package_json_file: web/package.json
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: lts/*
           cache: pnpm
@@ -282,7 +282,7 @@ jobs:
       - name: Upload the unsigned workfort.exe for SignPath
         id: unsigned-exe
         if: steps.sign.outputs.with == 'signpath'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: signpath-unsigned-exe
           path: dist/go/workfort.exe
@@ -320,7 +320,7 @@ jobs:
       - name: Upload the unsigned installer for SignPath
         id: unsigned-installer
         if: steps.sign.outputs.with == 'signpath'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: signpath-unsigned-installer
           path: dist/go/workfort-desktop-windows-x64-setup.exe
@@ -380,7 +380,7 @@ jobs:
           if (!$app.WaitForExit(5000)) { throw "the old app still runs" }
           Start-Process "$env:LOCALAPPDATA\WorkFort\uninstall.exe" -ArgumentList "/S", "_?=$env:LOCALAPPDATA\WorkFort" -Wait
           if ((Test-Path $exe) -or (Test-Path "$env:LOCALAPPDATA\WorkFort\THIRD-PARTY-NOTICES.txt") -or (Test-Path $key)) { throw "not uninstalled" }
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: release-windows
           path: dist/go/*-setup.exe
@@ -392,32 +392,34 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.version }}
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: "21"
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go/scope/go.mod
           cache-dependency-path: go/scope/go.sum
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
         with:
           package_json_file: web/package.json
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: lts/*
           cache: pnpm
           cache-dependency-path: web/pnpm-lock.yaml
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-provider: basic # the default one is proprietary
       - name: Install the Android SDK packages
-        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;35.0.0" "ndk;27.0.12077973" >/dev/null
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0" "ndk;30.0.16248370" >/dev/null
       # The upload key stays with android-play-publish.yml.
       - name: Build with a key for tests, and check for Google Play
         run: WORKFORT_TEST_KEY=1 bash .mise/tasks/build/go-android-play
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: android-test-key
           path: dist/go/workfort-play*
@@ -429,17 +431,17 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.version }}
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go/scope/go.mod
           cache-dependency-path: go/scope/go.sum
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
         with:
           package_json_file: web/package.json
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: lts/*
           cache: pnpm
@@ -480,7 +482,7 @@ jobs:
             xz -9 -c "dist/go/workfort-server-linux-$arch" > "dist/go/workfort-linux-$arch.xz"
           done
           cp THIRD-PARTY-NOTICES.txt dist/go/workfort-third-party-notices.txt
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: release-server
           path: |

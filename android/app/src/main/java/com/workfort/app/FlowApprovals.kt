@@ -187,7 +187,7 @@ class FlowApprovals(
     private fun send(request: Request): ByteArray =
         client.newCall(request).execute().use { response ->
             if (!response.isSuccessful) throw FlowStatus(response.code)
-            val source = response.body?.source() ?: return ByteArray(0)
+            val source = response.body.source()
             // One byte more than allowed tells a larger answer from one that just fits.
             if (source.request(MAX_ANSWER + 1)) throw UnreadableRequest("the request is too large")
             source.readByteArray()
