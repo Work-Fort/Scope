@@ -538,3 +538,32 @@ func TestASessionOnlyPortIsOnForThisSession(t *testing.T) {
 		t.Error("off, or saved")
 	}
 }
+
+func TestLendingASessionOnlyPort(t *testing.T) {
+	p := port("session:1")
+	p.SessionOnly = true
+	k := setUpKinds(t, t.TempDir(), nil, nil, []LocalDevice{p}, nil)
+	var calls []string
+	k.nexus.lease = func(method, path, body string) (int, string) {
+		calls = append(calls, method+" "+path+" "+body)
+		return 200, "{}"
+	}
+	invoke := func(command, args string) {
+		t.Helper()
+		if _, err := k.bridge.Invoke(t.Context(), command, json.RawMessage(args)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	k.connect(offered(p)...)
+	k.send(`{"type":"registered","devices":[{"id":"rdev_s","kind":"serial","serial":"session:1"}]}`)
+	eventually(t, "registered", func() bool { return k.device(p.LocalID).DeviceID != nil })
+	invoke("lend_device", `{"deviceId":"rdev_s","vmId":"vm_1","seconds":3600}`)
+	stream := k.use(k.ports, p, "rdev_s", 1)
+	invoke("take_back_device", `{"deviceId":"rdev_s"}`)
+	receive(t, stream.closed, "cut")
+	eventually(t, "free", func() bool { d := k.device(p.LocalID); return d.Lease == nil && !d.Streaming && d.DeviceID != nil })
+	// Nothing else is asked of the fort, so nothing that lasts is written.
+	if want := []string{`POST /v1/remote-devices/rdev_s/lease {"vm_id":"vm_1","ttl_sec":3600}`, "DELETE /v1/remote-devices/rdev_s/lease "}; !reflect.DeepEqual(calls, want) {
+		t.Errorf("got %q", calls)
+	}
+}

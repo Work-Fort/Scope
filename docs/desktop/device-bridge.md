@@ -26,7 +26,7 @@ bridge is not in the app: its USB side isn't written, and only the build tag
   ```
 
   Then, without a fort that has the phone, press **Share locally** on the phone's row
-  in Settings > General. A connection doesn't say who it is from, so until then the
+  in Settings > Sharing. A connection doesn't say who it is from, so until then the
   listener answers nobody. This lives in Scope only: it ends with **Stop local
   share**, when the phone is unplugged, turned off or leased by the fort, when
   phones are turned off, and when Scope quits. Serial ports are never on this listener.
@@ -66,8 +66,8 @@ pyserial's `rfc2217://<endpoint>`. The port is opened for Scope alone, for as lo
 as the stream lasts.
 
 The serial is the adapter's own ID (vendor, product, serial number). An adapter
-without one, or with the same one as another, gets an ID for this session. Its row
-says so, and it has no allow-list. Scope doesn't
+without one, or with the same one as another, gets an ID for this session
+(`session_only`), and who can use it is kept until the share ends. Scope doesn't
 offer to bind to the USB socket (`PhysicalPortID`) yet.
 
 On Linux the row names the program that has the port open, such as "screen (PID
@@ -87,7 +87,7 @@ that was lent after the VM started. It never chooses among several. There are tw
 |---|---|---|
 | What | a Chrome with an empty profile, `internal/browserbridge` | a tab of the user's own Chrome, through the extension ([`PROTOCOL.md`](../../extensions/chrome/PROTOCOL.md)) |
 | Is a device | while its grant holds: for the session, until a time however far away, or until revoked | from "Share this tab" until the share ends |
-| Serial | the grant's ID, so an allow-list lasts | made up for the share (`session_only`): no allow-list, and nobody can open it again after the share |
+| Serial | the grant's ID, so an allow-list lasts | made up for the share (`session_only`): who can use it is forgotten with the share, and nobody can open it again after that |
 | After a lost stream | the next one gets the same tab; Chrome starts again if it was closed | the next one gets the same tab, while it is shared |
 
 The end of a lease cancels what runs at once, and leaves the tab. Every stream has a
@@ -131,8 +131,8 @@ The window says which website the tab is on. For a shared tab that is what the e
 told last, with the start of a session or an answer to the agent, so it can be out of date
 after the user went elsewhere in the tab.
 
-Settings > General lists both sorts under "Browsers for agents", with "New browser"
-below them. An isolated Chrome is set up in a window of its own, which that button opens
+Settings > Sharing > Browsers and tabs has a list for each sort, with "New browser"
+above the isolated ones. An isolated Chrome is set up in a window of its own, which that button opens
 (`go/scope/cmd/scope-desktop/newbrowser.go`, `web/shell/src/new-browser`). The main
 page's one command for that, `new_browser_open`, only shows the window. Like the window
 for `sudo` requests, it has a server, a cookie and a token of its own and a policy under
@@ -146,7 +146,7 @@ can't run an isolated Chrome doesn't offer the commands, and the buttons aren't 
 "Create browser" is always enabled: a missing website or a date that isn't in the future
 is said at its field, and nothing is sent to the app.
 
-Each isolated Chrome's row says which websites it may open and until when
+The warning before one is removed says which websites it may open
 (`browser` in the status, `web/shell/src/lib/browser-summary.ts`). This stays on the
 computer: Nexus gets neither. Every isolated Chrome has an allow-list, also one until
 the browser closes, as its ID stays the same for as long as it is there. "Remove" in
@@ -201,53 +201,65 @@ workfort -install-browser-host <extension ID>
 workfort -uninstall-browser-host
 ```
 
-## Who can use a phone
+## Who can use a device
 
-The person who shares a phone decides who may use it, without any Nexus
-capability. There is one standing list per phone: the agents and teams on it can
-use the phone whenever it is plugged in and shared, until they are removed.
+The person who shares a device decides who may use it, without any Nexus
+capability. There is one list per device: the agents and teams on it can use the device
+whenever it is attached and shared, until they are removed.
 
-Each phone has a row in Settings > General and a submenu in the tray menu, which
-say "Ready" or who is using it:
+Settings > Sharing (`web/shell/src/components/sharing-settings.tsx`) has the phones, the
+serial ports, and the browsers and tabs, each with the switch of the kind and a list. What is in
+use comes first, and the order stays until Settings is opened again. In a window as narrow as a
+phone these are pages: the kinds, one kind, one device. A device's row says "Ready" or who is
+using it, and while it is on also who can use it:
 
-- **Edit access…** opens "Who can use" the phone: search the agents and teams, add
-  or remove them, and save. Removing everyone leaves the phone to its owner. From
-  the tray it opens Settings. It is the same list as `hive devices grants` in a
-  terminal.
-- **Disconnect** is there while someone uses the phone, and ends that at once. It
-  doesn't change the list: remove the agent or team there to keep it from
-  connecting again.
+- **Edit…** opens "Who can use" the device, the same dialog for every kind
+  (`device-access.tsx`): those who are allowed, and the agents and the teams to add. "Add" and
+  "Remove" save at once. Removing everyone leaves the device to its owner.
+- **Disconnect** is there while someone uses the device, and ends that at once. It doesn't
+  change the list: remove the agent or team there to keep it from connecting again.
 
-Hive's authorizer asks for this list when someone leases the phone from Nexus;
+"Edit access…" in the tray menu and in the Chrome extension's popup bring the window to the front
+and open that dialog (`workfort://open-settings` with `{"device": "<local_id>"}`). A tab that was
+shared a moment ago opens as soon as the fort has registered it.
+
+There are two places for the list (`web/shell/src/lib/device-grants.ts`):
+
+| Device | Kept by | Until |
+|---|---|---|
+| with a lasting ID | Hive, under kind and serial: `/v1/me/devices/{kind}/{serial}/grants`, as in `hive devices grants` | it is changed, also while the device is unplugged |
+| `session_only`: a shared tab, or a serial port without an ID of its own | Nexus, in memory: `/v1/remote-devices/{device_id}/session-grants` | the share ends. The next one starts empty |
+
+Scope registers the second sort with `session_only`, and Hive never learns about it. Saving
+replaces the whole list (`PUT`), or removes Hive's when it is empty (`DELETE`). The list is read
+again right before, so that changes made elsewhere meanwhile stay. Scope has no limit on its length.
+
+Hive's authorizer asks for its list when someone leases a device from Nexus;
 without an authorizer Nexus allows every such request. A lease ends when the
-tunnel, the VM's run or the job ends.
+tunnel, the VM's run or the job ends. Several agents can be on a list, but one at a time has the
+device. The dot on the extension's button stays blue until an agent opens the tab, as only then a
+session starts.
 
 The commands are in `go/scope/internal/devicebridge/lending.go`. Settings and the
 tray use `take_back_device`; the new state comes back over the tunnel
 (`lease_updated`). The tray has the window show an error with
-`workfort://device-bridge-request`. `lend_device` and `extend_device_loan`, which
-lease a device to one VM or job for a time, are still there, but nothing in the
-application calls them.
+`workfort://device-bridge-request`. `lend_device` and `extend_device_loan` are still there,
+but nothing in the application calls them. A shared tab's row has the title and the
+website of its page (`page_title` and `page_origin` in the status), if the extension
+tells them; the fort and the agent don't get them.
 
 The agents' names come from Hive (`web/shell/src/lib/lending.ts`): those of the
 teams where the user has `agent:read` or `agent:manage`. `GET /v1/agents` without a
 team needs that right for every team, so for other users each team is asked on its
 own.
 
-Hive keeps the list under the phone's kind and hardware serial
-(`/v1/me/devices/{kind}/{serial}/grants`), not Nexus's device ID, so it stays
-when the phone is unplugged. Settings shows it while the phone's switch is on. Saving
-replaces the whole list (`PUT`, at most 256 entries), or removes it when it is
-empty (`DELETE`). The code is in `web/shell/src/lib/device-grants.ts` and
-`web/shell/src/components/device-access.tsx`.
-
 ## What is shared
 
 Nothing is shared until the user turns it on (`switches.go`). There are two kinds of
 switches, and none changes who may use a device:
 
-- **Share USB phones with the Fort** and **Share serial ports with the Fort** in
-  Settings > General are off at first. While one is off, nobody looks for devices of that
+- **Share phones with the Fort**, **Share serial ports with the Fort** and **Share browsers and
+  tabs with the Fort** in Settings > Sharing are off at first. While one is off, nobody looks for devices of that
   kind; turning it off cuts their streams and takes them out of the list that Nexus has,
   which ends their leases. Without phones the local listener stops too. Turning one on
   lists what is attached in Settings, and shares nothing by itself.
@@ -259,16 +271,15 @@ The tray menu's "Turn On / Turn Off Phone & Serial Sharing" turns the switches o
 and serial ports on or off together, not those of the devices.
 
 "New browser" and "Share this tab" share the browser that the user made or chose. That
-turns on `browsers_enabled`, which has no switch in Settings; when it was off, the other
-browsers stay off.
+turns on `browsers_enabled`; when it was off, the other browsers stay off.
 
 The fort learns nothing about a device that isn't shared:
 
 - The WebSocket to Nexus is open only while a device that is there is shared. It closes
   about a second after the last one is unplugged, and at once when that is turned off.
 - `register` lists the shared devices only.
-- Settings doesn't show who may use a device that is off, as it asks Hive for that by
-  the device's serial.
+- Settings doesn't show who may use a device that is off, or let the user edit that: it would
+  have to ask the fort by the device's serial. Of a kind that is off it shows the switch only.
 
 The choices are in `device-bridge.json` in the app config directory:
 
@@ -295,7 +306,7 @@ Commands: `get_device_bridge_status`, `set_device_kind_enabled` (`kind`: `adb`,
 
 Nexus only learns why the stream closed: `unplugged`, `busy` (the phone is in use
 on this computer) or `error`. The details are on the phone's row in Settings >
-General, until the phone answers again, is unplugged, or is turned
+Sharing, until the phone answers again, is unplugged, or is turned
 off, and in the log file with the USB endpoint and the exact error:
 
 - "Another program is using this phone (for example adb on this computer). Close

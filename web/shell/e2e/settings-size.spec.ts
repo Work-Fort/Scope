@@ -11,7 +11,7 @@ import { stackUpdates } from '../src/lib/local-stack.fixture';
 
 const SHOTS = process.env.SETTINGS_SIZE_SHOTS;
 const WEB_TABS = ['general', 'forts', 'notifications', 'theme', 'access', 'about'];
-const DESKTOP_TABS = ['general', 'forts', 'notifications', 'theme', 'access', 'local', 'about'];
+const DESKTOP_TABS = ['general', 'sharing', 'forts', 'notifications', 'theme', 'access', 'local', 'about'];
 
 // Headless Chromium hides scrollbars, and with them the jitter they cause.
 test.use({ launchOptions: { ignoreDefaultArgs: ['--hide-scrollbars'] } });
@@ -40,7 +40,12 @@ async function openSettings(page: Page, mode: Mode, { scheme = 'dark', textScale
   if (mode === 'desktop') {
     // A Local WorkFort on this machine, which adds its tab.
     await page.addInitScript((updates) => {
-      (window as any).__host.commands.get_local_stack_updates = () => updates;
+      Object.assign((window as any).__host.commands, {
+        get_local_stack_updates: () => updates,
+        get_device_bridge_status: () => ({
+          enabled: true, phones_enabled: true, serial_enabled: true, browsers_enabled: true, connection: 'connected', error: null, local_listen: null, devices: [],
+        }),
+      });
     }, stackUpdates({ pending: false }));
   }
   await page.goto(CHAT_PATH);
@@ -85,10 +90,10 @@ function expectSame(now: Boxes, before: Boxes, step: string): void {
   }
 }
 
-/** The shown tab's panel, which scrolls below the strip. */
+/** The shown tab's panel, which scrolls below the strip. Sharing scrolls in its lists only. */
 const body = (page: Page) =>
   dialog(page)
-    .locator('void-tabs-content[active] > .settings-panel')
+    .locator('void-tabs-content[active] > :is(.settings-panel, .sharing)')
     .evaluate((el) => ({ top: el.scrollTop, room: el.scrollHeight - el.clientHeight, sideways: el.scrollWidth - el.clientWidth }));
 
 /** Every tab, there and back, leaves the dialog and the strip where they were. */

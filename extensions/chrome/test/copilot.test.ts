@@ -83,7 +83,7 @@ describe('one tab', () => {
     expect(answers('a')).toEqual([{ request_id: 'a', session_generation: '7', action_ok: { target_origin: SHOP } }]);
     expect(env.chrome.debugger.attach.mock.calls).toEqual([[{ tabId: 1 }, '1.3']]);
     expect(new Set(env.commands.map((c) => c.tabId))).toEqual(new Set([1]));
-    expect(popup.sent.at(-1)).toEqual({ status: 'shared', working: true, agent: 'pcb-designer', origin: SHOP });
+    expect(popup.sent.at(-1)).toEqual({ status: 'shared', working: true, agent: 'pcb-designer', origin: SHOP, access: false });
   });
 
   it('shares neither a tab in the background nor a page of the browser', async () => {
@@ -93,6 +93,26 @@ describe('one tab', () => {
     expect(env.chrome.debugger.attach).not.toHaveBeenCalled();
     expect(sent('share')).toEqual([]);
     expect(popup.sent.at(-1)).toEqual({ status: 'failed' });
+  });
+
+  it('tells the title of the page, and each change, only to an app that wants it', async () => {
+    env.tabs.get(1)!.title = 'Cart';
+    await shareTab();
+    expect(sent('tab_title')).toEqual([]);
+    say({ tab_title_wanted: {} });
+    const now = (over: object) => copilot.tabUpdated(1, { ...env.tabs.get(1)!, ...over } as chrome.tabs.Tab);
+    now({ title: 'Cart' });
+    now({ title: 'x'.repeat(400) });
+    copilot.tabUpdated(2, { ...env.tabs.get(2)!, title: 'Other' } as chrome.tabs.Tab);
+    now({ title: 'x'.repeat(400), url: 'https://pay.example/' });
+    now({ title: 'x'.repeat(400), url: 'chrome://settings/' });
+    const long = { share_id: shareId, title: 'x'.repeat(300) };
+    expect(sent('tab_title')).toEqual([
+      { share_id: shareId, title: 'Cart', origin: SHOP },
+      { ...long, origin: SHOP },
+      { ...long, origin: 'https://pay.example' },
+      { ...long, origin: '' },
+    ]);
   });
 
   it('does not take a second tab', async () => {
@@ -150,7 +170,7 @@ describe('a tab that could not be shared', () => {
     refuse();
     await shareTab();
     await shareTab();
-    expect(popup.sent.at(-1)).toEqual({ status: 'shared', working: false, agent: '', origin: SHOP });
+    expect(popup.sent.at(-1)).toEqual({ status: 'shared', working: false, agent: '', origin: SHOP, access: false });
     popup.onMessage.fire({ stop: true });
     await tick();
     expect(popup.sent.at(-1)).toEqual({ status: 'idle' });
@@ -409,7 +429,7 @@ describe('other websites', () => {
     say({ session_end: { share_id: shareId, session_generation: '7' } });
     asks('https://other.example/');
     expect(did('Fetch.continueRequest')).toEqual([{ requestId: 'F1' }]);
-    expect(popup.sent.at(-1)).toEqual({ status: 'shared', working: false, agent: '', origin: SHOP });
+    expect(popup.sent.at(-1)).toEqual({ status: 'shared', working: false, agent: '', origin: SHOP, access: false });
   });
 });
 
@@ -871,6 +891,27 @@ describe('the window with files', () => {
   });
 });
 
+describe('the window with who can use the tab', () => {
+  const press = () => popup.onMessage.fire({ access: true });
+
+  it('is asked for while a tab is shared, only from an app that offers it', async () => {
+    await shareTab();
+    press();
+    expect(popup.sent.at(-1)).toMatchObject({ status: 'shared', access: false });
+    say({ device_access_offered: {} });
+    expect(popup.sent.at(-1)).toMatchObject({ status: 'shared', access: true });
+    expect(sent('open_device_access')).toEqual([]);
+    press();
+    await startSession();
+    press();
+    expect(sent('open_device_access')).toEqual([{ share_id: shareId }, { share_id: shareId }]);
+    popup.onMessage.fire({ stop: true });
+    await tick();
+    press();
+    expect(sent('open_device_access')).toHaveLength(2);
+  });
+});
+
 describe('no raw debugger commands', () => {
   const cdp = { method: 'Runtime.evaluate', params: { expression: 'alert(1)' } };
 
@@ -911,7 +952,7 @@ describe('no raw debugger commands', () => {
 describe('the desktop app', () => {
   it('is asked for by its name, and left when nobody needs it', async () => {
     expect(env.chrome.runtime.connectNative).toHaveBeenCalledWith('app.workfort.browser_bridge');
-    expect(host.sent[0]).toEqual({ hello: { protocol_version: 1, extension_version: '0.1.0' } });
+    expect(host.sent[0]).toEqual({ hello: { protocol_version: 1, extension_version: '0.1.0+tab_title.open_device_access' } });
     popup.onDisconnect.fire();
     expect(host.disconnected).toBe(true);
   });
@@ -920,7 +961,7 @@ describe('the desktop app', () => {
     await shareTab();
     popup.onDisconnect.fire();
     expect(host.disconnected).toBe(false);
-    expect(openPopup().sent).toEqual([{ status: 'shared', working: false, agent: '', origin: SHOP }]);
+    expect(openPopup().sent).toEqual([{ status: 'shared', working: false, agent: '', origin: SHOP, access: false }]);
   });
 
   it('is not running when it does not say hello, or speaks another version', async () => {

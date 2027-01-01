@@ -308,7 +308,7 @@ func TestMenuItemsAct(t *testing.T) {
 	r.selected("tray-phone:disconnect:usb:A")
 	if want := []string{
 		openSettingsEvent + ` null`, openSettingsEvent + ` "about"`,
-		openSettingsEvent + ` null`, // Edit access…
+		openSettingsEvent + ` {"device":"usb:B"}`, // Edit access…
 		phoneRequestEvent + ` {"action":"failed","message":"Could not disconnect Pixel 5. Nexus says no."}`,
 	}; !slices.Equal(r.events, want) {
 		t.Errorf("events: %q", r.events)

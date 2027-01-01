@@ -16,7 +16,7 @@ const visible = () => [
   !get('dot').hidden ? (get('dot').className ? 'green dot' : 'blue dot') : get('warning').hasAttribute('hidden') ? 'no mark' : 'warning',
   ...[...document.body.querySelectorAll<HTMLElement>('h1, p, void-button')].filter((e) => !e.hidden).map((e) => e.textContent),
 ];
-const shared = (agent: string, origin = SHOP): View => ({ status: 'shared', working: agent !== '', agent, origin });
+const shared = (agent: string, origin = SHOP, access = true): View => ({ status: 'shared', working: agent !== '', agent, origin, access });
 
 beforeEach(() => {
   document.documentElement.innerHTML = read('public/popup.html').replace(/<script.*<\/script>/, '');
@@ -26,13 +26,14 @@ afterEach(() => vi.unstubAllGlobals());
 it.each<[string, View, string, string[]]>([
   ['ready', { status: 'idle' }, SHOP, ['no mark', TITLE, 'Share this tab with an agent.', 'shop.example', 'Share this tab']],
   ['connecting', { status: 'connecting' }, SHOP, ['no mark', TITLE, 'Share this tab with an agent.', 'shop.example', 'Share this tab']],
-  ['shared, no agent yet', shared(''), SHOP, ['blue dot', TITLE, 'Shared, waiting for an agent', 'shop.example', 'Share files', 'Stop sharing']],
-  ['agent at work', shared('sales-helper'), SHOP, ['green dot', TITLE, 'Shared with sales-helper', 'shop.example', 'Share files', 'Stop sharing']],
+  ['shared, no agent yet', shared(''), SHOP, ['blue dot', TITLE, 'Shared, waiting for an agent', 'shop.example', 'Edit access…', 'Share files', 'Stop sharing']],
+  ['shared, older app', shared('', SHOP, false), SHOP, ['blue dot', TITLE, 'Shared, waiting for an agent', 'shop.example', 'Share files', 'Stop sharing']],
+  ['agent at work', shared('sales-helper'), SHOP, ['green dot', TITLE, 'Shared with sales-helper', 'shop.example', 'Edit access…', 'Share files', 'Stop sharing']],
   [
     'agent without a name',
-    { status: 'shared', working: true, agent: '', origin: SHOP },
+    { status: 'shared', working: true, agent: '', origin: SHOP, access: true },
     SHOP,
-    ['green dot', TITLE, 'Shared with an agent', 'shop.example', 'Share files', 'Stop sharing'],
+    ['green dot', TITLE, 'Shared with an agent', 'shop.example', 'Edit access…', 'Share files', 'Stop sharing'],
   ],
   [
     'app not running',
@@ -119,6 +120,25 @@ it('asks for the window with files, from the moment that the tab is shared', asy
   }
   expect(get('files').nextElementSibling).toBe(get('button'));
   expect(port.sent).toEqual([{ files: true }, { files: true }]);
+});
+
+it('asks for the window with who can use the tab, if the app has one', async () => {
+  const port = new FakePort('popup');
+  vi.stubGlobal('chrome', {
+    tabs: { query: async () => [{ id: 7, url: `${SHOP}/cart` }] },
+    runtime: { connect: () => port },
+  });
+  await main();
+  for (const view of [{ status: 'idle' }, shared('', SHOP, false)]) {
+    port.onMessage.fire(view);
+    expect(get('access').hidden).toBe(true);
+    get('access').click();
+  }
+  expect(port.sent).toEqual([]);
+  port.onMessage.fire(shared(''));
+  expect(get('access').getAttribute('variant')).toBe('filled');
+  get('access').click();
+  expect(port.sent).toEqual([{ access: true }]);
 });
 
 it('asks for no more than it needs', () => {

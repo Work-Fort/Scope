@@ -25,6 +25,11 @@ const (
 	HostName = "app.workfort.browser_bridge"
 	// ProtocolVersion is the version of extensions/chrome/PROTOCOL.md.
 	ProtocolVersion = 1
+	// What an extension knows besides the first messages. They are in the build part of its
+	// version, such as "0.1.0+tab_title.open_device_access", as older hosts take any version
+	// but no other field.
+	tellsTitles   = "tab_title"
+	opensSettings = "open_device_access"
 
 	// MaxRequest and MaxResponse are the limits of workfort.scope.v1, in bytes of
 	// binary Protobuf.
@@ -57,6 +62,7 @@ type Message interface {
 
 // The extension's messages.
 type (
+	// ExtensionHello: the build part of ExtensionVersion says what else the extension knows.
 	ExtensionHello struct {
 		ProtocolVersion  uint32 `json:"protocol_version"`
 		ExtensionVersion string `json:"extension_version"`
@@ -105,6 +111,19 @@ type (
 	ShareFiles struct {
 		ShareID string `json:"share_id"`
 	}
+	// TabTitle is the title of the shared tab's page and its website, which is empty for a page
+	// without one. Both are for the user only. It comes after Share and whenever one of them
+	// changes, to a host that wants it.
+	TabTitle struct {
+		ShareID string `json:"share_id"`
+		Title   string `json:"title"`
+		Origin  string `json:"origin"`
+	}
+	// OpenDeviceAccess: the user wants to choose who may use the share. Only after
+	// DeviceAccessOffered.
+	OpenDeviceAccess struct {
+		ShareID string `json:"share_id"`
+	}
 	ShareEnded struct {
 		ShareID string    `json:"share_id"`
 		Reason  EndReason `json:"reason"`
@@ -116,7 +135,13 @@ type (
 	HostHello struct {
 		ProtocolVersion uint32 `json:"protocol_version"`
 	}
-	SessionStart struct {
+	// TabTitleWanted asks for TabTitle. Only for an extension that knows it: each side ends
+	// the connection when it gets a message that it doesn't know.
+	TabTitleWanted struct{}
+	// DeviceAccessOffered says that the host takes OpenDeviceAccess. As TabTitleWanted, only
+	// for an extension that knows it.
+	DeviceAccessOffered struct{}
+	SessionStart        struct {
 		ShareID           string     `json:"share_id"`
 		SessionGeneration Generation `json:"session_generation"`
 		AgentName         string     `json:"agent_name,omitempty"`
@@ -250,27 +275,37 @@ func (c *Capabilities) UnmarshalJSON(b []byte) error {
 	return nil
 }
 
-func (*ExtensionHello) name() string { return "hello" }
-func (*Share) name() string          { return "share" }
-func (*SessionReady) name() string   { return "session_ready" }
-func (*Response) name() string       { return "response" }
-func (*Blocked) name() string        { return "blocked" }
-func (*BlockGone) name() string      { return "block_gone" }
-func (*FileRequest) name() string    { return "file_request" }
-func (*FileCancel) name() string     { return "file_cancel" }
-func (*FileReceived) name() string   { return "file_received" }
-func (*ShareFiles) name() string     { return "share_files" }
-func (*ShareEnded) name() string     { return "share_ended" }
+func (*ExtensionHello) name() string   { return "hello" }
+func (*Share) name() string            { return "share" }
+func (*SessionReady) name() string     { return "session_ready" }
+func (*Response) name() string         { return "response" }
+func (*Blocked) name() string          { return "blocked" }
+func (*BlockGone) name() string        { return "block_gone" }
+func (*FileRequest) name() string      { return "file_request" }
+func (*FileCancel) name() string       { return "file_cancel" }
+func (*FileReceived) name() string     { return "file_received" }
+func (*ShareFiles) name() string       { return "share_files" }
+func (*TabTitle) name() string         { return "tab_title" }
+func (*OpenDeviceAccess) name() string { return "open_device_access" }
+func (*ShareEnded) name() string       { return "share_ended" }
 
-func (*HostHello) name() string    { return "hello" }
-func (*SessionStart) name() string { return "session_start" }
-func (*PolicyChange) name() string { return "policy" }
-func (*Request) name() string      { return "request" }
-func (*Decision) name() string     { return "decision" }
-func (*FileChunk) name() string    { return "file_chunk" }
-func (*FileRefused) name() string  { return "file_refused" }
-func (*SessionEnd) name() string   { return "session_end" }
-func (*ShareEnd) name() string     { return "share_end" }
+func (*HostHello) name() string           { return "hello" }
+func (*TabTitleWanted) name() string      { return "tab_title_wanted" }
+func (*DeviceAccessOffered) name() string { return "device_access_offered" }
+func (*SessionStart) name() string        { return "session_start" }
+func (*PolicyChange) name() string        { return "policy" }
+func (*Request) name() string             { return "request" }
+func (*Decision) name() string            { return "decision" }
+func (*FileChunk) name() string           { return "file_chunk" }
+func (*FileRefused) name() string         { return "file_refused" }
+func (*SessionEnd) name() string          { return "session_end" }
+func (*ShareEnd) name() string            { return "share_end" }
+
+// knows tells what is in the build part of the version.
+func (m *ExtensionHello) knows(what string) bool {
+	_, build, _ := strings.Cut(m.ExtensionVersion, "+")
+	return slices.Contains(strings.Split(build, "."), what)
+}
 
 // units is the length of s as the extension counts it.
 func units(s string) (n int) {
@@ -345,11 +380,19 @@ func (m *FileReceived) check() error {
 
 func (m *ShareFiles) check() error { return id(m.ShareID, "share_id") }
 
+func (m *TabTitle) check() error {
+	return first(id(m.ShareID, "share_id"), text(m.Title, 0, 300, "title"), when(m.Origin != "" && !isOrigin(m.Origin), "origin"))
+}
+
+func (m *OpenDeviceAccess) check() error { return id(m.ShareID, "share_id") }
+
 func (m *ShareEnded) check() error {
 	return first(id(m.ShareID, "share_id"), when(!oneOf(m.Reason, UserStopped, TabClosed, HostEnded, Failed), "reason"))
 }
 
-func (m *HostHello) check() error { return nil }
+func (m *HostHello) check() error           { return nil }
+func (m *TabTitleWanted) check() error      { return nil }
+func (m *DeviceAccessOffered) check() error { return nil }
 
 func (m *SessionStart) check() error {
 	return first(id(m.ShareID, "share_id"), generation(m.SessionGeneration), text(m.AgentName, 0, 200, "agent_name"), m.Policy.check())
@@ -474,13 +517,13 @@ func embed(to *bytes.Buffer, m wire.Message) error {
 // DecodeExtension reads a message of the extension, and refuses whatever isn't in
 // PROTOCOL.md.
 func DecodeExtension(b []byte) (Message, error) {
-	return decode(b, &ExtensionHello{}, &Share{}, &SessionReady{}, &Response{}, &Blocked{}, &BlockGone{}, &FileRequest{}, &FileCancel{}, &FileReceived{}, &ShareFiles{}, &ShareEnded{})
+	return decode(b, &ExtensionHello{}, &Share{}, &SessionReady{}, &Response{}, &Blocked{}, &BlockGone{}, &FileRequest{}, &FileCancel{}, &FileReceived{}, &ShareFiles{}, &TabTitle{}, &OpenDeviceAccess{}, &ShareEnded{})
 }
 
 // DecodeHost reads a message of the host as strictly, for whatever stands in for the
 // extension.
 func DecodeHost(b []byte) (Message, error) {
-	return decode(b, &HostHello{}, &SessionStart{}, &PolicyChange{}, &Request{}, &Decision{}, &FileChunk{}, &FileRefused{}, &SessionEnd{}, &ShareEnd{})
+	return decode(b, &HostHello{}, &TabTitleWanted{}, &DeviceAccessOffered{}, &SessionStart{}, &PolicyChange{}, &Request{}, &Decision{}, &FileChunk{}, &FileRefused{}, &SessionEnd{}, &ShareEnd{})
 }
 
 func decode(b []byte, known ...Message) (Message, error) {

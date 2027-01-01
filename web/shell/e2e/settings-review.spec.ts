@@ -12,7 +12,7 @@ import { CHAT_PATH, FORT, ShellHarness } from './harness';
 import { stackUpdates } from '../src/lib/local-stack.fixture';
 
 const SHOTS = process.env.SETTINGS_REVIEW_SHOTS;
-const TABS = ['general', 'forts', 'notifications', 'theme', 'access', 'local', 'about'];
+const TABS = ['general', 'sharing', 'forts', 'notifications', 'theme', 'access', 'local', 'about'];
 const OTHERS = [
   { name: 'production', label: 'Production', local: false, pylon: 'https://production.example', signed_in: true, direct: true },
   { name: 'staging', label: 'Staging', local: false, pylon: 'https://staging.example', signed_in: true, direct: true },
@@ -32,7 +32,7 @@ const BRIDGE = {
       lease: { lease_id: 'l1', lessee: 'hive', vm_id: 'vm-0', lent_by: 'kazw', expires_at: '2099-01-01T00:00:00Z' },
     },
     { local_id: 'serial:S', kind: 'serial', serial: 'S', label: 'CP2102 (ttyUSB0)', enabled: true, device_id: 'rdev_S', streaming: false, last_error: null, busy: false },
-    { local_id: 'browser:bgr_1', kind: 'browser', serial: 'bgr_1', label: 'Isolated browser 1', enabled: true, device_id: 'rdev_B', streaming: false, last_error: null, busy: false },
+    { local_id: 'browser:bgr_1', kind: 'browser', serial: 'bgr_1', label: 'Browser 1', enabled: true, device_id: 'rdev_B', streaming: false, last_error: null, busy: false },
   ],
 };
 const POLICY = { capabilities: ['workfort.policy.v1'], capability_base_paths: { 'workfort.policy.v1': '/v1/policy' } };
@@ -113,7 +113,13 @@ async function show(page: Page, value: string): Promise<void> {
   await dialog(page).locator(`void-tabs-trigger[value="${value}"]`).click();
   await expect(dialog(page).locator(`void-tabs-content[value="${value}"]`)).toBeVisible();
   if (value === 'general') await expect(page.locator('[data-tray-settings]')).toBeVisible();
-  if (value === 'general') await expect(page.locator('[data-device-access="usb:A"]')).toContainText('Nexus team');
+  if (value === 'sharing') {
+    // A narrow window begins with the kinds.
+    const phone = page.viewportSize()!.width > 560
+      ? page.locator('[data-device="usb:A"] [data-device-who]')
+      : page.locator('[data-sharing-kind="adb"]');
+    await expect(phone).toContainText(page.viewportSize()!.width > 560 ? 'Scope Lead, +2' : '1 in use');
+  }
   if (value === 'forts') await expect(page.locator('.fort-settings [data-fort-state]').first()).toContainText('Connected');
 }
 
@@ -156,6 +162,9 @@ test('every tab has bordered buttons and at most four controls on a line', async
 const sides = (page: Page) =>
   dialog(page).evaluate((root) => {
     const strip = root.querySelector('void-tabs-list')!.getBoundingClientRect();
+    // Sharing scrolls in its lists only, and is itself as wide as the groups of the others.
+    const sharing = root.querySelector('void-tabs-content[active] > .sharing')?.getBoundingClientRect();
+    if (sharing) return [{ left: Math.abs(sharing.left - strip.left), right: Math.abs(sharing.right - strip.right), room: 3 }];
     const panel = root.querySelector<HTMLElement>('void-tabs-content[active] > .settings-panel')!;
     const scrollBar = panel.getBoundingClientRect().left + panel.clientLeft + panel.clientWidth;
     return [...panel.querySelectorAll('.settings-group > void-panel')].map((group) => {
@@ -181,13 +190,12 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
   });
 }
 
-test('phones, serial ports and browsers have a frame each, beside a thin scroll bar', async ({ page, browserName }) => {
+test('General has no devices, and a long tab scrolls beside a thin scroll bar', async ({ page, browserName }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await openSettings(page, 'dark');
   await show(page, 'general');
-  for (const [name, device] of [['phones', 'usb:A'], ['serial-ports', 'serial:S'], ['browsers', 'browser:bgr_1']]) {
-    await expect(dialog(page).locator(`[data-group="${name}"] > void-panel [data-device-bridge-device]`)).toHaveAttribute('data-device-bridge-device', device!);
-  }
+  await expect(dialog(page).locator('void-tabs-content[active] [data-device]')).toHaveCount(0);
+  await show(page, 'theme');
   const bar = await dialog(page).locator('void-tabs-content[active] > .settings-panel').evaluate((panel) => {
     const part = (name: string) => getComputedStyle(panel, `::-webkit-scrollbar-${name}`);
     return {
@@ -256,10 +264,6 @@ for (const scheme of ['dark', 'light'] as const) {
     await dialog(page).locator('[data-renewal-import]').scrollIntoViewIfNeeded();
     await page.waitForTimeout(400);
     await page.screenshot({ path: `${SHOTS}/settings-certificate-renewal-1440-${scheme}.png` });
-    await show(page, 'general');
-    await dialog(page).locator('[data-new-browser]').scrollIntoViewIfNeeded();
-    await page.waitForTimeout(400);
-    await page.screenshot({ path: `${SHOTS}/settings-general-devices-1440-${scheme}.png` });
   });
 }
 

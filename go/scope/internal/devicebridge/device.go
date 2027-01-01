@@ -69,6 +69,10 @@ type LocalDevice struct {
 	// Browser is what the user chose for an isolated browser. It is for the user only:
 	// the fort doesn't get it.
 	Browser *BrowserAccess `json:"browser,omitempty"`
+	// PageTitle is that of a shared tab, if known. It is for the user only, like Browser.
+	PageTitle string `json:"page_title,omitempty"`
+	// PageOrigin is the website that goes with PageTitle, if it has one. Also for the user only.
+	PageOrigin string `json:"page_origin,omitempty"`
 }
 
 // BrowserAccess is where an isolated browser may go, and for how long.

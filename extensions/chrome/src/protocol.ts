@@ -62,6 +62,10 @@ export function approvalOf(files: Policy['files'], fileId: string): ApprovedFile
 
 export type HostMessage =
   | { kind: 'hello'; protocolVersion: number }
+  /** The desktop app shows the title of the shared page to the user. */
+  | { kind: 'tab_title_wanted' }
+  /** The desktop app can show the user who may use the share. */
+  | { kind: 'device_access_offered' }
   | { kind: 'session_start'; shareId: string; generation: bigint; agentName: string; policy: Policy }
   | { kind: 'policy'; shareId: string; policy: Policy }
   | { kind: 'request'; request: Request }
@@ -86,6 +90,10 @@ export type ExtensionMessage =
   | { file_received: { transfer_id: string; offset: number } }
   /** The user wants to choose files for the share. */
   | { share_files: { share_id: string } }
+  /** Only to a desktop app that wants it. */
+  | { tab_title: { share_id: string; title: string; origin: string } }
+  /** The user wants to choose who may use the share. Only to a desktop app that offers it. */
+  | { open_device_access: { share_id: string } }
   | { share_ended: { share_id: string; reason: ShareEndReason } };
 
 export const encodeResponse = (r: Response): ExtensionMessage => ({ response: toWireJson(BrowserBridgeResponseSchema, r) });
@@ -166,6 +174,8 @@ const policy: Reader<Policy> = (v, name) => {
 
 const messages: { [K in HostMessage['kind']]: (v: unknown) => Extract<HostMessage, { kind: K }> } = {
   hello: (v) => ({ kind: 'hello', protocolVersion: object(v, 'hello', { protocol_version: count }).protocol_version }),
+  tab_title_wanted: (v) => (object(v, 'tab_title_wanted', {}), { kind: 'tab_title_wanted' }),
+  device_access_offered: (v) => (object(v, 'device_access_offered', {}), { kind: 'device_access_offered' }),
   session_start: (v) => {
     const m = object(v, 'session_start', {
       share_id: id,

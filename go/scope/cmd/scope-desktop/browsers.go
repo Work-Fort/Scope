@@ -50,7 +50,7 @@ const (
 	// removeBrowser is the main page's command to revoke the grant of an isolated browser.
 	removeBrowser = "remove_browser"
 
-	isolatedLabel = "Isolated browser" // and its number
+	isolatedLabel = "Browser" // and its number
 	tabLabel      = "Shared browser tab"
 
 	// attachGrace is how long a stream's open waits to say why no browser starts. It is

@@ -277,6 +277,10 @@ export interface DeviceBridgeDevice {
   session_only?: boolean;
   /** Only an isolated browser has it. */
   browser?: BrowserAccess;
+  /** Of a shared tab, if its browser has told it. */
+  page_title?: string;
+  /** The website of that page, if it has one. */
+  page_origin?: string;
   /** Nexus device id (`rdev_...`) once registered. */
   device_id: string | null;
   lease: DeviceBridgeLease | null;
@@ -313,6 +317,9 @@ export interface DeviceBridgeStatus {
   /** Address of the single-host TCP bridge, when it listens. */
   local_listen: string | null;
 }
+
+/** Detail of `DESKTOP_OPEN_SETTINGS_EVENT` for who can use a shared device, by its local ID. */
+export interface OpenDeviceAccess { device: string }
 
 /** Emitted whenever the device bridge status changes. */
 export const DEVICE_BRIDGE_STATUS_EVENT = 'workfort://device-bridge-status';

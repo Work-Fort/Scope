@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createSignal, flush } from 'solid-js';
+import { flush } from 'solid-js';
 import { render } from '@solidjs/web';
-import { DeviceAccessRow } from './device-access';
+import { accessTerm, DeviceAccessDialog, ROWS } from './device-access';
 import { toasts } from '../stores/toasts';
 import type { DeviceBridgeDevice } from '../lib/mobile';
 
@@ -12,9 +12,22 @@ const phone: DeviceBridgeDevice = {
   enabled: true,
   local_id: 'usb:A', kind: 'adb', serial: 'SER1', label: 'Pixel 5', device_id: 'rdev_1', lease: null, streaming: false, last_error: null, busy: false,
 };
+const onLoaded = vi.fn();
+const onClose = vi.fn();
 type Grant = { kind: string; id: string };
 
-describe('DeviceAccessRow', () => {
+describe('accessTerm', () => {
+  it('says how long it lasts for each kind of device', () => {
+    const of = (over: Partial<DeviceBridgeDevice>) => accessTerm({ ...phone, ...over });
+    expect(of({})).toBe('They can use the phone whenever you plug it in and share it, until you remove them.');
+    expect(of({ kind: 'serial' })).toBe('They can use the serial port whenever you connect and share it, until you remove them.');
+    expect(of({ kind: 'serial', session_only: true })).toBe('They can use the serial port until you stop sharing it.');
+    expect(of({ kind: 'browser' })).toBe('They can use the browser whenever you share it, until you remove them.');
+    expect(of({ kind: 'browser', session_only: true })).toBe('They can use the tab until you stop sharing it.');
+  });
+});
+
+describe('DeviceAccessDialog', () => {
   let dispose: (() => void) | undefined;
   let grants: Grant[];
   let refuse: Record<string, [status: number, body: unknown]>;
@@ -24,38 +37,32 @@ describe('DeviceAccessRow', () => {
   const settle = async () => {
     for (let i = 0; i < 4; i += 1) { await new Promise((r) => setTimeout(r, 0)); flush(); }
   };
-  const mount = async (over: { active?: boolean; signedIn?: boolean } = {}) => {
-    const [active, setActive] = createSignal(over.active ?? true);
+  const mount = async () => {
     const root = document.createElement('div');
     document.body.append(root);
-    dispose = render(() => <DeviceAccessRow device={phone} active={active()} signedIn={over.signedIn ?? true} />, root);
-    await settle();
-    return setActive;
-  };
-  const caption = () => document.querySelector('[data-device-access-caption]')!.textContent;
-  const dialog = () => document.querySelector('.device-dialog');
-  const button = (name: string, within: ParentNode = document) =>
-    [...within.querySelectorAll('void-button')].find((b) => (b.getAttribute('aria-label') ?? b.textContent!.trim()) === name) as
-      (HTMLElement & { disabled: boolean }) | undefined;
-  const press = async (name: string, within?: ParentNode) => {
-    button(name, within)!.dispatchEvent(new CustomEvent('void-click', { bubbles: true }));
+    dispose = render(() => <DeviceAccessDialog device={phone} onLoaded={onLoaded} onClose={onClose} />, root);
     await settle();
   };
-  const search = async (value: string) => {
-    dialog()!.querySelector('void-input')!.dispatchEvent(new CustomEvent('void-input', { bubbles: true, detail: { value } }));
+  const pane = (tab: string) => document.querySelector(`[data-access-pane="${tab}"]`)!;
+  const keys = (tab: string) => [...pane(tab).querySelectorAll('[data-grantee]')].map((e) => e.getAttribute('data-grantee'));
+  const text = (part: string, within: ParentNode = document) => within.querySelector(`[data-access-${part}]`)?.textContent?.trim();
+  const fire = async (el: Element, type: string, detail?: object) => {
+    el.dispatchEvent(new CustomEvent(type, { bubbles: true, detail }));
     await settle();
   };
-  const showKind = async (value: string) => {
-    dialog()!.querySelector('void-segmented-control')!.dispatchEvent(new CustomEvent('void-change', { bubbles: true, detail: { value } }));
-    await settle();
-  };
-  const keys = (part: string) => [...document.querySelectorAll(`[data-access-${part}] [data-grantee]`)].map((e) => e.getAttribute('data-grantee'));
-  const text = (part: string) => document.querySelector(`[data-access-${part}]`)?.textContent;
+  const showTab = (value: string) => fire(document.querySelector('void-tabs')!, 'void-change', { value });
+  const search = (tab: string, value: string) => fire(pane(tab).querySelector('void-input')!, 'void-input', { value });
+  const tick = (tab: string, key: string, checked = true) => fire(pane(tab).querySelector(`[data-grantee="${key}"]`)!, 'void-change', { checked });
+  const all = () => document.querySelector('[data-access-all]') as HTMLElement & { checked: boolean; indeterminate: boolean };
+  const save = () => document.querySelector('[data-access-save]') as HTMLElement & { disabled: boolean };
+  const press = (el: Element) => fire(el, 'void-click');
 
   beforeEach(() => {
     grants = [{ kind: 'agent', id: 'a1' }, { kind: 'team', id: 't2' }];
     refuse = {};
     writes = [];
+    onLoaded.mockReset();
+    onClose.mockReset();
     reads = [];
     const agents = Array.from({ length: 1500 }, (_, i) => ({ ID: `a${i}`, Name: `Agent ${i}`, TeamID: `t${i % 1100}` }));
     const teams = Array.from({ length: 1100 }, (_, i) => ({ id: `t${i}`, slug: `team-${i}`, display_name: `Team ${i}` }));
@@ -81,132 +88,107 @@ describe('DeviceAccessRow', () => {
     vi.unstubAllGlobals();
   });
 
-  it('names who may use the phone, and reads again each time Settings opens', async () => {
-    const setActive = await mount({ active: false });
-    expect(reads).toEqual([]);
-    setActive(true);
-    await settle();
-    expect(caption()).toBe('Agent 1, Team 2 (team)');
-    setActive(false);
-    await settle();
-    grants = [];
-    setActive(true);
-    await settle();
-    expect(caption()).toMatch(/^None/);
-    expect(caption()).toBe('None. Only you can use this phone.');
-    expect(button('Edit access to Pixel 5')!.textContent!.trim()).toBe('Edit access…');
-  });
-
-  it('asks nothing of the fort before signing in', async () => {
-    await mount({ signedIn: false });
-    expect(reads).toEqual([]);
-    expect(caption()).toMatch(/Sign in/);
-    expect(button('Edit access to Pixel 5')!.disabled).toBe(true);
-  });
-
-  it('adds an agent and a team found among thousands, and removes one', async () => {
+  it('lists who is allowed, and offers only the others to add', async () => {
     await mount();
-    await press('Edit access to Pixel 5');
-    expect(dialog()!.querySelector('p')!.textContent).toBe(
-      'These agents and teams can use the phone whenever you plug it in and share it, until you remove them.',
-    );
-    // Those allowed before stay allowed.
+    expect(text('count')).toBe('2');
     expect(keys('allowed')).toEqual(['agent:a1', 'team:t2']);
-    expect(keys('results')).toHaveLength(5);
-    expect(text('count')).toBe('Showing 5 of 1,500 agents. Search to find the others.');
-    expect(button('Save')!.disabled).toBe(true);
-
-    await search('agent 1499');
-    expect(keys('results')).toEqual(['agent:a1499']);
-    await press('Add Agent 1499');
-    // The button of the same entry now takes it back.
-    expect(button('Remove Agent 1499', document.querySelector('[data-access-results]')!)).toBeDefined();
-    await showKind('team');
-    await search('team 1099');
-    expect(keys('results')).toEqual(['team:t1099']);
-    await press('Add Team 1099');
-    await search('nobody');
-    expect(text('count')).toBe('No teams match.');
-    await press('Remove Agent 1', document.querySelector('[data-access-allowed]')!);
-    expect(text('summary')).toBe('2 to add, 1 to remove. Nothing changes until you save.');
-    expect(writes).toEqual([]);
-
-    await press('Save');
-    expect(writes).toEqual([{
-      method: 'PUT', body: { grants: [{ kind: 'team', id: 't2' }, { kind: 'agent', id: 'a1499' }, { kind: 'team', id: 't1099' }] },
-    }]);
-    expect(dialog()).toBeNull();
-    expect(caption()).toBe('Team 2 (team), Agent 1499, Team 1099 (team)');
-    expect(toasts().some((t) => t.variant === 'success' && t.message === 'Saved who can use Pixel 5.')).toBe(true);
+    expect(pane('allowed').textContent).toMatch(/Agent 1\s*Agent, Team 1/);
+    expect(onLoaded).toHaveBeenCalledWith(grants);
+    expect(keys('agent')).toHaveLength(ROWS);
+    expect(keys('agent')).not.toContain('agent:a1');
+    expect(keys('team')).not.toContain('team:t2');
+    expect(pane('agent').querySelector('void-input')!.outerHTML).toContain('Search 1,499 agents');
+    expect([save().textContent!.trim(), save().disabled]).toEqual(['Remove', true]);
   });
 
-  it('clears the list, after saying what that means', async () => {
+  it('adds all of over 1,200 agents at once', async () => {
     await mount();
-    await press('Edit access to Pixel 5');
-    await press('Remove all');
+    await showTab('agent');
+    expect(all().textContent!.trim()).toBe('Select all 1,499');
+    await fire(all(), 'void-change', { checked: true });
+    expect(save().textContent!.trim()).toBe('Add 1,499');
     expect(writes).toEqual([]);
-    expect(text('summary')).toMatch(/^Saving removes all access/);
-    await press('Remove all access');
+    await press(save());
+    expect(writes).toHaveLength(1);
+    expect((writes[0]!.body as { grants: Grant[] }).grants).toHaveLength(1501);
+    expect(text('count')).toBe('1,501');
+    expect(text('none', pane('agent'))).toBe('No more agents to add.');
+    // The new ones first.
+    expect(keys('allowed')[0]).toMatch(/^agent:a/);
+  });
+
+  it('keeps what is ticked in each tab, also when a search hides it', async () => {
+    await mount();
+    await tick('allowed', 'team:t2');
+    expect([all().checked, all().indeterminate]).toEqual([false, true]);
+    await showTab('agent');
+    await search('agent', 'agent 1499');
+    expect(keys('agent')).toEqual(['agent:a1499']);
+    await tick('agent', 'agent:a1499');
+    expect(all().checked).toBe(true);
+    await search('agent', 'nobody');
+    expect(text('none', pane('agent'))).toBe('No agents match.');
+    expect(save().textContent!.trim()).toBe('Add 1');
+    await showTab('allowed');
+    // Yellow with dark text in both colour schemes.
+    expect([save().textContent!.trim(), save().getAttribute('color'), save().getAttribute('data-theme')]).toEqual(['Remove 1', 'caution', 'dark']);
+    await press(save());
+    expect(writes).toEqual([{ method: 'PUT', body: { grants: [{ kind: 'agent', id: 'a1' }] } }]);
+    expect([save().disabled, save().getAttribute('data-theme')]).toEqual([true, null]);
+    await showTab('agent');
+    expect(save().textContent!.trim()).toBe('Add 1');
+  });
+
+  it('removes the last one, and then says that only the owner can use it', async () => {
+    await mount();
+    await fire(all(), 'void-change', { checked: true });
+    await press(save());
     expect(writes).toEqual([{ method: 'DELETE' }]);
-    expect(caption()).toMatch(/^None/);
-    expect(toasts().some((t) => t.message === 'Removed all access to Pixel 5.')).toBe(true);
+    expect(text('none', pane('allowed'))).toBe('None. Only you can use this phone.');
+    expect(onLoaded).toHaveBeenLastCalledWith([]);
   });
 
-  it('cancels without a change', async () => {
-    await mount();
-    await press('Edit access to Pixel 5');
-    await press('Remove all');
-    await press('Cancel');
-    expect(writes).toEqual([]);
-    expect(caption()).toBe('Agent 1, Team 2 (team)');
-  });
-
-  it('keeps the changes when saving fails', async () => {
+  it('keeps the ticks and says why when saving fails', async () => {
     refuse[`PUT ${GRANTS}`] = [422, { detail: 'no such agent: a0' }];
     await mount();
-    await press('Edit access to Pixel 5');
-    await press('Add Agent 0');
-    await press('Save');
+    await showTab('agent');
+    await tick('agent', 'agent:a0');
+    await press(save());
     expect(text('error')).toBe('Could not save. no such agent: a0');
-    expect(keys('allowed')).toEqual(['agent:a1', 'team:t2', 'agent:a0']);
+    expect([save().textContent!.trim(), save().disabled]).toEqual(['Add 1', false]);
     refuse = {};
-    await press('Save');
-    expect(dialog()).toBeNull();
-    expect(writes).toHaveLength(1);
+    await press(save());
+    expect(text('error')).toBeUndefined();
+    expect(keys('allowed')).toEqual(['agent:a0', 'agent:a1', 'team:t2']);
+  });
+
+  it('says so in a toast when saving fails after the dialog was closed', async () => {
+    refuse[`PUT ${GRANTS}`] = [503, { detail: 'read-only' }];
+    await mount();
+    await tick('allowed', 'agent:a1');
+    save().dispatchEvent(new CustomEvent('void-click', { bubbles: true }));
+    dispose!();
+    dispose = undefined;
+    await settle();
+    expect(toasts().some((t) => t.message === 'Could not save who can use Pixel 5. read-only')).toBe(true);
   });
 
   it.each([[401, /aren’t signed in/], [403, /your own account/]])('explains a %i and can try again', async (status, message) => {
     refuse[`GET ${GRANTS}`] = [status, {}];
     await mount();
-    expect(caption()).toMatch(message);
-    await press('Edit access to Pixel 5');
-    expect(text('failed')).toMatch(message);
-    // Without the list there is nothing to change.
-    expect(text('results')).toBeUndefined();
-    expect(button('Save')!.disabled).toBe(true);
+    expect(text('failed', pane('allowed'))).toMatch(message);
+    // Without the list nothing can be added to it.
+    expect(text('failed', pane('agent'))).toMatch(message);
+    expect(save().disabled).toBe(true);
     refuse = {};
-    await press('Try again');
+    await press(pane('allowed').querySelector('[data-access-failed] void-button')!);
     expect(keys('allowed')).toEqual(['agent:a1', 'team:t2']);
-    expect(caption()).toBe('Agent 1, Team 2 (team)');
   });
 
   it('still offers teams when the agents can’t be loaded', async () => {
     refuse[`GET ${HIVE}/agents`] = [500, {}];
     await mount();
-    await press('Edit access to Pixel 5');
-    expect(text('results')).toMatch(/Could not load the agents/);
-    await showKind('team');
-    expect(keys('results')).toHaveLength(5);
-  });
-
-  it('stops at Hive’s limit', async () => {
-    grants = Array.from({ length: 256 }, (_, i) => ({ kind: 'agent', id: `a${i}` }));
-    await mount();
-    await press('Edit access to Pixel 5');
-    expect(text('summary')).toMatch(/list is full/);
-    await search('agent 1000');
-    expect(button('Add Agent 1000')!.disabled).toBe(true);
-    await press('Remove Agent 0', document.querySelector('[data-access-allowed]')!);
-    expect(button('Add Agent 1000')!.disabled).toBe(false);
+    expect(text('failed', pane('agent'))).toMatch(/Could not load the agents/);
+    expect(keys('team')).toHaveLength(ROWS);
   });
 });

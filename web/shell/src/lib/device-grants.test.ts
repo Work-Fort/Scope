@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { granteeInfo, grantsCaption, learnNames, loadGrants, saveGrants } from './device-grants';
+import { changeGrants, granteeInfo, grantsSummary, learnNames, loadGrants, saveGrants } from './device-grants';
 
 const HIVE = '/forts/default/api/hive/v1';
-const phone = { kind: 'adb', serial: '192.168.1.5:5555' };
+const phone = { kind: 'adb', serial: '192.168.1.5:5555', device_id: 'rdev_1' };
+const tab = { kind: 'browser', serial: 'tab_1', session_only: true, device_id: 'rdev_t' };
+const SESSION = '/forts/default/api/nexus/v1/remote-devices/rdev_t/session-grants';
+const agent = (id: string) => ({ kind: 'agent', id });
 const URL = `${HIVE}/me/devices/adb/192.168.1.5%3A5555/grants`;
 let answers: Record<string, () => Response>;
 let calls: Array<{ key: string; body: unknown }>;
@@ -87,9 +90,62 @@ describe('names', () => {
     expect(granteeInfo({ kind: 'agent', id: 'a1' })).toEqual({ kind: 'agent', id: 'a1', name: 'Scope Dev', about: 'Scope' });
     // The same ID as another kind is somebody else.
     expect(granteeInfo({ kind: 'team', id: 'a1' }).name).toBe('a1');
-    const all = [{ kind: 'agent', id: 'a1' }, { kind: 'team', id: 't1' }, { kind: 'agent', id: 'gone' }];
-    expect(grantsCaption(all)).toBe('Scope Dev, Scope (team), gone');
-    expect(grantsCaption([...all, { kind: 'agent', id: 'x' }, { kind: 'agent', id: 'y' }])).toBe('Scope Dev, Scope (team), gone and 2 more');
-    expect(grantsCaption([])).toMatch(/^None/);
+    expect(grantsSummary([])).toBe('Only you');
+    expect(grantsSummary([agent('a1')])).toBe('Scope Dev');
+    expect(grantsSummary([{ kind: 'team', id: 't1' }, agent('gone')])).toBe('Scope, +1');
+    expect(grantsSummary([agent('gone'), ...Array.from({ length: 1200 }, (_, i) => agent(`x${i}`))])).toBe('gone, +1,200');
+  });
+});
+
+describe('a device whose serial is made up for one share', () => {
+  it('has its list in Nexus, and never one in Hive', async () => {
+    answers[`GET ${SESSION}`] = json({ grants: [agent('a1')] });
+    answers[`PUT ${SESSION}`] = json({ grants: [] });
+    expect(await loadGrants(tab)).toEqual([agent('a1')]);
+    // An empty list is a list as well: there is no DELETE.
+    expect(await saveGrants(tab, [])).toEqual([]);
+    expect(calls.map((c) => c.key)).toEqual([`GET ${SESSION}`, `PUT ${SESSION}`]);
+  });
+
+  it('can’t be asked about before the fort knows it, and names the service that refuses', async () => {
+    await expect(loadGrants({ ...tab, device_id: null })).rejects.toThrow('Could not reach the Fort.');
+    expect(calls).toEqual([]);
+    answers[`GET ${SESSION}`] = () => new Response('', { status: 502 });
+    await expect(loadGrants(tab)).rejects.toThrow('Compute answered with an error (502).');
+  });
+});
+
+describe('changeGrants', () => {
+  const body = () => (calls.at(-1)!.body as { grants: unknown }).grants;
+  const echo = (key: string) => { answers[`PUT ${key}`] = () => new Response(JSON.stringify(calls.at(-1)!.body)); };
+
+  it('adds to the list as it is now, and shows the new ones first', async () => {
+    // Somebody else added a9 and took a2 away meanwhile.
+    answers[`GET ${URL}`] = json({ grants: [agent('a9'), agent('a1')] });
+    echo(URL);
+    expect(await changeGrants(phone, 'add', [agent('a3'), agent('a1')], [agent('a2'), agent('a1')])).toEqual([agent('a3'), agent('a1'), agent('a9')]);
+  });
+
+  it('removes only those, and clears the list with the last one', async () => {
+    answers[`GET ${URL}`] = json({ grants: [agent('a1'), { kind: 'team', id: 'a1' }] });
+    echo(URL);
+    expect(await changeGrants(phone, 'remove', [agent('a1')], [agent('a1')])).toEqual([{ kind: 'team', id: 'a1' }]);
+    answers[`GET ${URL}`] = json({ grants: [agent('a1')] });
+    answers[`DELETE ${URL}`] = () => new Response(null, { status: 204 });
+    expect(await changeGrants(phone, 'remove', [agent('a1')], [agent('a1')])).toEqual([]);
+  });
+
+  it('has no limit of its own', async () => {
+    answers[`GET ${URL}`] = json({ grants: [] });
+    echo(URL);
+    const many = Array.from({ length: 1212 }, (_, i) => agent(`a${i}`));
+    expect(await changeGrants(phone, 'add', many, [])).toEqual(many);
+    expect(body()).toHaveLength(1212);
+  });
+
+  it('saves nothing when the list can’t be read', async () => {
+    answers[`GET ${URL}`] = json({}, 500);
+    await expect(changeGrants(phone, 'remove', [agent('a1')], [agent('a1')])).rejects.toThrow();
+    expect(calls).toHaveLength(1);
   });
 });

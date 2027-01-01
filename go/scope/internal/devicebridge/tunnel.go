@@ -343,7 +343,8 @@ func (s *session) register() {
 		busy := slices.ContainsFunc(status.Devices, func(o DeviceStatus) bool {
 			return o.LocalID == d.LocalID && (o.Busy || o.Lease != nil && o.Lease.Local)
 		})
-		d.Browser = nil // not for the fort, and a pointer is never equal to the last one
+		// Not for the fort. A pointer is never equal to the last one, either.
+		d.Browser, d.PageTitle, d.PageOrigin = nil, "", ""
 		list = append(list, registerDevice{d, busy})
 	}
 	if s.registered != nil && slices.Equal(list, s.registered) {
@@ -352,7 +353,7 @@ func (s *session) register() {
 	s.registered = list
 	devices := make([]wire.Device, 0, len(list))
 	for _, d := range list {
-		devices = append(devices, wire.Device{LocalID: d.LocalID, Kind: d.Kind, Serial: d.Serial, Label: d.Label, Busy: d.Busy})
+		devices = append(devices, wire.Device{LocalID: d.LocalID, Kind: d.Kind, Serial: d.Serial, Label: d.Label, Busy: d.Busy, SessionOnly: d.SessionOnly})
 	}
 	s.control(wire.RegisterDevices(devices))
 }

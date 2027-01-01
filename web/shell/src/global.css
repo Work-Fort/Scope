@@ -145,16 +145,68 @@ void-nav-bar {
 }
 
 /* --- Settings dialog --- */
-/* Every tab scrolls in a panel of one height below the tab strip, so the dialog
-   keeps its size and the tabs stay under the pointer. The panel leaves room in
-   Voidable's 85dvh cap for the title, the strip and the padding around them. */
+/* One size on every tab, so the tabs stay under the pointer: each tab scrolls in
+   the panel that is left below the tab strip. */
+.settings::part(surface) {
+  max-inline-size: max(1040px, 65rem);
+  block-size: max(720px, 45rem);
+  max-block-size: calc(100dvh - 2 * var(--void-space-4));
+}
+
+.settings__body,
+.settings-tabs,
+.settings-tabs > void-tabs,
+.settings-tabs > void-tabs > void-tabs-content[active],
+.settings-panel {
+  flex: 1 1 auto;
+  min-block-size: 0;
+}
+
+.settings__body,
+.settings-tabs,
+.settings-tabs > void-tabs > void-tabs-content[active] {
+  display: flex;
+  flex-direction: column;
+}
+
+.settings__body {
+  flex-basis: 0;
+  overflow: hidden;
+  padding-block-end: 0;
+}
+
+/* A page of Sharing in a narrow window has its own title, in place of the tabs. */
+.settings-tabs--page > void-tabs > void-tabs-list {
+  display: none;
+}
+
+.settings-tabs--page > void-tabs > void-tabs-content {
+  padding-block-start: 0;
+}
+
+.settings__page {
+  display: flex;
+  align-items: center;
+  gap: var(--void-space-1);
+  /* The buttons are taller than the line, and keep the title row as it is. */
+  margin-block: calc((1lh - max(44px, 2.75rem)) / 2);
+  margin-inline-start: calc(-1 * var(--void-space-3));
+  min-block-size: max(44px, 2.75rem);
+  --void-button-height: max(44px, 2.75rem);
+}
+
+.settings__page-title {
+  flex: 1;
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .settings-panel {
   box-sizing: border-box;
-  block-size: clamp(
-    8rem,
-    85dvh - var(--void-control-height-lg) - var(--void-control-height) - 2 * var(--void-container-padding) - 3rem,
-    38rem
-  );
+  flex-basis: 0;
+  padding-block-end: var(--void-container-padding);
   display: flex;
   flex-direction: column;
   gap: var(--void-gap-inside);
@@ -164,6 +216,19 @@ void-nav-bar {
      bar is in that space, beside the groups. */
   margin-inline: calc(-1 * var(--void-container-padding));
   padding-inline-start: var(--void-container-padding);
+}
+
+/* So low that the whole dialog scrolls. */
+@media (max-height: 20rem) {
+  .settings-panel {
+    min-block-size: 8rem;
+  }
+}
+
+/* The number beside the name of a tab. */
+.tab-count {
+  font-size: var(--void-text-sm);
+  font-variant-numeric: tabular-nums;
 }
 
 /* Groups keep their height: the panel scrolls. They are as wide as the tab
@@ -251,102 +316,363 @@ void-nav-bar {
   user-select: text;
 }
 
-.device-bridge__browser {
-  overflow-wrap: anywhere;
-}
-
-.device-bridge__error {
-  color: var(--void-color-error, var(--void-color-text));
-  overflow-wrap: anywhere;
-}
-
-@media (max-width: 40rem) {
-  .device-bridge__phone {
-    flex-wrap: wrap;
-  }
-
-  /* Also on a line of its own, below a long state and its buttons. */
-  .device-bridge__phone > void-switch {
-    margin-inline-start: auto;
-  }
-
-  /* A browser in use: its switch stays beside the name, and the state and its buttons go below. */
-  .device-bridge__phone--stacks > void-actions {
-    order: 1;
-    flex-basis: 100%;
-  }
-}
-
-/* --- Dialogs about a shared device --- */
-.device-dialog__stack {
-  display: flex;
-  flex-direction: column;
-  gap: var(--void-space-4);
-}
-
-.device-dialog__stack > * {
+/* --- Settings > Sharing --- */
+/* Only the list scrolls: everything above it stays. */
+.sharing,
+.sharing__main,
+.sharing__lists,
+.sharing__lists > void-tabs-content[active],
+.sharing-list,
+.sharing-list__scroll {
+  flex: 1 1 0;
+  min-block-size: 0;
   min-inline-size: 0;
 }
 
-.device-dialog void-segmented-control {
-  align-self: flex-start;
+.sharing__main,
+.sharing__lists > void-tabs-content[active],
+.sharing-list {
+  display: flex;
+  flex-direction: column;
 }
 
-.device-dialog p {
+/* The line beside the kinds begins at the line under the tabs. */
+.sharing {
+  display: flex;
+  margin-block-start: calc(-1 * var(--void-gap-inside));
+}
+
+.sharing__kinds {
+  flex: 0 0 14.5rem;
+  box-sizing: border-box;
+  align-self: stretch;
+  justify-content: flex-start;
+  padding-block: var(--void-gap-inside);
+  padding-inline-end: var(--void-space-3);
+}
+
+.sharing__icon {
+  flex: none;
+}
+
+.sharing__count {
+  margin-inline-start: auto;
+  font-variant-numeric: tabular-nums;
+}
+
+.sharing__main {
+  gap: var(--void-gap-inside);
+  padding-block-start: var(--void-gap-inside);
+  padding-inline-start: var(--void-container-padding);
+  border-inline-start: var(--void-rule-head);
+}
+
+.sharing__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--void-gap-inside);
+}
+
+.sharing__title {
+  display: flex;
+  flex-direction: column;
+  gap: var(--void-space-1);
+  min-inline-size: 0;
+}
+
+.sharing__title > h3 {
   margin: 0;
+  font-size: var(--void-text-md);
+  font-weight: var(--void-weight-semibold);
+  color: var(--void-color-text);
 }
 
-.device-dialog__quiet {
+.sharing__elsewhere {
+  display: flex;
+  flex-direction: column;
+  gap: var(--void-space-1);
+}
+
+.sharing__state {
+  display: flex;
+  align-items: center;
+  gap: var(--void-gap-tight);
+  min-inline-size: 0;
+}
+
+.sharing__error {
+  color: var(--void-color-error);
+}
+
+.sharing__error,
+.sharing__websites {
+  overflow-wrap: anywhere;
+}
+
+.sharing-list {
+  gap: var(--void-space-3);
+  container-type: inline-size;
+}
+
+/* As wide as the search above it, whatever width the scroll bar has. */
+.sharing-list__row,
+.sharing-list__scroll > void-rows {
+  inline-size: min(100cqi, 100%);
+}
+
+.sharing-list__tools {
+  display: flex;
+  align-items: center;
+  gap: var(--void-space-3);
+}
+
+.sharing-list__tools > void-input {
+  flex: 1;
+  min-inline-size: 0;
+}
+
+.sharing-list__failure {
+  display: flex;
+  align-items: center;
+  gap: var(--void-space-3);
+}
+
+.sharing-list__failure > void-banner {
+  flex: 1;
+  min-inline-size: 0;
+}
+
+.sharing-list__none {
+  margin: 0;
+  color: var(--void-color-text-secondary);
+}
+
+/* The scroll bar is in the space beside the dialog's content. */
+.sharing-list__scroll {
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+  box-sizing: border-box;
+  margin-inline-end: calc(-1 * var(--void-container-padding));
+  padding-block-end: var(--void-container-padding);
+}
+
+/* Columns of one width in every row, whatever buttons it has now. */
+.sharing-list__row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr) var(--sharing-edit, 4.5rem) var(--sharing-use, 7.5rem) 2.25rem;
+  align-items: center;
+  column-gap: var(--void-space-3);
+  min-block-size: 3.875rem;
+  padding-block: var(--void-space-2);
+  box-sizing: border-box;
+  border-block-end: var(--void-rule-between);
+}
+
+.sharing-list__table--menu .sharing-list__row {
+  grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr) var(--sharing-edit, 4.5rem) var(--sharing-use, 7.5rem) 2rem 2.25rem;
+}
+
+.sharing-list__table--failed {
+  --sharing-edit: 6.5rem;
+}
+
+.sharing-list__table--local {
+  --sharing-use: 10rem;
+}
+
+.sharing-list__row > [role='cell']:has(> void-button, > void-switch, > void-dropdown-menu) {
+  display: flex;
+}
+
+.sharing-list__switch {
+  justify-content: flex-end;
+}
+
+.sharing-list__head {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 1;
+  min-block-size: 0;
+  background: var(--void-float-surface);
+  border-block-end: var(--void-rule-head);
+  font-size: var(--void-text-sm);
+  color: var(--void-color-text-secondary);
+}
+
+.sharing-list__name {
+  display: flex;
+  flex-direction: column;
+  gap: var(--void-space-1);
+  overflow-wrap: anywhere;
+}
+
+.sharing-list__who {
+  color: var(--void-color-text-secondary);
+  font-size: var(--void-text-sm);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sharing--narrow {
+  flex-direction: column;
+  gap: var(--void-gap-inside);
+  margin-block-start: 0;
+  --void-tabs-height: max(48px, 3rem);
+  --void-button-height: max(44px, 2.75rem);
+  --void-control-height: max(44px, 2.75rem);
+}
+
+.settings-tabs--page .sharing--narrow {
+  flex-basis: 0;
+}
+
+.sharing--narrow .sharing__lists void-tabs-trigger {
+  /* Together all of the row, of which Voidable keeps a share for the line after them. */
+  flex: 100 1 0;
+  justify-content: center;
+}
+
+.sharing--narrow .sharing-list__tools {
+  flex-direction: column;
+  align-items: stretch;
+}
+
+.sharing--narrow .sharing-list__tools > void-input {
+  flex: none;
+}
+
+.sharing--narrow void-row-text > span,
+.sharing--narrow void-row-text > button {
+  overflow-wrap: anywhere;
+}
+
+.sharing--narrow void-row {
+  flex-wrap: nowrap;
+}
+
+.sharing--narrow .sharing__count {
+  color: var(--void-color-text-secondary);
+}
+
+/* --- Who can use a shared device --- */
+.who-dialog::part(surface) {
+  max-inline-size: max(640px, 40rem);
+  block-size: max(640px, 40rem);
+  max-block-size: calc(100dvh - 2 * var(--void-space-4));
+}
+
+.who-dialog__body,
+.who-dialog__tabs,
+.who-dialog__tabs > void-tabs-content[active],
+.who-dialog__pane,
+.who-dialog__frame,
+.who-dialog__list {
+  flex: 1 1 0;
+  min-block-size: 0;
+}
+
+.who-dialog__body,
+.who-dialog__tabs > void-tabs-content[active],
+.who-dialog__pane,
+.who-dialog__frame {
+  display: flex;
+  flex-direction: column;
+}
+
+.who-dialog__body {
+  overflow: hidden;
+  padding-block-end: 0;
+}
+
+.who-dialog__pane {
+  gap: var(--void-space-3);
+}
+
+.who-dialog__term,
+.who-dialog__none {
+  margin: 0;
   color: var(--void-color-text-secondary);
   font-size: var(--void-text-sm);
 }
 
-.device-dialog__label {
-  font-size: var(--void-text-sm);
-  font-weight: var(--void-weight-semibold);
+.who-dialog__none {
+  padding-block: var(--void-space-3);
 }
 
-.device-dialog__group {
+.who-dialog__failure {
   display: flex;
   flex-direction: column;
   gap: var(--void-space-2);
 }
 
-/* --- Who may use a shared phone --- */
-.device-access__row {
-  padding-inline-start: var(--void-space-4);
+.who-dialog__frame {
+  border-block-start: var(--void-rule-between);
 }
 
-.device-access__heading {
+.who-dialog__list {
+  overflow-y: auto;
+  /* Room for the focus ring of a box. */
+  margin-inline: calc(-1 * var(--void-space-1));
+  padding-inline: var(--void-space-1);
+}
+
+.who-dialog__entry {
+  border-block-end: var(--void-rule-between);
+}
+
+.who-dialog__entry > void-checkbox {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--void-space-2);
+  gap: var(--void-space-3);
+  box-sizing: border-box;
+  min-block-size: 3.75rem;
+  padding-block: var(--void-space-2);
 }
 
-.device-access__item void-row-text {
+.who-dialog__name {
+  font-size: var(--void-text-base);
+}
+
+.who-dialog__entry void-row-text {
   flex: 1;
-  min-inline-size: 0;
   overflow-wrap: anywhere;
 }
 
-.device-access__item > void-button {
-  flex-shrink: 0;
-  margin-inline-start: auto;
+.who-dialog__actions {
+  align-items: center;
+  justify-content: space-between;
+  padding-block: var(--void-space-3);
 }
 
-/* Up to 256 entries: they scroll on their own, so that the search stays near. */
-.device-access__allowed {
-  max-block-size: 11rem;
-  overflow-y: auto;
+.who-dialog__actions > void-checkbox {
+  min-block-size: max(44px, 2.75rem);
 }
 
-/* Room for the five results, so that the dialog keeps its size while searching. */
-.device-access__results {
-  display: flex;
-  flex-direction: column;
-  gap: var(--void-space-2);
-  min-block-size: 19rem;
+/* A window as narrow as a phone is all of either dialog. The width is also in `lib/narrow.ts`. */
+@media (max-width: 40rem) {
+  .settings,
+  .who-dialog {
+    --void-dialog-radius: 0;
+  }
+
+  .settings::part(surface),
+  .who-dialog::part(surface) {
+    inline-size: 100%;
+    max-inline-size: none;
+    block-size: 100dvh;
+    max-block-size: none;
+  }
+
+  .settings,
+  .who-dialog {
+    --void-tabs-height: max(48px, 3rem);
+  }
+
+  .who-dialog {
+    --void-button-height: max(44px, 2.75rem);
+    --void-control-height: max(44px, 2.75rem);
+  }
 }
 
 .about-settings__feedback {
@@ -1631,8 +1957,8 @@ void-nav-bar {
   /* <void-sidebar> sets the sizes anew, so it needs them too. */
   .app-store,
   .app-store > void-sidebar {
-    --void-control-height: max(2.75rem, 44px);
-    --void-control-height-sm: max(2.75rem, 44px);
+    --void-control-height: max(max(44px, 2.75rem), 44px);
+    --void-control-height-sm: max(max(44px, 2.75rem), 44px);
   }
 }
 .app-store__subtitle {

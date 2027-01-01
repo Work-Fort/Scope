@@ -5,18 +5,25 @@
  */
 import type { DescMessage, MessageShape } from '@bufbuild/protobuf';
 import { AgentRecordSchema, TeamDirectorySchema, type AgentRecord, type TeamDirectory } from '@workfort/proto';
+import { websiteLabel } from '../new-browser/website';
 import { hostHas, type DeviceBridgeDevice, type DeviceBridgeLease } from './mobile';
 import { decodeEach, decodeWire, listEntries } from './wire';
 
 /** The device bridge connects to this fort's Nexus (`devicebridge/tunnel.go`). */
 export const BRIDGE_FORT = 'default';
 export const HIVE = `/forts/${BRIDGE_FORT}/api/hive/v1`;
+export const NEXUS = `/forts/${BRIDGE_FORT}/api/nexus/v1`;
 
 export const isSerial = (d: Pick<DeviceBridgeDevice, 'kind'>): boolean => d.kind === 'serial';
 export const isBrowser = (d: Pick<DeviceBridgeDevice, 'kind'>): boolean => d.kind === 'browser';
+/** A tab of the user's own browser, and not a browser for agents. */
+export const isTab = (d: Pick<DeviceBridgeDevice, 'kind' | 'session_only'>): boolean => isBrowser(d) && !!d.session_only;
+/** Its name in a list. The title and website of its page tell a shared tab from the others. */
+export const nameOf = (d: Pick<DeviceBridgeDevice, 'label' | 'page_title' | 'page_origin'>): string =>
+  (d.page_title ? [d.page_title, d.page_origin && websiteLabel(d.page_origin)].filter(Boolean).join(', ') : d.label);
 /** What the user calls the device. */
-export const nounOf = (d: Pick<DeviceBridgeDevice, 'kind'>): string =>
-  (isSerial(d) ? 'serial port' : isBrowser(d) ? 'browser' : 'phone');
+export const nounOf = (d: Pick<DeviceBridgeDevice, 'kind' | 'session_only'>): string =>
+  (isSerial(d) ? 'serial port' : isTab(d) ? 'tab' : isBrowser(d) ? 'browser' : 'phone');
 /** Containers on this computer reach a phone that is shared with them, and nothing else, at `local_listen`. */
 export const sharesLocally = (d: DeviceBridgeDevice, localListen: string | null | undefined): boolean =>
   !!localListen && d.kind === 'adb' && hostHas('lend_device_locally');
@@ -146,6 +153,13 @@ export interface Findable {
   about: string;
 }
 
+const wordsOf = (query: string) => query.toLowerCase().split(/\s+/).filter(Boolean);
+/** Those with every word of `query` in `text`, in the same order. */
+export function filterBy<T>(all: T[], query: string, text: (item: T) => string): T[] {
+  const words = wordsOf(query);
+  return words.length ? all.filter((item) => { const t = text(item).toLowerCase(); return words.every((w) => t.includes(w)); }) : all;
+}
+
 /**
  * The targets with every word of `query` in the name, ID or description. A
  * search puts the best name matches first.
@@ -172,10 +186,11 @@ export function findTargets<T extends Findable>(all: T[], query: string): T[] {
 
 // --- Text --------------------------------------------------------------------
 
+export const inUse = (d: DeviceBridgeDevice): boolean => d.enabled && (!!d.lease || d.streaming);
 /** Who has a device now, under its name. */
 export function phoneCaption(d: DeviceBridgeDevice): string {
   if (!d.enabled) return 'Not shared';
   const holder = d.lease ? holderName(d.lease) : '';
-  if (d.lease || d.streaming) return holder ? `In use by ${holder}` : 'In use';
+  if (inUse(d)) return `In use${holder ? ` by ${holder}` : ''}`;
   return d.device_id ? 'Ready' : 'Not shared';
 }
