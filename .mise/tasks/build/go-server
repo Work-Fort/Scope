@@ -1,10 +1,23 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
-#MISE description="Build the Go scope-server with the shell inside, as static Linux programs; arguments are processors (default: amd64 arm64)"
+#MISE description="Build the Go scope-server with the shell inside, as static Linux programs, and the shell by itself; arguments are processors (default: amd64 arm64)"
 set -euo pipefail
 
 source packaging/version.sh
 bash .mise/tasks/build/go-web
+
+# The shell by itself: web-shell/ for packaging/server/Dockerfile, and as an archive with
+# index.html at its root.
+rm -rf "$out/web-shell"
+cp -R web/shell/dist "$out/web-shell"
+# The same files give the same archive. Only GNU tar has these options.
+reproducible=()
+if tar --version | grep GNU > /dev/null; then
+  reproducible=(--sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner --mode=u=rwX,go=rX)
+fi
+tar -C "$out/web-shell" ${reproducible[@]+"${reproducible[@]}"} -cJf "$out/workfort-web-shell.tar.xz" .
+echo "Built $out/workfort-web-shell.tar.xz"
+
 [ $# -gt 0 ] || set -- amd64 arm64
 for arch in "$@"; do
   name=workfort-server-linux-$arch

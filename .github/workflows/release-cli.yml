@@ -126,7 +126,7 @@ jobs:
           cd release-artifacts
           ls -l
           for arch in amd64 arm64; do
-            for file in "workfort-linux-$arch.xz" "workfort-sudo-approver-linux-$arch.tar.xz" workfort-third-party-notices.txt; do
+            for file in "workfort-linux-$arch.xz" "workfort-sudo-approver-linux-$arch.tar.xz" workfort-web-shell.tar.xz workfort-third-party-notices.txt; do
               [ -s "$file" ] || { echo "::error::no $file, so there is no release"; exit 1; }
             done
           done
@@ -232,6 +232,7 @@ jobs:
           files: |
             release-artifacts/workfort-linux-amd64.xz
             release-artifacts/workfort-linux-arm64.xz
+            release-artifacts/workfort-web-shell.tar.xz
             release-artifacts/workfort-sudo-approver-linux-*.tar.xz
             release-artifacts/workfort-desktop-*
             release-artifacts/workfort-mfe-verifier*
@@ -259,16 +260,18 @@ jobs:
         with:
           name: release-server
           path: ${{ runner.temp }}/release-server
-      # The programs of the release, not a new build.
-      - name: Unpack the programs
+      # The programs and the web shell of the release, not a new build.
+      - name: Unpack the programs and the web shell
         run: |
           set -euo pipefail
-          mkdir "$RUNNER_TEMP/context"
+          mkdir -p "$RUNNER_TEMP/context/web-shell"
           for arch in amd64 arm64; do
             program="$RUNNER_TEMP/context/workfort-server-linux-$arch"
             xz -dc "$RUNNER_TEMP/release-server/workfort-linux-$arch.xz" > "$program"
             chmod +x "$program"
           done
+          tar -C "$RUNNER_TEMP/context/web-shell" -xJf "$RUNNER_TEMP/release-server/workfort-web-shell.tar.xz"
+          test -s "$RUNNER_TEMP/context/web-shell/index.html"
       - uses: docker/setup-buildx-action@v4
       - uses: docker/login-action@v4
         with:

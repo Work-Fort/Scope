@@ -7,12 +7,18 @@ These are the packages that ship. `.github/workflows/go-packages.yml` builds the
 | `build:go-linux` | Linux | `workfort-desktop-linux-<amd64\|arm64>.tar.xz` with an AppArmor profile | yes |
 | `build:go-macos` | macOS | `workfort-desktop-macos-<arm64\|x64>.dmg`; signed and notarized with the `APPLE_*` variables, else signed ad hoc | yes |
 | `build:go-windows` | any, with NSIS | `workfort-desktop-windows-x64-setup.exe`; the release workflow signs it ([how](../docs/desktop-macos-windows.md#3-code-signing-and-notarization)) | yes |
-| `build:go-server` | any | `workfort-server-linux-<amd64\|arm64>`, for `server/Dockerfile` too | no |
+| `build:go-server` | any | `workfort-server-linux-<amd64\|arm64>`, and the web shell as `workfort-web-shell.tar.xz` and `web-shell/`; all but the archive are for `server/Dockerfile` too | no |
 | `build:go-sudo-approver` | Linux | `workfort-sudo-approver` and `workfort-sudo-approve` ([docs](../docs/sudo-approver.md)), with cgo | no |
 | `build:go-android-play` | any, with the Android SDK | `workfort-play.aab` for Google Play | no |
 | `aur/PKGBUILD` | Arch | the `workfort` package | no |
 
 A release also publishes `server/Dockerfile` as `ghcr.io/work-fort/scope`, tagged with its version and `latest`, for amd64 and arm64 (`release-cli.yml`).
+
+The built web shell also ships by itself, for a program that serves it from a folder and shouldn't need Node.js to build it:
+
+- `workfort-web-shell.tar.xz`, attached to each release and listed in its `SHA256SUMS`, with `index.html` at the root of the archive.
+- `/usr/share/workfort/web-shell` in the image: `COPY --from=ghcr.io/work-fort/scope:<tag> /usr/share/workfort/web-shell <folder>`. The server in the image
+  doesn't read it; it has its own copy inside.
 
 Every package has `THIRD-PARTY-NOTICES.txt`, the licenses of the Go modules and npm packages inside: next to the program or in
 `share/licenses/workfort`, and in the shell (`/THIRD-PARTY-NOTICES.txt`), which is how the Android app and the server have it. A release also has it
