@@ -153,3 +153,30 @@ func (h *Host) CallFort(ctx context.Context, fort, service, method, path string,
 func (h *Host) Dial(ctx context.Context, service, path string) (*websocket.Conn, error) {
 	return h.server.Dial(ctx, service, path)
 }
+
+// KnownFort is what the app knows of a fort by itself.
+type KnownFort struct {
+	Name, Label string
+	// Address is where its Pylon is, without a trailing slash.
+	Address string
+	// IdentityIssuer is who signs the user in, or "".
+	IdentityIssuer string
+	SignedIn       bool
+}
+
+// KnownForts are all forts with an address, by label. It asks none of them.
+func (h *Host) KnownForts(ctx context.Context) ([]KnownFort, error) {
+	all, err := h.list(ctx)
+	out := []KnownFort{}
+	for _, e := range all {
+		if e.PylonURL() != "" {
+			out = append(out, KnownFort{e.Name, e.Label, e.PylonURL(), e.OIDCIssuer, e.SignedIn})
+		}
+	}
+	return out, err
+}
+
+// AskPylon: see server.Server.
+func (h *Host) AskPylon(ctx context.Context, fort, path string, asUser bool) (server.PylonAnswer, error) {
+	return h.server.AskPylon(ctx, fort, path, asUser)
+}

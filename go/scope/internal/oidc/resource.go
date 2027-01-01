@@ -3,6 +3,7 @@
 package oidc
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -18,7 +19,8 @@ import (
 // Resource is an API with access tokens of its own, apart from the user's sign-in.
 type Resource struct {
 	IssuerURL, ClientID string
-	// RedirectURI is http://127.0.0.1:<port>/<path>, as registered for the client.
+	// RedirectURI is http://127.0.0.1:<port>/<path>, as registered for the client, or with
+	// localhost. Without a port, any free one is used (RFC 8252, section 7.3).
 	RedirectURI string
 	// Audience is the API (RFC 8707), Scopes what is asked for there.
 	Audience string
@@ -46,7 +48,12 @@ func (c *Client) ResourceToken(ctx context.Context, r Resource, browse func(url 
 		return "", err
 	}
 	k := NewPKCE()
-	page, err := AuthorizationURL(p, Config{ClientID: r.ClientID, RedirectURI: r.RedirectURI, Scopes: r.Scopes}, k)
+	redirect, callback, stop, err := awaitCallback(r.RedirectURI, k.State)
+	if err != nil {
+		return "", err
+	}
+	defer stop()
+	page, err := AuthorizationURL(p, Config{ClientID: r.ClientID, RedirectURI: redirect, Scopes: r.Scopes}, k)
 	if err != nil {
 		return "", err
 	}
@@ -59,11 +66,6 @@ func (c *Client) ResourceToken(ctx context.Context, r Resource, browse func(url 
 	q.Set("resource", r.Audience)
 	u.RawQuery = q.Encode()
 
-	callback, stop, err := awaitCallback(r.RedirectURI, k.State)
-	if err != nil {
-		return "", err
-	}
-	defer stop()
 	if err := browse(u.String()); err != nil {
 		return "", errors.New("the browser didn't open")
 	}
@@ -77,7 +79,7 @@ func (c *Client) ResourceToken(ctx context.Context, r Resource, browse func(url 
 		}
 	}
 	t, _, err := c.tokens(ctx, p.TokenEndpoint, "", url.Values{
-		"grant_type": {"authorization_code"}, "client_id": {r.ClientID}, "redirect_uri": {r.RedirectURI},
+		"grant_type": {"authorization_code"}, "client_id": {r.ClientID}, "redirect_uri": {redirect},
 		"code": {code}, "code_verifier": {k.Verifier}, "resource": {r.Audience},
 	})
 	if err != nil {
@@ -89,16 +91,19 @@ func (c *Client) ResourceToken(ctx context.Context, r Resource, browse func(url 
 	return t.AccessToken, nil
 }
 
-// awaitCallback listens at redirect for the one answer with this state.
-func awaitCallback(redirect, state string) (<-chan string, func(), error) {
+// awaitCallback listens at redirect for the one answer with this state. actual is redirect
+// with its port.
+func awaitCallback(redirect, state string) (actual string, answer <-chan string, stop func(), err error) {
 	u, err := url.Parse(redirect)
-	if err != nil || u.Scheme != "http" || u.Hostname() != "127.0.0.1" || u.Port() == "" {
-		return nil, nil, errors.New("redirect_uri must be http://127.0.0.1:<port>")
+	if err != nil || u.Scheme != "http" || u.User != nil || u.Hostname() != "127.0.0.1" && u.Hostname() != "localhost" {
+		return "", nil, nil, errors.New("redirect_uri must be on http://127.0.0.1 or http://localhost")
 	}
-	l, err := net.Listen("tcp", u.Host)
+	l, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", cmp.Or(u.Port(), "0")))
 	if err != nil {
-		return nil, nil, fmt.Errorf("can't listen for the sign-in: %w", err)
+		return "", nil, nil, fmt.Errorf("can't listen for the sign-in: %w", err)
 	}
+	_, port, _ := net.SplitHostPort(l.Addr().String())
+	u.Host = net.JoinHostPort(u.Hostname(), port)
 	got := make(chan string, 1)
 	srv := &http.Server{ReadHeaderTimeout: 2 * time.Second, MaxHeaderBytes: 8 << 10, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
@@ -117,7 +122,7 @@ func awaitCallback(redirect, state string) (<-chan string, func(), error) {
 		io.WriteString(w, "You can close this tab and return to WorkFort.")
 	})}
 	go srv.Serve(l)
-	return got, func() {
+	return u.String(), got, func() {
 		// The page above still has to arrive.
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 		defer cancel()

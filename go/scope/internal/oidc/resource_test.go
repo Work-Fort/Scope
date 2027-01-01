@@ -96,3 +96,58 @@ func TestResourceToken(t *testing.T) {
 		t.Errorf("cancelled: %v", err)
 	}
 }
+
+// A redirect without a port gets a free one, and the provider hears the same one twice.
+func TestResourceTokenOnAnyLoopbackPort(t *testing.T) {
+	var exchanged string
+	mux := http.NewServeMux()
+	provider := httptest.NewServer(mux)
+	defer provider.Close()
+	mux.HandleFunc("/.well-known/openid-configuration", func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprintf(w, `{"issuer":%q,"authorization_endpoint":%q,"token_endpoint":%q}`, provider.URL, provider.URL+"/authorize", provider.URL+"/token")
+	})
+	mux.HandleFunc("/token", func(w http.ResponseWriter, r *http.Request) {
+		exchanged = r.PostFormValue("redirect_uri")
+		fmt.Fprint(w, `{"access_token":"for-the-api","token_type":"Bearer"}`)
+	})
+	r := Resource{IssuerURL: provider.URL, ClientID: "client", Audience: "https://renewal.test.invalid", Scopes: []string{"certificates:renew"}}
+	for _, host := range []string{"127.0.0.1", "localhost"} {
+		r.RedirectURI = "http://" + host + "/callback"
+		asked := ""
+		token, err := New().ResourceToken(t.Context(), r, func(page string) error {
+			u, err := url.Parse(page)
+			if err != nil {
+				return err
+			}
+			asked = u.Query().Get("redirect_uri")
+			back, err := url.Parse(asked)
+			if err != nil || back.Hostname() != host || back.Port() == "" || back.Path != "/callback" {
+				t.Errorf("redirect to %q", asked)
+			}
+			// localhost may also be ::1, where nobody listens.
+			visit, err := http.NewRequest(http.MethodGet, "http://127.0.0.1:"+back.Port()+"/callback?code=c1&state="+url.QueryEscape(u.Query().Get("state")), nil)
+			if err != nil {
+				return err
+			}
+			visit.Host = back.Host
+			resp, err := http.DefaultClient.Do(visit)
+			if err != nil {
+				return err
+			}
+			defer resp.Body.Close()
+			if resp.StatusCode != http.StatusOK {
+				return errors.New("the answer was refused") // else it waits for another one
+			}
+			return nil
+		})
+		if err != nil || token != "for-the-api" || exchanged != asked {
+			t.Errorf("%s: %q, %v, exchanged for %q", host, token, err, exchanged)
+		}
+	}
+	for _, elsewhere := range []string{"http://evil.invalid/callback", "http://127.0.0.1.evil.invalid/callback", "http://localhost@evil.invalid/", "https://127.0.0.1/callback", "http://0.0.0.0/callback"} {
+		r.RedirectURI = elsewhere
+		if _, err := New().ResourceToken(t.Context(), r, func(string) error { t.Error("the browser opened"); return nil }); err == nil {
+			t.Errorf("%s was accepted", elsewhere)
+		}
+	}
+}

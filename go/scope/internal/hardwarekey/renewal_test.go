@@ -1023,7 +1023,7 @@ func TestRenewalOnTheScreen(t *testing.T) {
 	show := func(closes int, want ...string) {
 		t.Helper()
 		p := &person{b: b, closes: closes, ended: make(chan struct{})}
-		screen.ShowRenewal(p, b.Renewal)
+		screen.ShowRenewal(p, func(context.Context) (*screen.RenewalPlan, error) { return screen.Pinned(b.Renewal), nil }, nil)
 		select {
 		case <-p.ended:
 		case <-time.After(20 * time.Second):

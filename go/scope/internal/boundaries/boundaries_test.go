@@ -22,8 +22,9 @@ const module = "github.com/Work-Fort/Scope/go/scope"
 
 var (
 	// wiring chooses the providers behind the ports: the commands, the apps' entry
-	// point and the web server as a module of another program.
-	wiring = []string{"cmd", "internal/native", "pkg/embed"}
+	// point, the web server as a module of another program, and the certificate renewal,
+	// which joins the hardware key, its windows and the sign-in for the desktop command.
+	wiring = []string{"cmd", "internal/carenewal", "internal/native", "pkg/embed"}
 	// adapters are the providers. Only wiring imports them.
 	adapters = []string{"internal/browserbridge", "internal/discovery", "internal/notify", "internal/oidc", "internal/passport", "internal/proxy", "internal/serialbridge", "internal/store",
 		"internal/desktop", "internal/devicebridge", "internal/downloads", "internal/hardwarekey", "internal/local", "internal/nativemessaging", "internal/providersignin", "internal/sudoapproval", "internal/sudoapprover"}

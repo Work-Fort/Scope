@@ -266,6 +266,13 @@ void-nav-bar {
   --void-rows-rule-edge: none;
 }
 
+.settings-group__heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--void-gap-inside);
+}
+
 .settings-group__title {
   margin: 0;
   font-size: var(--void-text-base);
@@ -274,12 +281,20 @@ void-nav-bar {
 }
 
 /* A heading stays near its own rows, and further from the group before it. */
-.settings-group:has(> .settings-group__title):not(:first-child) {
+.settings-group:has(> .settings-group__heading, > .settings-group__title):not(:first-child) {
   margin-block-start: var(--void-gap-tight);
 }
 
 .settings-form {
   --void-panel-padding: var(--void-container-padding);
+}
+
+.certificate-renewal__soon {
+  color: var(--void-color-caution);
+}
+
+.certificate-renewal__failed {
+  color: var(--void-color-error);
 }
 
 /* A few digits don't need the width of a sentence. */

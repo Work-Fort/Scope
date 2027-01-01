@@ -1,7 +1,7 @@
 # Hardware keys in the WorkFort application
 
 Approving, signing a CA certificate, and unlocking a secret with a YubiKey, without leaving the app. **Only the renewal of
-CA certificates is connected to a service**, on desktop, and only for a fort whose issuer is in the app's settings
+CA certificates is connected to a service**, on desktop, and only for a fort that says how, or whose pins were imported
 ([below](#renewing-ca-certificates)). No service hands out any other request, so the app refuses those (`NotConnected` in
 `go/scope/internal/hardwarekey`). **GAP:** the Android app still refuses all of them (`go/scope/internal/native/hardwarekey.go`).
 
@@ -56,8 +56,32 @@ always checked in full, and a wrong one is refused also when an empty one would 
 
 ### Renewing CA certificates
 
-`Renewal` is the client of `workfort.issuer.v1` (`certificate_renewal.proto` in Work-Fort/Proto). A page opens it with the
-request ID `certificate-renewal`, and can say nothing else about it. Then:
+**Settings > Forts > Certificate renewal** (desktop) lists every fort whose renewal is known, with the end of its certificates and
+"Renew CA certificates". Nobody has to import anything: the fort says how its certificates are renewed, and the app verifies it.
+The renewal is for the chosen fort, whichever one is open. A page can also open that of the open fort with the request ID
+`certificate-renewal`, and can say nothing else about it.
+
+**What the fort says** is `certificate_renewal` in `GET /api/services` (`CertificateRenewalDescriptor` in Work-Fort/Proto). Native
+code reads it with the user's sign-in, and doesn't follow a redirect. It never comes from `/api/discovery` or from a page.
+Nobody signs in for the renewal, and nothing is sent to its server, before all of this holds (`VerifyRenewalDescriptor`):
+
+- `fort` is the fort's own name for itself, or its host or address. `identity_issuer` is the one that signs the user in to the fort.
+- `redirect_uri` is `http` on `127.0.0.1` or `localhost`. Without a port, the app takes a free one. `api` is on https, unless the
+  fort itself is on http; then the log has a warning. The audience isn't the client, and neither `openid` nor `offline_access` is asked for.
+- Every key's `issuer_cert_der` leads to one root that **this computer** trusts: the system's, the app's own, or the one that the fort's
+  own connection was verified with. A root that only the fort names doesn't count.
+- Each `current_cert_der` is signed by one of these keys. The new certificate gets its subject, key and name limits, at most its path
+  length, and at most its duration or `max_validity_secs`, whichever is shorter. A current certificate with limits that the new one
+  couldn't have (purposes, policies, unknown critical extensions) is refused.
+- The connected YubiKey has the serial number and the key in the slot of one of them. This reads no certificate from the
+  key, and needs no PIN and no touch.
+
+Then a short native window shows the fort, its address, the renewal server and the YubiKey, and below them all fingerprints,
+subjects, limits and dates. "Continue" saves them in `certificate-renewal-confirmed.json` (mode `0600`) in the app's configuration
+folder. The next renewal doesn't ask, unless something has changed: then the window says what. A shorter duration or path
+length is no change. If the fort can't be reached, what the user confirmed before counts; if it says something wrong, nothing does.
+
+`Renewal` is the client of `workfort.issuer.v1` (`certificate_renewal.proto` in Work-Fort/Proto):
 
 1. The user signs in with the browser for the issuer's API only (see below), and the app asks the issuer to **prepare** one
    certificate for each pinned profile. The idempotency key is on disk first, so a lost answer gives the same operation.
@@ -67,7 +91,10 @@ request ID `certificate-renewal`, and can say nothing else about it. Then:
 3. Each certificate has its own review, PIN and touch. **It is on disk before the next one is signed**, in the app's private
    folder, bound to the operation, its generation and the entry's digest. Before each one, the issuer is asked for the
    operation again: it has to be the same and still open.
-4. All certificates are delivered together (**complete**), and the app follows the issuer's status for about a minute.
+4. All certificates are delivered together (**complete**), and the app follows the issuer's status for about a minute. After the
+   window has closed it goes on for up to 20 minutes, with the same sign-in, and the settings show when it is done. Nobody
+   is asked to sign in for that. After a restart of the app, "Renew CA certificates" reads the status; it signs nothing twice.
+5. The app keeps the end of the new certificates. The settings show that date or the one that the fort's certificates have, whichever is later.
 
 | What went wrong | What the next opening does |
 |---|---|
@@ -84,22 +111,21 @@ Status words for the page, besides those of every request: `pending` (unfinished
 (RFC 8707) and without `openid`, because with `openid` the provider gives a token for the sign-in. The app refuses any other
 token before it is sent, never sends the user's own sign-in there, and keeps the token in memory only.
 
-**The settings** are `certificate-renewal.json` in the app's configuration folder: a list with one object for each fort. DER is
-in base64. Without the file, or with a mistake in it, there are no renewals (the log says why).
+**Imported pins** are `certificate-renewal.json` in the app's configuration folder: a list with one object for each fort. DER is
+in base64. For a fort that is in it, it counts instead of what the fort says. With a mistake in it, none of it counts (the log says why).
 
-**Settings > Forts > Certificate renewal** (desktop) puts it there. "Import renewal pins" opens the system's file dialog; the app
+"Import renewal pins" in the menu beside "Certificate renewal" opens the system's file dialog; the app
 checks the chosen file as below. Then a native window, which no page can answer, says whether these pins are added or replace the ones in use, and shows every issuer with its fort, and the SHA-256
 fingerprints of its hardware keys and of the keys that get a certificate. Only if the user agrees there does the app replace
 `certificate-renewal.json` in one step (mode `0600`). Otherwise nothing changes, and a refusal says what is wrong with the file. The new
 pins count at once, without a restart. While a hardware-key window is open, the import is refused. A file for a test issuer and
-one for the real issuer are imported the same way. The page learns only the forts' addresses and the names of issuers and keys.
-"Renew CA certificates" is there if the open fort has an issuer, and opens the renewal above.
+one for the real issuer are imported the same way. The page learns only the forts' addresses and names, the names of issuers, and dates.
 
 | Field | What it is |
 |---|---|
 | `fort` | The fort's address, as the app has it |
 | `api`, `issuer` | The root of the issuer's API, and the name of the certificate issuer |
-| `identity_issuer`, `client_id`, `redirect_uri` | The provider, a public client there, and its `http://127.0.0.1:<port>/<path>` |
+| `identity_issuer`, `client_id`, `redirect_uri` | The provider, a public client there, and its `http://127.0.0.1:<port>/<path>` (or `localhost`, and the port may be left out) |
 | `audience`, `scopes` | Of the token. `openid` and `offline_access` are refused |
 | `profiles` | `name`, `issuers`, `root`, `subject`, `subject_public_key`, `max_validity_secs`, `path_len`, `name_constraints` (`null`: there must be none) |
 | `keys` | `key_id`, `label`, `serial`, `slot` (a number: 131 is slot 83), `public_key` (SubjectPublicKeyInfo) |
