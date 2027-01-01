@@ -55,6 +55,7 @@ Within one version, the host sends nothing that isn't in this file.
 | `file_received` | `transfer_id`, `offset` | the page has this many bytes of a file over 32 MiB |
 | `file_cancel` | `transfer_id` | send no more of it |
 | `share_files` | `share_id` | the user pressed **Share files**: the host opens its window for that |
+| `tab_title` | `share_id`, `title` | after `share` and when the title of the page changes, only after `tab_title_wanted`; up to 300 characters |
 | `share_ended` | `share_id`, `reason` | the tab isn't shared any more |
 
 `kind` is `NAVIGATION` or `POPUP`. `reason` is `USER_STOPPED`, `TAB_CLOSED`,
@@ -65,6 +66,7 @@ Within one version, the host sends nothing that isn't in this file.
 | Message | Fields | Meaning |
 | --- | --- | --- |
 | `hello` | `protocol_version` | |
+| `tab_title_wanted` | | the host takes `tab_title`; only to an extension that knows it |
 | `session_start` | `share_id`, `session_generation`, `agent_name`, `policy` | an agent's stream is verified and may begin; `agent_name` is optional, up to 200 characters |
 | `policy` | `share_id`, `policy` | replaces what the user allows, at once |
 | `request` | a `BrowserBridgeRequest` | |
@@ -89,6 +91,11 @@ needs no new `policy`. `"allow_any_origin": true` in an entry lets the file go t
 `http` and `https` website; `origins`, which is always there, may then be empty. An
 extension from before these two fields refuses them in the same way. A host from before
 `share_files` and `file_received` ends the connection when it gets one.
+
+An `extension_version` that ends with `+tab_title` says that the extension knows
+`tab_title_wanted`. Only then the host sends it, and only then the extension sends
+`tab_title`, so either side can be older. The title is for the user, in the app's own
+Settings: the host never passes it on to the fort or the agent, or logs it.
 
 ## Sharing and sessions
 

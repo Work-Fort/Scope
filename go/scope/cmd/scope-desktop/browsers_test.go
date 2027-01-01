@@ -62,6 +62,8 @@ type fort struct {
 	server *httptest.Server
 	conns  chan *websocket.Conn
 	ws     *websocket.Conn
+	bridge *devicebridge.Bridge
+	agent  string              // who opens streams
 	frames chan map[string]any // control frames, except those of streams
 	write  sync.Mutex
 
@@ -71,8 +73,21 @@ type fort struct {
 	leases  int
 }
 
-func (f *fort) Call(context.Context, string, string, string, []byte) (int, []byte, error) {
-	return 0, nil, errors.New("not in this test")
+// Call takes the leases that the app asks for, and tells of them over the tunnel.
+func (f *fort) Call(_ context.Context, service, method, path string, body []byte) (int, []byte, error) {
+	if service != "nexus" || path != "/v1/remote-devices/rdev_b/lease" {
+		return 0, nil, fmt.Errorf("%s %s %s", service, method, path)
+	}
+	switch method {
+	case http.MethodPost:
+		if want := `{"vm_id":"vm_1","until_revoked":true}`; string(body) != want {
+			return 0, nil, fmt.Errorf("lease %s, want %s", body, want)
+		}
+		f.grant()
+	case http.MethodDelete:
+		f.revoke()
+	}
+	return http.StatusOK, []byte("{}"), nil
 }
 
 func (f *fort) Dial(ctx context.Context, _, path string) (*websocket.Conn, error) {
@@ -91,16 +106,16 @@ func (noPhones) HeldByOther(string) (by devicebridge.Holder, held, known bool) {
 // newFort runs a device bridge with these browsers, which the user turned on, and a Nexus.
 // The bridge connects while there is a browser.
 func newFort(t *testing.T, b *browsers) *fort {
-	f := &fort{t: t, conns: make(chan *websocket.Conn, 1), frames: make(chan map[string]any, 100), streams: map[uint32]*agentConn{}}
+	f := &fort{t: t, agent: "Ada", conns: make(chan *websocket.Conn, 1), frames: make(chan map[string]any, 100), streams: map[uint32]*agentConn{}}
 	f.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if ws, err := new(websocket.Upgrader).Upgrade(w, r, nil); err == nil {
 			f.conns <- ws
 		}
 	}))
 	t.Cleanup(f.server.Close)
-	bridge := devicebridge.New(devicebridge.Options{Nexus: f, Transport: noPhones{}, Browsers: b, ConfigDir: t.TempDir()})
+	f.bridge = devicebridge.New(devicebridge.Options{Nexus: f, Transport: noPhones{}, Browsers: b, ConfigDir: t.TempDir()})
 	share := func(localID string) {
-		if err := bridge.ShareBrowser(localID, false); err != nil {
+		if err := f.bridge.ShareBrowser(localID, false); err != nil {
 			t.Error(err)
 		}
 	}
@@ -114,7 +129,7 @@ func newFort(t *testing.T, b *browsers) *fort {
 	b.tabs.adding = func(id string) { share(devicebridge.BrowserLocalID(id)) }
 	ctx, stop := context.WithCancel(context.Background())
 	done := make(chan struct{})
-	go func() { defer close(done); bridge.Run(ctx) }()
+	go func() { defer close(done); f.bridge.Run(ctx) }()
 	t.Cleanup(func() { stop(); within(t, done, "end of the bridge") })
 	go func() {
 		for {
@@ -207,7 +222,7 @@ func (f *fort) device(some bool) (serial string) {
 func (f *fort) lend() {
 	f.t.Helper()
 	f.leases++
-	f.send(`{"type":"lease_updated","device_id":"rdev_b","lease_generation":"%d","lease":{"lease_id":"l%[1]d","device_id":"rdev_b","lessee":"Ada","lent_by":"owner","until_revoked":true}}`, f.leases)
+	f.send(`{"type":"lease_updated","device_id":"rdev_b","lease_generation":"%d","lease":{"lease_id":"l%[1]d","device_id":"rdev_b","lessee":"Ada","vm_id":"vm_1","lent_by":"owner","until_revoked":true}}`, f.leases)
 }
 
 // open leases the device to an agent, whose stream it opens.
@@ -228,7 +243,7 @@ func (f *fort) openAs(kind string, lease int) *agentConn {
 	c := &agentConn{PipeReader: r, w: w, f: f, id: f.last, opened: make(chan string, 1), closed: make(chan string, 1)}
 	f.streams[c.id] = c
 	f.mu.Unlock()
-	f.send(`{"type":"stream_open","stream_id":%d,"device_id":"rdev_b","lease_id":"l%d","lease_generation":"%[2]d","kind":%q,"recipient":"Ada"}`, c.id, lease, kind)
+	f.send(`{"type":"stream_open","stream_id":%d,"device_id":"rdev_b","lease_id":"l%d","lease_generation":"%[2]d","kind":%q,"recipient":%q}`, c.id, lease, kind, f.agent)
 	return c
 }
 
@@ -406,7 +421,11 @@ func share(t *testing.T) *chrome {
 // begin opens the agent's stream, up to the hello.
 func (x *chrome) begin(f *fort) (*browserbridge.Client, *agentConn, *nativemessaging.SessionStart) {
 	x.t.Helper()
-	conn := f.open()
+	return x.hello(f.open())
+}
+
+func (x *chrome) hello(conn *agentConn) (*browserbridge.Client, *agentConn, *nativemessaging.SessionStart) {
+	x.t.Helper()
 	s := hears[*nativemessaging.SessionStart](x)
 	x.say(&nativemessaging.SessionReady{ShareID: "s1", SessionGeneration: s.SessionGeneration, TargetOrigin: shop})
 	c, err := browserbridge.Connect(conn)
@@ -594,6 +613,110 @@ func TestASharedTabOverTheBridge(t *testing.T) {
 		t.Error("the same serial")
 	}
 	x.quiet()
+}
+
+// What "Choose agent…" and "Disconnect" in Settings do with a shared tab. The page's half,
+// with the same commands, is "a shared tab" in web/shell/e2e/device-bridge.spec.ts. The fort
+// refuses every call but the lease's, so no lasting rule is made.
+func TestSessionOnlyTabLendAndRevokeFromSettings(t *testing.T) {
+	b := runningApp(t)
+	x := share(t)
+	f := newFort(t, b)
+	f.device(true)
+	invoke := func(command, args string) {
+		t.Helper()
+		if _, err := f.bridge.Invoke(t.Context(), command, json.RawMessage(args)); err != nil {
+			t.Fatal(command, err)
+		}
+	}
+	// status waits until the app says this about its devices.
+	status := func(what string, holds func([]devicebridge.DeviceStatus) bool) {
+		t.Helper()
+		for deadline := time.Now().Add(10 * time.Second); !holds(f.bridge.Status().Devices); time.Sleep(time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("not %s: %+v", what, f.bridge.Status().Devices)
+			}
+		}
+	}
+	free := func(d []devicebridge.DeviceStatus) bool {
+		return len(d) == 1 && d[0].DeviceID != nil && d[0].Lease == nil
+	}
+	refused := func() {
+		t.Helper()
+		if why := within(t, f.openAs("browser", f.leases).opened, "refusal"); why != string(devicebridge.StaleBinding) {
+			t.Fatal(why)
+		}
+		x.quiet()
+	}
+	// lend shares the tab with the agent, who then clicks in it.
+	lend := func() (*browserbridge.Client, *agentConn, *nativemessaging.SessionStart) {
+		t.Helper()
+		invoke("lend_device", `{"deviceId":"rdev_b","vmId":"vm_1","untilRevoked":true}`)
+		status("lent", func(d []devicebridge.DeviceStatus) bool {
+			return len(d) == 1 && d[0].SessionOnly && d[0].Lease != nil && d[0].Lease.Lessee == "Ada" && *d[0].Lease.VMID == "vm_1" && d[0].Lease.UntilRevoked
+		})
+		// Another agent gets nothing, also with the ID of the lease.
+		f.agent = "Eve"
+		refused()
+		f.agent = "Ada"
+		conn := f.openAs("browser", f.leases)
+		if why := within(t, conn.opened, "stream"); why != "" {
+			t.Fatal("not opened:", why)
+		}
+		c, _, start := x.hello(conn)
+		if start.AgentName != "Ada" {
+			t.Fatalf("%+v", start)
+		}
+		got := do(c, "r1", click())
+		x.answer(hears[*nativemessaging.Request](x).BrowserRequest, ok)
+		if a := within(t, got, "answer"); a.err != nil || a.Response.GetActionOk().GetTargetOrigin() != shop {
+			t.Fatalf("%+v", a)
+		}
+		return c, conn, start
+	}
+
+	status("registered", free)
+	refused()
+
+	// The title is for the user: the page gets it, and the fort no new list.
+	x.say(&nativemessaging.TabTitle{ShareID: "s1", Title: " Cart "})
+	status("titled", func(d []devicebridge.DeviceStatus) bool {
+		return free(d) && d[0].PageTitle == "Cart" && d[0].Label == tabLabel
+	})
+	select {
+	case m := <-f.frames:
+		t.Fatalf("told the fort %v", m)
+	default:
+	}
+	c, conn, start := lend()
+
+	// Disconnect ends it at once, also what runs, and the tab stays shared.
+	got := do(c, "r2", click())
+	hears[*nativemessaging.Request](x)
+	invoke("take_back_device", `{"deviceId":"rdev_b"}`)
+	if e := hears[*nativemessaging.SessionEnd](x); e.SessionGeneration != start.SessionGeneration {
+		t.Fatalf("%+v", e)
+	}
+	if a := within(t, got, "answer"); !errors.Is(a.err, browserbridge.ErrLost) {
+		t.Fatalf("%+v", a)
+	}
+	within(t, conn.closed, "close")
+	status("free again", free)
+	refused()
+
+	// The end of the share ends the next loan too.
+	c, conn, start = lend()
+	x.ends(uint64(start.SessionGeneration), browserbridge.CodeCancelled, nativemessaging.UserStopped)
+	var end *browserbridge.Error
+	if _, err := c.Receive(); !errors.As(err, &end) || end.Code != browserbridge.CodeCancelled {
+		t.Error(err)
+	}
+	if why := within(t, conn.closed, "close"); why != string(devicebridge.Unplugged) {
+		t.Error(why)
+	}
+	f.device(false)
+	status("gone", func(d []devicebridge.DeviceStatus) bool { return len(d) == 0 })
+	refused()
 }
 
 func TestASharedTabForEveryWebsite(t *testing.T) {

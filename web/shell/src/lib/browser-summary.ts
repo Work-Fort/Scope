@@ -25,6 +25,12 @@ function ending(at: Date): string {
   return `${day}, ${formatHostDate(at, { hour: 'numeric', minute: '2-digit', hourCycle: hourCycle() })}`;
 }
 
+/** When something ends: only the time if that is today. */
+export function endTime(at: Date): string {
+  const day = (d: Date) => formatHostDate(d, { year: 'numeric', month: 'numeric', day: 'numeric' });
+  return day(at) === day(new Date()) ? formatHostDate(at, { hour: 'numeric', minute: '2-digit', hourCycle: hourCycle() }) : ending(at);
+}
+
 function term(b: BrowserAccess): string {
   if (b.term === 'session') return 'Until the browser closes.';
   if (b.term === 'until' && b.expires_at) return `Until ${ending(new Date(b.expires_at))}.`;

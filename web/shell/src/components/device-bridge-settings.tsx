@@ -2,7 +2,7 @@ import { For, Show, createEffect, createSignal, onSettled, type Component } from
 import { Portal } from '@solidjs/web';
 import { Button, MenuAction, MoreActions } from '../access/parts';
 import { browserSummary, websites } from '../lib/browser-summary';
-import { isBrowser, isSerial, knowsHolder, loadAgents, phoneCaption, sharesLocally } from '../lib/lending';
+import { isBrowser, isSerial, knowsHolder, loadAgents, nameOf, phoneCaption, sharesLocally } from '../lib/lending';
 import {
   DEVICE_BRIDGE_REQUEST_EVENT,
   DEVICE_BRIDGE_STATUS_EVENT,
@@ -10,6 +10,7 @@ import {
   OPEN_NEW_BROWSER,
   hostHas,
   isDesktopApp,
+  LEND_DEVICE,
   listenHost,
   openNewBrowser,
   REMOVE_BROWSER,
@@ -27,6 +28,7 @@ import { fortName } from '../stores/services';
 import { addToast } from '../stores/toasts';
 import { voidOn } from '../lib/void-events';
 import { DeviceAccessRow, reason } from './device-access';
+import { LendDeviceDialog } from './device-lend';
 import SettingsGroup from './settings-group';
 
 /** Caption under the switch of all phones or all serial ports: what the bridge is doing with them right now. */
@@ -58,7 +60,7 @@ export function deviceBridgeCaption(s: DeviceBridgeStatus, kind: 'adb' | 'serial
  * serial ports, each with a switch for all of them, and one for the browsers for
  * agents, which don't depend on those. Each device has who is using it, Disconnect
  * while someone is, its own switch, and under it the agents and
- * teams that may use it. Hidden in the browser, on Android and in
+ * teams that may use it. One without a lasting ID is shared with one agent at a time instead. Hidden in the browser, on Android and in
  * an app without the bridge. `open`: Settings is showing.
  */
 const DeviceBridgeSettings: Component<{ open?: boolean }> = (props) => {
@@ -90,7 +92,7 @@ const DeviceBridgeSettings: Component<{ open?: boolean }> = (props) => {
     try {
       await run();
     } catch (e) {
-      addToast('error', `Could not ${what} ${d.label}. ${reason(e)}`);
+      addToast('error', `Could not ${what} ${nameOf(d)}. ${reason(e)}`);
     } finally {
       setBusy((ids) => ids.filter((id) => id !== d.local_id));
     }
@@ -161,6 +163,13 @@ const DeviceBridgeSettings: Component<{ open?: boolean }> = (props) => {
    */
   const hasAccessRow = (d: DeviceBridgeDevice) => d.enabled && !elsewhere() && !d.session_only;
 
+  /** So for such a device the user picks one agent each time. */
+  const canLend = (d: DeviceBridgeDevice) => d.enabled && !!d.session_only && !!d.device_id && !d.lease && !elsewhere() && hostHas(LEND_DEVICE);
+  const [lending, setLending] = createSignal<string | null>(null);
+  const lendable = () => status()?.devices.find((d) => d.local_id === lending() && canLend(d));
+  // The picker closes once the device is lent or gone, and doesn't come back with it.
+  createEffect(() => !lendable(), (gone) => { if (gone) setLending(null); });
+
   /** The browser that the warning is about. It stays after an answer, as its text shows until the window is gone. */
   const [removing, setRemoving] = createSignal<DeviceBridgeDevice | null>(null);
   const [asking, setAsking] = createSignal(false);
@@ -178,8 +187,8 @@ const DeviceBridgeSettings: Component<{ open?: boolean }> = (props) => {
   }
 
   const inUse = (d: DeviceBridgeDevice) => !!d.lease || d.streaming;
-  /** Who uses a browser, and Disconnect, don't fit beside its name and switch on a phone. */
-  const stacks = (d: DeviceBridgeDevice) => isBrowser(d) && d.enabled && inUse(d);
+  /** The state of a browser and a button don't fit beside its name and switch on a phone. */
+  const stacks = (d: DeviceBridgeDevice) => canLend(d) || (isBrowser(d) && d.enabled && inUse(d));
 
   /** By name, so that "Isolated browser 2" is before "Isolated browser 10". The app lists them by ID, which is random. */
   const browsersOf = (s: DeviceBridgeStatus) =>
@@ -189,7 +198,7 @@ const DeviceBridgeSettings: Component<{ open?: boolean }> = (props) => {
     <>
       <void-row class={['device-bridge__phone', { 'device-bridge__phone--stacks': stacks(d()) }]} data-device-bridge-device={d().local_id}>
         <void-row-text>
-          <span>{d().label}</span>
+          <span class="device-bridge__browser">{nameOf(d())}</span>
           <Show when={d().browser}>
             {(browser) => <span data-void-type="caption" class="device-bridge__browser" data-browser-summary>{browserSummary(browser())}</span>}
           </Show>
@@ -205,7 +214,7 @@ const DeviceBridgeSettings: Component<{ open?: boolean }> = (props) => {
             )}
           </Show>
         </void-row-text>
-        <Show when={isBrowser(d()) || canDisconnect(d()) || canShareLocally(d()) || stopsLocally(d())}>
+        <Show when={isBrowser(d()) || canDisconnect(d()) || canLend(d()) || canShareLocally(d()) || stopsLocally(d())}>
           <void-actions>
             <Show when={isBrowser(d())}>
               <void-state color={!d().enabled ? 'default' : inUse(d()) ? 'info' : d().device_id ? 'success' : 'default'} data-device-bridge-use>
@@ -214,15 +223,18 @@ const DeviceBridgeSettings: Component<{ open?: boolean }> = (props) => {
             </Show>
             <Show when={canDisconnect(d())}>
               <Button
-                label={`Disconnect ${d().label}`} disabled={busy().includes(d().local_id)}
+                label={`Disconnect ${nameOf(d())}`} disabled={busy().includes(d().local_id)}
                 onPress={() => void act(d(), 'disconnect', () => takeBackDevice(d().device_id!))}
               >
                 Disconnect
               </Button>
             </Show>
+            <Show when={canLend(d())}>
+              <Button label={`Choose agent for ${nameOf(d())}`} onPress={() => setLending(d().local_id)}>Choose agent…</Button>
+            </Show>
             <Show when={canShareLocally(d())}>
               <Button
-                label={`Share locally: ${d().label}`} disabled={busy().includes(d().local_id)}
+                label={`Share locally: ${nameOf(d())}`} disabled={busy().includes(d().local_id)}
                 onPress={() => void act(d(), 'share', () => shareDeviceLocally(d().local_id))}
               >
                 Share locally
@@ -230,14 +242,14 @@ const DeviceBridgeSettings: Component<{ open?: boolean }> = (props) => {
             </Show>
             <Show when={stopsLocally(d())}>
               <Button
-                label={`Stop local share: ${d().label}`} disabled={busy().includes(d().local_id)}
+                label={`Stop local share: ${nameOf(d())}`} disabled={busy().includes(d().local_id)}
                 onPress={() => void act(d(), 'stop sharing', () => takeBackLocalDevice(d().local_id))}
               >
                 Stop local share
               </Button>
             </Show>
             <Show when={canRemove(d())}>
-              <MoreActions name={d().label}>
+              <MoreActions name={nameOf(d())}>
                 <MenuAction value="remove" destructive disabled={busy().includes(d().local_id)} onSelect={() => askToRemove(d())}>
                   Remove
                 </MenuAction>
@@ -247,7 +259,7 @@ const DeviceBridgeSettings: Component<{ open?: boolean }> = (props) => {
         </Show>
         <void-switch
           size="sm"
-          aria-label={`Share ${d().label} with the Fort`}
+          aria-label={`Share ${nameOf(d())} with the Fort`}
           prop:checked={d().enabled}
           ref={voidOn('void-switch', 'void-change', (e) => void changeDevice(d().local_id, e.detail.checked))}
         />
@@ -313,6 +325,9 @@ const DeviceBridgeSettings: Component<{ open?: boolean }> = (props) => {
                 </Show>
               </void-rows>
             </SettingsGroup>
+          </Show>
+          <Show when={lendable()}>
+            {(d) => <LendDeviceDialog device={d()} onClose={() => setLending(null)} />}
           </Show>
           <Show when={hostHas(REMOVE_BROWSER)}>
             <Portal>

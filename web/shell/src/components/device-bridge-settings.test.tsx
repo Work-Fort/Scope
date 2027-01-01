@@ -15,6 +15,7 @@ const desktop = vi.hoisted(() => ({
   setDeviceKindEnabled: vi.fn(),
   setDeviceSharingEnabled: vi.fn(),
   takeBackDevice: vi.fn(),
+  lendDevice: vi.fn(),
   takeBackLocalDevice: vi.fn(),
   shareDeviceLocally: vi.fn(),
   requests: [] as Array<(r: DeviceBridgeRequest) => void>,
@@ -31,6 +32,7 @@ vi.mock('../lib/mobile', async (importOriginal) => ({
   setDeviceKindEnabled: desktop.setDeviceKindEnabled,
   setDeviceSharingEnabled: desktop.setDeviceSharingEnabled,
   takeBackDevice: desktop.takeBackDevice,
+  lendDevice: desktop.lendDevice,
   takeBackLocalDevice: desktop.takeBackLocalDevice,
   shareDeviceLocally: desktop.shareDeviceLocally,
   listenHost: async (event: string, handler: never) => {
@@ -141,6 +143,7 @@ describe('DeviceBridgeSettings', () => {
     desktop.listeners = [];
     desktop.requests = [];
     desktop.takeBackDevice.mockReset().mockResolvedValue(undefined);
+    desktop.lendDevice.mockReset().mockResolvedValue(undefined);
     desktop.takeBackLocalDevice.mockReset().mockResolvedValue(undefined);
     desktop.shareDeviceLocally.mockReset().mockResolvedValue(undefined);
     lending.loadAgents.mockReset().mockResolvedValue([]);
@@ -460,7 +463,103 @@ describe('DeviceBridgeSettings', () => {
     await show(serial({ session_only: true }));
     expect(document.querySelector('[data-device-bridge-session]')!.textContent).toBe('No unique hardware ID. Access lasts for this session only.');
     expect(document.querySelector('[data-device-access="serial:X"]')).toBeNull();
-    expect(buttons()).toEqual([]);
+    expect(buttons()).toEqual(['Choose agent for CP2102 (ttyUSB0)']);
+  });
+
+  const tab = (over: Partial<DeviceBridgeDevice> = {}) => pixel({
+    local_id: 'browser:tab_1', kind: 'browser', serial: 'tab_1', label: 'Shared browser tab', session_only: true, device_id: 'rdev_t', ...over,
+  });
+  const SHARE_TAB = 'Choose agent for Shared browser tab';
+  const agent = (i: number, over: object = {}) => ({ id: `agt_${i}`, name: `Agent ${i}`, about: 'Scope', vmId: `vm_${i}`, ...over });
+  const openPicker = async () => { await press(SHARE_TAB); await settle(); };
+
+  it('shares a tab with the agent that the user picks, until that is ended', async () => {
+    lending.loadAgents.mockResolvedValue([...Array.from({ length: 1000 }, (_, i) => agent(i)), agent(1000, { name: 'No VM', vmId: '' })]);
+    await mount();
+    await show(tab());
+    await openPicker();
+    expect(dialog()!.querySelector('void-dialog-title')!.textContent).toBe('Choose an agent');
+    // Only agents that could have it, and few at once.
+    expect(dialog()!.querySelectorAll('[data-grantee]')).toHaveLength(5);
+    expect(dialog()!.querySelector('[data-lend-count]')!.textContent).toBe('Showing 5 of 1,000 agents. Search to find the others.');
+    dialog()!.querySelector('void-input')!.dispatchEvent(new CustomEvent('void-input', { bubbles: true, detail: { value: 'agent 742' } }));
+    await settle();
+    expect([...dialog()!.querySelectorAll('[data-grantee]')].map((e) => e.getAttribute('data-grantee'))).toEqual(['agent:agt_742']);
+    await press('Choose Agent 742');
+    expect(desktop.lendDevice.mock.calls).toEqual([['rdev_t', 'vm_742', undefined]]);
+    expect(dialog()).toBeNull();
+    await show(tab({ lease: { lease_id: 'l', lessee: 'hive', vm_id: 'vm_742' } }));
+    expect(button(SHARE_TAB)).toBeUndefined();
+    await press('Disconnect Shared browser tab');
+    expect(desktop.takeBackDevice.mock.calls).toEqual([['rdev_t']]);
+  });
+
+  it('takes a time for it, and says until when', async () => {
+    lending.loadAgents.mockResolvedValue([agent(1)]);
+    await mount();
+    await show(tab({ page_title: 'Cart' }));
+    await press('Choose agent for Cart');
+    await settle();
+    expect(dialog()!.querySelector('p')!.textContent).toBe('Cart. Only the agent you choose can use it.');
+    const select = dialog()!.querySelector('select')!;
+    expect([...select.options].map((o) => [o.textContent, o.selected])).toEqual([['Until I disconnect', true], ['1 hour', false], ['4 hours', false], ['1 day', false]]);
+    select.value = '14400';
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+    await settle();
+    await press('Choose Agent 1');
+    expect(desktop.lendDevice.mock.calls).toEqual([['rdev_t', 'vm_1', 14400]]);
+    const state = () => document.querySelector('[data-device-bridge-use]')!.textContent!.trim();
+    const until = (expires_at?: string, session_only = true) => show(tab({ session_only, lease: { lease_id: 'l', lessee: 'ada', expires_at } }));
+    await until(new Date().toISOString());
+    expect(state()).toMatch(/^In use by ada until \d+:\d\d(\s[AP]M)?$/u);
+    await until(new Date(Date.now() + 26 * 3_600_000).toISOString());
+    expect(state()).toMatch(/^In use by ada until \w+ \d+, \d+:\d\d(\s[AP]M)?$/u);
+    await until();
+    expect(state()).toBe('In use by ada');
+    // The end of a standing grant's session is Nexus's own.
+    await until(new Date().toISOString(), false);
+    expect(state()).toBe('In use by ada');
+  });
+
+  it('offers that only for a device without an allow-list that this fort has and nobody uses', async () => {
+    await mount();
+    for (const d of [tab({ enabled: false }), tab({ device_id: null }), tab({ lease: { lease_id: 'l', lessee: 'a' } }), tab({ session_only: false })]) {
+      await show(d);
+      expect(button(SHARE_TAB)).toBeUndefined();
+    }
+    shown.fort = 'here';
+    desktop.listeners.forEach((l) => l(base({ fort: 'there', devices: [tab()] })));
+    await settle();
+    expect(button(SHARE_TAB)).toBeUndefined();
+  });
+
+  it('closes the picker when the tab is gone or somebody has it', async () => {
+    await mount();
+    for (const next of [[], [tab({ lease: { lease_id: 'l', lessee: 'a' } })]]) {
+      await show(tab());
+      await openPicker();
+      expect(dialog()).not.toBeNull();
+      await show(...next);
+      expect(dialog()).toBeNull();
+      await show(tab());
+      expect(dialog()).toBeNull();
+    }
+  });
+
+  it('says why a tab can’t be shared or the agents can’t be read, and tries again', async () => {
+    lending.loadAgents.mockRejectedValueOnce(new Error('Could not reach the Fort.')).mockResolvedValue([agent(1)]);
+    desktop.lendDevice.mockRejectedValueOnce('Compute refused: no such VM');
+    await mount();
+    await show(tab());
+    await openPicker();
+    expect(dialog()!.querySelector('[data-lend-failed]')!.textContent).toBe('Could not load the agents. Could not reach the Fort.');
+    await press('Try again');
+    expect(dialog()!.querySelector('[data-lend-count]')!.textContent).toBe('1 agent');
+    await press('Choose Agent 1');
+    expect(dialog()!.querySelector('[data-lend-error]')!.textContent).toBe('Could not choose this agent. Compute refused: no such VM');
+    await press('Choose Agent 1');
+    expect(dialog()).toBeNull();
+    expect(desktop.lendDevice).toHaveBeenCalledTimes(2);
   });
 
   const isolated = (id: string, over: Partial<DeviceBridgeDevice> = {}) => pixel({
@@ -508,7 +607,7 @@ describe('DeviceBridgeSettings', () => {
     await mount();
     await show(pixel({ local_id: 'browser:tab_1', kind: 'browser', serial: 'tab_1', label: 'Shared browser tab', session_only: true }));
     expect(document.body.textContent).not.toContain('hardware');
-    expect(buttons()).toEqual(['New browser']);
+    expect(buttons()).toEqual([SHARE_TAB, 'New browser']);
   });
 
   it('removes an isolated browser from its menu after a warning, and says why when it can’t', async () => {

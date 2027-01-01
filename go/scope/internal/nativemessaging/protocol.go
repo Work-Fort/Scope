@@ -25,6 +25,9 @@ const (
 	HostName = "app.workfort.browser_bridge"
 	// ProtocolVersion is the version of extensions/chrome/PROTOCOL.md.
 	ProtocolVersion = 1
+	// tellsTitles is a build suffix of the version, as older hosts take any version but no
+	// other field.
+	tellsTitles = "+tab_title"
 
 	// MaxRequest and MaxResponse are the limits of workfort.scope.v1, in bytes of
 	// binary Protobuf.
@@ -57,6 +60,8 @@ type Message interface {
 
 // The extension's messages.
 type (
+	// ExtensionHello: an ExtensionVersion that ends with tellsTitles is of an extension that
+	// knows TabTitleWanted.
 	ExtensionHello struct {
 		ProtocolVersion  uint32 `json:"protocol_version"`
 		ExtensionVersion string `json:"extension_version"`
@@ -105,6 +110,12 @@ type (
 	ShareFiles struct {
 		ShareID string `json:"share_id"`
 	}
+	// TabTitle is the title of the shared tab's page, for the user only. It comes after
+	// Share and whenever it changes, to a host that wants it.
+	TabTitle struct {
+		ShareID string `json:"share_id"`
+		Title   string `json:"title"`
+	}
 	ShareEnded struct {
 		ShareID string    `json:"share_id"`
 		Reason  EndReason `json:"reason"`
@@ -116,7 +127,10 @@ type (
 	HostHello struct {
 		ProtocolVersion uint32 `json:"protocol_version"`
 	}
-	SessionStart struct {
+	// TabTitleWanted asks for TabTitle. Only for an extension that knows it: each side ends
+	// the connection when it gets a message that it doesn't know.
+	TabTitleWanted struct{}
+	SessionStart   struct {
 		ShareID           string     `json:"share_id"`
 		SessionGeneration Generation `json:"session_generation"`
 		AgentName         string     `json:"agent_name,omitempty"`
@@ -260,17 +274,19 @@ func (*FileRequest) name() string    { return "file_request" }
 func (*FileCancel) name() string     { return "file_cancel" }
 func (*FileReceived) name() string   { return "file_received" }
 func (*ShareFiles) name() string     { return "share_files" }
+func (*TabTitle) name() string       { return "tab_title" }
 func (*ShareEnded) name() string     { return "share_ended" }
 
-func (*HostHello) name() string    { return "hello" }
-func (*SessionStart) name() string { return "session_start" }
-func (*PolicyChange) name() string { return "policy" }
-func (*Request) name() string      { return "request" }
-func (*Decision) name() string     { return "decision" }
-func (*FileChunk) name() string    { return "file_chunk" }
-func (*FileRefused) name() string  { return "file_refused" }
-func (*SessionEnd) name() string   { return "session_end" }
-func (*ShareEnd) name() string     { return "share_end" }
+func (*HostHello) name() string      { return "hello" }
+func (*TabTitleWanted) name() string { return "tab_title_wanted" }
+func (*SessionStart) name() string   { return "session_start" }
+func (*PolicyChange) name() string   { return "policy" }
+func (*Request) name() string        { return "request" }
+func (*Decision) name() string       { return "decision" }
+func (*FileChunk) name() string      { return "file_chunk" }
+func (*FileRefused) name() string    { return "file_refused" }
+func (*SessionEnd) name() string     { return "session_end" }
+func (*ShareEnd) name() string       { return "share_end" }
 
 // units is the length of s as the extension counts it.
 func units(s string) (n int) {
@@ -345,11 +361,16 @@ func (m *FileReceived) check() error {
 
 func (m *ShareFiles) check() error { return id(m.ShareID, "share_id") }
 
+func (m *TabTitle) check() error {
+	return first(id(m.ShareID, "share_id"), text(m.Title, 0, 300, "title"))
+}
+
 func (m *ShareEnded) check() error {
 	return first(id(m.ShareID, "share_id"), when(!oneOf(m.Reason, UserStopped, TabClosed, HostEnded, Failed), "reason"))
 }
 
-func (m *HostHello) check() error { return nil }
+func (m *HostHello) check() error      { return nil }
+func (m *TabTitleWanted) check() error { return nil }
 
 func (m *SessionStart) check() error {
 	return first(id(m.ShareID, "share_id"), generation(m.SessionGeneration), text(m.AgentName, 0, 200, "agent_name"), m.Policy.check())
@@ -474,13 +495,13 @@ func embed(to *bytes.Buffer, m wire.Message) error {
 // DecodeExtension reads a message of the extension, and refuses whatever isn't in
 // PROTOCOL.md.
 func DecodeExtension(b []byte) (Message, error) {
-	return decode(b, &ExtensionHello{}, &Share{}, &SessionReady{}, &Response{}, &Blocked{}, &BlockGone{}, &FileRequest{}, &FileCancel{}, &FileReceived{}, &ShareFiles{}, &ShareEnded{})
+	return decode(b, &ExtensionHello{}, &Share{}, &SessionReady{}, &Response{}, &Blocked{}, &BlockGone{}, &FileRequest{}, &FileCancel{}, &FileReceived{}, &ShareFiles{}, &TabTitle{}, &ShareEnded{})
 }
 
 // DecodeHost reads a message of the host as strictly, for whatever stands in for the
 // extension.
 func DecodeHost(b []byte) (Message, error) {
-	return decode(b, &HostHello{}, &SessionStart{}, &PolicyChange{}, &Request{}, &Decision{}, &FileChunk{}, &FileRefused{}, &SessionEnd{}, &ShareEnd{})
+	return decode(b, &HostHello{}, &TabTitleWanted{}, &SessionStart{}, &PolicyChange{}, &Request{}, &Decision{}, &FileChunk{}, &FileRefused{}, &SessionEnd{}, &ShareEnd{})
 }
 
 func decode(b []byte, known ...Message) (Message, error) {

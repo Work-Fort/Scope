@@ -112,6 +112,8 @@ function mockDeviceBridge(status: BridgeStatus): void {
     show_devices: (devices: typeof status.devices) => update({ devices }),
     lend_device_locally: lease('lend_device_locally', () => null),
     take_back_local_device: lease('take_back_local_device', () => null),
+    // As Nexus: it names the VM's owner, not the agent.
+    lend_device: lease('lend_device', (args) => change(args.deviceId, () => ({ lease_id: 'l9', lessee: 'hive', vm_id: args.vmId, lent_by: 'kazw', ...(args.seconds ? { expires_at: new Date(Date.now() + args.seconds * 1000).toISOString() } : { until_revoked: true }) }))),
     take_back_device: lease('take_back_device', (args) => change(args.deviceId, () => null)),
   });
 }
@@ -557,6 +559,89 @@ test.describe('isolated browsers', () => {
       // Settings stays open.
       await expect(page.getByRole('heading', { name: 'Browsers for agents' })).toBeVisible();
       await shot(page, `browsers-3-removed-${scheme}-${width}`);
+    });
+  }
+});
+
+test.describe('a shared tab', () => {
+  test.use({ locale: 'en-US', timezoneId: 'America/Denver' });
+  for (const [scheme, width] of [['light', 1440], ['dark', 1440], ['light', 390], ['dark', 390]] as const) {
+    test(`goes to the agent that the user chooses (${scheme}, ${width})`, async ({ page }) => {
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+      await withBrowsers(page);
+      await openSettings(page, scheme);
+      await page.clock.setSystemTime(new Date('2026-12-31T18:30:00Z'));
+      const title = 'Internal testing: release 0.183.1 | WorkFort | Play Console';
+      await page.evaluate((devices) => (window as any).__host.commands.show_devices(devices), [
+        port('session:k3', 'USB Serial (ttyUSB1)', { session_only: true }),
+        phone('tab_1', 'Shared browser tab', { local_id: 'browser:tab_1', kind: 'browser', session_only: true, page_title: title }),
+        phone('tab_2', 'Shared browser tab', { local_id: 'browser:tab_2', kind: 'browser', session_only: true }),
+      ]);
+      const device = (id: string) => page.locator(`[data-device-bridge-device="${id}"]`);
+      const tab = device('browser:tab_1');
+      const serial = device('serial:session:k3');
+      const choose = tab.getByRole('button', { name: `Choose agent for ${title}` });
+      const dialog = accessDialog(page, 'Choose an agent');
+      const count = dialog.locator('[data-lend-count]');
+      const bottom = () => page.locator('[data-group="browsers"]').evaluate((el) => el.scrollIntoView({ block: 'end' }));
+      const fits = async () => expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+      await expect(tab.locator('void-state')).toHaveText('Ready');
+      await bottom();
+      await fits();
+      await shot(page, `lend-0-row-${scheme}-${width}`);
+
+      await choose.click();
+      await expect(count).toHaveText('Showing 5 of 1,200 agents. Search to find the others.');
+      await expect(dialog).toContainText(`${title}. Only the agent you choose can use it.`);
+      const search = dialog.getByRole('searchbox');
+      await expect(search).toBeFocused();
+      await expect(dialog.getByRole('button', { name: 'Cancel' })).toBeInViewport({ ratio: 1 });
+      await shot(page, `lend-1-results-${scheme}-${width}`);
+      const results = dialog.locator('[data-lend-results]');
+      const height = (await results.boundingBox())!.height;
+      await search.fill('nobody at all');
+      await expect(count).toHaveText('No agents match.');
+      expect((await results.boundingBox())!.height).toBe(height);
+      await shot(page, `lend-2-no-match-${scheme}-${width}`);
+      await search.fill('nexus lead');
+      await fits();
+      await dialog.getByRole('button', { name: 'Choose Nexus Lead', exact: true }).click();
+      await expect(dialog).toHaveCount(0);
+      await expect(tab.locator('void-state')).toHaveText('In use by Nexus Lead');
+      await expect(choose).toHaveCount(0);
+      await bottom();
+      await fits();
+      await shot(page, `lend-3-in-use-${scheme}-${width}`);
+      await tab.getByRole('button', { name: `Disconnect ${title}` }).click();
+      await expect(tab.locator('void-state')).toHaveText('Ready');
+
+      // A port without an ID of its own has the same, here for a time.
+      await serial.getByRole('button', { name: 'Choose agent for USB Serial (ttyUSB1)' }).click();
+      await expect(count).toContainText('of 1,200 agents');
+      await dialog.getByRole('combobox', { name: 'How long' }).selectOption('4 hours');
+      await shot(page, `lend-4-time-${scheme}-${width}`);
+      await dialog.getByRole('button', { name: 'Choose Adjutant Dev', exact: true }).click();
+      await expect(serial.locator('[data-device-bridge-use]')).toHaveText(/^In use by Adjutant Dev until 3:3\d\sPM$/u);
+      await choose.click();
+      await dialog.getByRole('combobox', { name: 'How long' }).selectOption('1 hour');
+      await dialog.getByRole('button', { name: 'Choose Adjutant Dev', exact: true }).click();
+      await expect(tab.locator('void-state')).toHaveText(/^In use by Adjutant Dev until 12:3\d\sPM$/u);
+      await bottom();
+      await fits();
+      await shot(page, `lend-5-in-use-until-${scheme}-${width}`);
+      await serial.getByRole('button', { name: 'Disconnect USB Serial (ttyUSB1)' }).click();
+      await expect(serial.locator('[data-device-bridge-use]')).toHaveText('Ready');
+
+      const vm = (name: string) => `vm-${AGENTS.findIndex((a) => a.Name === name)}`;
+      expect(await leaseCalls(page)).toEqual([
+        { cmd: 'lend_device', deviceId: 'rdev_tab_1', vmId: vm('Nexus Lead'), untilRevoked: true },
+        { cmd: 'take_back_device', deviceId: 'rdev_tab_1' },
+        { cmd: 'lend_device', deviceId: 'rdev_session:k3', vmId: vm('Adjutant Dev'), seconds: 14400 },
+        { cmd: 'lend_device', deviceId: 'rdev_tab_1', vmId: vm('Adjutant Dev'), seconds: 3600 },
+        { cmd: 'take_back_device', deviceId: 'rdev_session:k3' },
+      ]);
+      // Nothing that lasts.
+      expect(await grantCalls(page)).toEqual([]);
     });
   }
 });

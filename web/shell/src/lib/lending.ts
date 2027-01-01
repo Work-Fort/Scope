@@ -5,6 +5,7 @@
  */
 import type { DescMessage, MessageShape } from '@bufbuild/protobuf';
 import { AgentRecordSchema, TeamDirectorySchema, type AgentRecord, type TeamDirectory } from '@workfort/proto';
+import { endTime } from './browser-summary';
 import { hostHas, type DeviceBridgeDevice, type DeviceBridgeLease } from './mobile';
 import { decodeEach, decodeWire, listEntries } from './wire';
 
@@ -14,6 +15,8 @@ export const HIVE = `/forts/${BRIDGE_FORT}/api/hive/v1`;
 
 export const isSerial = (d: Pick<DeviceBridgeDevice, 'kind'>): boolean => d.kind === 'serial';
 export const isBrowser = (d: Pick<DeviceBridgeDevice, 'kind'>): boolean => d.kind === 'browser';
+/** Its name in a list. The title of its page tells a shared tab from the others. */
+export const nameOf = (d: Pick<DeviceBridgeDevice, 'label' | 'page_title'>): string => d.page_title || d.label;
 /** What the user calls the device. */
 export const nounOf = (d: Pick<DeviceBridgeDevice, 'kind'>): string =>
   (isSerial(d) ? 'serial port' : isBrowser(d) ? 'browser' : 'phone');
@@ -176,6 +179,8 @@ export function findTargets<T extends Findable>(all: T[], query: string): T[] {
 export function phoneCaption(d: DeviceBridgeDevice): string {
   if (!d.enabled) return 'Not shared';
   const holder = d.lease ? holderName(d.lease) : '';
-  if (d.lease || d.streaming) return holder ? `In use by ${holder}` : 'In use';
+  // Only what the user has lent for a time has an end that they chose.
+  const end = d.session_only && d.lease?.expires_at ? ` until ${endTime(new Date(d.lease.expires_at))}` : '';
+  if (d.lease || d.streaming) return `In use${holder ? ` by ${holder}` : ''}${end}`;
   return d.device_id ? 'Ready' : 'Not shared';
 }

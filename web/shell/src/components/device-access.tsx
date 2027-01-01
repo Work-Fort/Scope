@@ -13,8 +13,8 @@ import { voidOn } from '../lib/void-events';
 import { addToast } from '../stores/toasts';
 
 /** At most this many search results are in the document. */
-const SHOWN = 5;
-type Loaded<T> = { state: 'loading' } | { state: 'failed'; message: string } | { state: 'ready'; value: T };
+export const SHOWN = 5;
+export type Loaded<T> = { state: 'loading' } | { state: 'failed'; message: string } | { state: 'ready'; value: T };
 type Kind = 'agent' | 'team';
 const NOUN: Record<Kind, [one: string, many: string]> = { agent: ['agent', 'agents'], team: ['team', 'teams'] };
 const KIND_LABEL: Record<string, string> = { agent: 'Agent', team: 'Team' };
@@ -22,7 +22,7 @@ const KIND_LABEL: Record<string, string> = { agent: 'Agent', team: 'Team' };
 /** Commands reject with a string, everything else with an Error. */
 export const reason = (e: unknown): string => (typeof e === 'string' ? e : e instanceof Error ? e.message : 'Something went wrong.');
 
-const Frame: Component<{ title: string; size?: 'lg'; onClose: () => void; children: JSX.Element; actions: JSX.Element }> = (props) => (
+export const Frame: Component<{ title: string; size?: 'lg'; onClose: () => void; children: JSX.Element; actions: JSX.Element }> = (props) => (
   // In a portal, so that its events don't reach the Settings dialog.
   <Portal>
     <void-dialog
@@ -36,8 +36,15 @@ const Frame: Component<{ title: string; size?: 'lg'; onClose: () => void; childr
   </Portal>
 );
 
+/** How many of `n` matches a list shows, with what to do to see the others. */
+export function countCaption(n: number, searching: boolean, [one, many]: [one: string, many: string]): string {
+  if (!n) return searching ? `No ${many} match.` : `There are no ${many}.`;
+  if (n > SHOWN) return `Showing ${SHOWN} of ${n.toLocaleString()} ${many}. ${searching ? 'Keep typing' : 'Search'} to find the others.`;
+  return n === 1 ? `1 ${one}` : `${n} ${many}`;
+}
+
 /** Named entries, each with one button. */
-const ActionList: Component<{
+export const ActionList: Component<{
   label: string; items: GranteeInfo[]; caption: (item: GranteeInfo) => string; action: (item: GranteeInfo) => string;
   disabled: (item: GranteeInfo) => boolean; onAction: (item: GranteeInfo) => void;
 }> = (props) => (
@@ -129,12 +136,8 @@ export const DeviceAccessDialog: Component<{
 
   const about = (g: GranteeInfo) => [KIND_LABEL[g.kind] ?? g.kind, g.about].filter(Boolean).join(', ');
   const count = () => {
-    const [one, many] = NOUN[kind()];
-    if (list().state !== 'ready') return `Loading ${many}…`;
-    const n = found().length;
-    if (!n) return text().trim() ? `No ${many} match.` : `There are no ${many}.`;
-    if (n > SHOWN) return `Showing ${SHOWN} of ${n.toLocaleString()} ${many}. ${text().trim() ? 'Keep typing' : 'Search'} to find the others.`;
-    return n === 1 ? `1 ${one}` : `${n} ${many}`;
+    if (list().state !== 'ready') return `Loading ${NOUN[kind()][1]}…`;
+    return countCaption(found().length, !!text().trim(), NOUN[kind()]);
   };
   const summary = () => {
     if (clears()) return `Saving removes all access: only you will be able to use this ${nounOf(props.device)}.`;

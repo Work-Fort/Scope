@@ -270,7 +270,7 @@ void-nav-bar {
     margin-inline-start: auto;
   }
 
-  /* A browser in use: its switch stays beside the name, and the state and its buttons go below. */
+  /* A browser with a button beside its state: its switch stays beside the name, and the state and its buttons go below. */
   .device-bridge__phone--stacks > void-actions {
     order: 1;
     flex-basis: 100%;

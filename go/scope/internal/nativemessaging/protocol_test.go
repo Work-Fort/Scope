@@ -25,6 +25,7 @@ func same(t *testing.T, got, want []byte) bool {
 // Each message as PROTOCOL.md has it, read and written again.
 var extensionMessages = []string{
 	`{"hello":{"protocol_version":1,"extension_version":"0.1.0"}}`,
+	`{"tab_title":{"share_id":"s1","title":"Cart"}}`,
 	`{"share":{"share_id":"s","target_origin":"https://shop.example"}}`,
 	`{"session_ready":{"share_id":"s","session_generation":"18446744073709551615","target_origin":""}}`,
 	`{"response":{"request_id":"r","session_generation":"7","action_ok":{"target_origin":"https://shop.example"}}}`,
@@ -41,6 +42,7 @@ var extensionMessages = []string{
 
 var hostMessages = []string{
 	`{"hello":{"protocol_version":1}}`,
+	`{"tab_title_wanted":{}}`,
 	`{"session_start":{"share_id":"s","session_generation":"7","agent_name":"Ada","policy":{"capabilities":["BROWSER_CAPABILITY_CLICK"],"approved_origins":["https://shop.example"],"files":[{"file_id":"bf_7Q2","origins":["https://shop.example"]}]}}}`,
 	`{"session_start":{"share_id":"s","session_generation":"7","policy":{}}}`,
 	`{"policy":{"share_id":"s","policy":{}}}`,

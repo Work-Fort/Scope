@@ -36,6 +36,7 @@ interface Share {
   lastGeneration: bigint;
   agent: string;
   origin: string;
+  title: string;
 }
 
 interface Transfer {
@@ -49,6 +50,9 @@ interface Transfer {
 
 /** How long the desktop app may take to say hello. */
 const HELLO_TIME = 5000;
+/** Tells the desktop app that this extension knows `tab_title_wanted`. Older apps take any version, but no other field. */
+const TELLS_TITLES = '+tab_title';
+const MAX_TITLE = 300;
 /** Where the shared tab is remembered, should the browser restart this worker. */
 const ATTACHED = 'attachedTab';
 
@@ -57,6 +61,7 @@ export class Copilot {
   private readonly popups = new Set<chrome.runtime.Port>();
   private host: chrome.runtime.Port | null = null;
   private greeted = false;
+  private wantsTitles = false;
   private helloTimer: ReturnType<typeof setTimeout> | undefined;
   private share: Share | null = null;
   /** The popup whose tab could not be shared. */
@@ -127,6 +132,7 @@ export class Copilot {
       lastGeneration: 0n,
       agent: '',
       origin: '',
+      title: '',
       tab: new SharedTab(new Debuggee(tabId), {
         blocked: ({ id, kind, origin, url }) => this.send({ blocked: { share_id: share.id, block_id: id, kind, origin, url } }),
         blockGone: (id) => this.send({ block_gone: { share_id: share.id, block_id: id } }),
@@ -138,6 +144,7 @@ export class Copilot {
       await this.settled;
       const tab = await chrome.tabs.get(tabId);
       share.origin = originOf(tab.url);
+      share.title = tab.title ?? '';
       if (!tab.active || !share.origin) throw new Error('not a tab that can be shared');
       if (this.share !== share) return;
       await chrome.storage.session.set({ [ATTACHED]: tabId });
@@ -155,7 +162,13 @@ export class Copilot {
     if (this.share !== share) return void this.letGo(share);
     share.known = true;
     this.send({ share: { share_id: share.id, target_origin: share.origin } });
+    this.tellTitle();
     this.show();
+  }
+
+  private tellTitle(): void {
+    const { share } = this;
+    if (this.wantsTitles && share?.known) this.send({ tab_title: { share_id: share.id, title: share.title.slice(0, MAX_TITLE) } });
   }
 
   /** The desktop app opens its window, where the user chooses. */
@@ -200,7 +213,12 @@ export class Copilot {
 
   tabUpdated(tabId: number, tab: chrome.tabs.Tab): void {
     const { share } = this;
-    if (share?.tab.tabId !== tabId || share.origin === originOf(tab.url)) return;
+    if (share?.tab.tabId !== tabId) return;
+    if (share.title !== (tab.title ?? '')) {
+      share.title = tab.title ?? '';
+      this.tellTitle();
+    }
+    if (share.origin === originOf(tab.url)) return;
     share.origin = originOf(tab.url);
     this.show();
   }
@@ -231,7 +249,7 @@ export class Copilot {
       if (this.host === host) this.disconnected();
     });
     this.helloTimer = setTimeout(() => this.disconnect(), HELLO_TIME);
-    this.send({ hello: { protocol_version: PROTOCOL_VERSION, extension_version: chrome.runtime.getManifest().version } });
+    this.send({ hello: { protocol_version: PROTOCOL_VERSION, extension_version: chrome.runtime.getManifest().version + TELLS_TITLES } });
   }
 
   private disconnect(): void {
@@ -243,6 +261,7 @@ export class Copilot {
     clearTimeout(this.helloTimer);
     this.host = null;
     this.greeted = false;
+    this.wantsTitles = false;
     this.end('HOST_ENDED');
     this.show();
   }
@@ -276,6 +295,10 @@ export class Copilot {
       clearTimeout(this.helloTimer);
       this.greeted = true;
       return this.show();
+    }
+    if (m.kind === 'tab_title_wanted') {
+      this.wantsTitles = true;
+      return this.tellTitle();
     }
     if (m.kind === 'file_chunk') return this.fileChunk(m);
     if (m.kind === 'file_refused') {

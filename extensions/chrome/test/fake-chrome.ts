@@ -128,7 +128,7 @@ export function fakeChrome() {
   const attached = new Set<number>();
   const hosts: FakePort[] = [];
   const stored: Record<string, unknown> = {};
-  const tabs = new Map<number, { id: number; active: boolean; url: string }>([
+  const tabs = new Map<number, { id: number; active: boolean; url: string; title?: string }>([
     [1, { id: 1, active: true, url: page.url }],
     [2, { id: 2, active: false, url: 'https://bank.example/' }],
   ]);

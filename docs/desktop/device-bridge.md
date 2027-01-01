@@ -87,7 +87,7 @@ that was lent after the VM started. It never chooses among several. There are tw
 |---|---|---|
 | What | a Chrome with an empty profile, `internal/browserbridge` | a tab of the user's own Chrome, through the extension ([`PROTOCOL.md`](../../extensions/chrome/PROTOCOL.md)) |
 | Is a device | while its grant holds: for the session, until a time however far away, or until revoked | from "Share this tab" until the share ends |
-| Serial | the grant's ID, so an allow-list lasts | made up for the share (`session_only`): no allow-list, and nobody can open it again after the share |
+| Serial | the grant's ID, so an allow-list lasts | made up for the share (`session_only`): no allow-list, lent to one agent at a time, and nobody can open it again after the share |
 | After a lost stream | the next one gets the same tab; Chrome starts again if it was closed | the next one gets the same tab, while it is shared |
 
 The end of a lease cancels what runs at once, and leaves the tab. Every stream has a
@@ -225,9 +225,17 @@ tunnel, the VM's run or the job ends.
 The commands are in `go/scope/internal/devicebridge/lending.go`. Settings and the
 tray use `take_back_device`; the new state comes back over the tunnel
 (`lease_updated`). The tray has the window show an error with
-`workfort://device-bridge-request`. `lend_device` and `extend_device_loan`, which
-lease a device to one VM or job for a time, are still there, but nothing in the
-application calls them.
+`workfort://device-bridge-request`.
+
+A device without a lasting ID (`session_only`: a shared tab, or a serial port without an
+ID of its own) has no list. Its row has **Choose agent…** instead while it is ready
+and nobody uses it (`web/shell/src/components/device-lend.tsx`). The user picks one agent
+that has a VM, and for how long. `lend_device` leases the device to that VM until it is
+disconnected, the time is over, the device is gone or the VM stops. Nexus asks Hive whether that agent may use devices at
+all. The dot on the extension's button stays blue until the agent opens the tab, as only
+then a session starts. `extend_device_loan` is still there, but nothing in the
+application calls it. A shared tab's row has the title of its page (`page_title` in the
+status), if the extension tells it; the fort and the agent don't get it.
 
 The agents' names come from Hive (`web/shell/src/lib/lending.ts`): those of the
 teams where the user has `agent:read` or `agent:manage`. `GET /v1/agents` without a

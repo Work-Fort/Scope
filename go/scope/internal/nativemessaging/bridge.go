@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -65,6 +66,8 @@ type Events interface {
 	SessionEnded(shareID string, generation uint64, reason EndReason)
 	// ShareFiles: the user wants to choose files for this share.
 	ShareFiles(shareID string)
+	// TabTitle is the title of the shared tab's page, for the user only.
+	TabTitle(shareID, title string)
 	// ShareEnded comes once for every Shared, after SessionEnded.
 	ShareEnded(shareID string, reason EndReason)
 }
@@ -239,6 +242,13 @@ func (b *Bridge) serve(ctx context.Context) error {
 			err = ErrVersion
 		default:
 			greeted = true
+			if strings.HasSuffix(hello.ExtensionVersion, tellsTitles) {
+				b.work.Go(func() {
+					b.mu.Lock()
+					defer b.mu.Unlock()
+					_ = b.send(&TabTitleWanted{})
+				})
+			}
 		}
 		if err != nil {
 			return err
@@ -363,6 +373,13 @@ func (b *Bridge) receive(ctx context.Context, m Message) error {
 		b.mu.Unlock()
 		if ok {
 			b.events.ShareFiles(m.ShareID)
+		}
+	case *TabTitle:
+		b.mu.Lock()
+		ok := b.shared(m.ShareID) != nil
+		b.mu.Unlock()
+		if ok {
+			b.events.TabTitle(m.ShareID, m.Title)
 		}
 	case *ShareEnded:
 		b.mu.Lock()

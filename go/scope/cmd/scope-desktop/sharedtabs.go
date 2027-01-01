@@ -64,6 +64,7 @@ type sharedTab struct {
 	deciding sync.Mutex
 
 	mu      sync.Mutex
+	title   string // of the page, for the user only
 	policy  nativemessaging.Policy
 	blocked *nativemessaging.Blocked
 	live    *tabStream
@@ -82,7 +83,11 @@ func (s *sharedTabs) list() (out []devicebridge.LocalDevice) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, id := range slices.Sorted(maps.Keys(s.byID)) {
-		out = append(out, browserDevice(id, tabLabel, true))
+		d, t := browserDevice(id, tabLabel, true), s.byID[id]
+		t.mu.Lock()
+		d.PageTitle = t.title
+		t.mu.Unlock()
+		out = append(out, d)
 	}
 	return out
 }
@@ -198,6 +203,15 @@ func (x *extension) BlockGone(_, block string) {
 		}
 		t.mu.Unlock()
 		x.tabs.changed()
+	}
+}
+
+// TabTitle is listed when the device bridge looks the next time.
+func (x *extension) TabTitle(_, title string) {
+	if t := x.shared(); t != nil {
+		t.mu.Lock()
+		t.title = strings.TrimSpace(title)
+		t.mu.Unlock()
 	}
 }
 

@@ -95,6 +95,18 @@ describe('one tab', () => {
     expect(popup.sent.at(-1)).toEqual({ status: 'failed' });
   });
 
+  it('tells the title of the page, and each change, only to an app that wants it', async () => {
+    env.tabs.get(1)!.title = 'Cart';
+    await shareTab();
+    expect(sent('tab_title')).toEqual([]);
+    say({ tab_title_wanted: {} });
+    const now = (over: object) => copilot.tabUpdated(1, { ...env.tabs.get(1)!, ...over } as chrome.tabs.Tab);
+    now({ title: 'Cart' });
+    now({ title: 'x'.repeat(400) });
+    copilot.tabUpdated(2, { ...env.tabs.get(2)!, title: 'Other' } as chrome.tabs.Tab);
+    expect(sent('tab_title')).toEqual([{ share_id: shareId, title: 'Cart' }, { share_id: shareId, title: 'x'.repeat(300) }]);
+  });
+
   it('does not take a second tab', async () => {
     await shareTab();
     env.tabs.get(2)!.active = true;
@@ -911,7 +923,7 @@ describe('no raw debugger commands', () => {
 describe('the desktop app', () => {
   it('is asked for by its name, and left when nobody needs it', async () => {
     expect(env.chrome.runtime.connectNative).toHaveBeenCalledWith('app.workfort.browser_bridge');
-    expect(host.sent[0]).toEqual({ hello: { protocol_version: 1, extension_version: '0.1.0' } });
+    expect(host.sent[0]).toEqual({ hello: { protocol_version: 1, extension_version: '0.1.0+tab_title' } });
     popup.onDisconnect.fire();
     expect(host.disconnected).toBe(true);
   });
