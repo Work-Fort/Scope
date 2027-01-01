@@ -2,11 +2,14 @@
 /**
  * "Delete WorkFort Cloud account" is only in Settings, which the menu also opens
  * without a session or a working fort, and always opens the same page in the system browser.
+ * Only forts on WorkFort Cloud have it.
  */
 import { expect, test, type Page } from '@playwright/test';
 import { CHAT_PATH, FORT, ShellHarness } from './harness';
 
 const URL = 'https://workfort.app/account/delete';
+
+const CLOUD = { name: FORT, local: false, pylon: 'https://demo.wfort.cc' };
 
 const link = (page: Page) => page.getByRole('link', { name: 'Delete WorkFort Cloud account' });
 
@@ -33,7 +36,9 @@ const fortDown = (page: Page) =>
   page.route((url) => url.pathname.startsWith(`/forts/${FORT}/api/`), (route) => route.abort());
 
 test('browser: the sign-in page of a fort that is down has it in Settings, in a new tab', async ({ page, context }, info) => {
-  await new ShellHarness(page, 'web').install();
+  const shell = new ShellHarness(page, 'web');
+  shell.fort = CLOUD;
+  await shell.install();
   await fortDown(page);
   const asked: string[] = [];
   await context.route('https://workfort.app/**', (route) => {
@@ -55,7 +60,7 @@ test('browser: the sign-in page of a fort that is down has it in Settings, in a 
 test('browser: the fort picker has it in Settings, and the keyboard gets back to the menu', async ({ page }, info) => {
   await new ShellHarness(page, 'web').install();
   await page.route((url) => url.pathname === '/api/forts', (route) =>
-    route.fulfill({ json: [{ name: 'alpha', local: true }, { name: 'beta', local: true }] }));
+    route.fulfill({ json: [{ name: 'alpha', local: true }, { ...CLOUD, name: 'beta' }] }));
   await page.goto('/');
   await expect(page.locator('void-list-item')).toHaveCount(2);
   await page.screenshot({ path: info.outputPath('picker.png') });
@@ -65,8 +70,23 @@ test('browser: the fort picker has it in Settings, and the keyboard gets back to
   await expect(page.getByRole('button', { name: 'Menu', exact: true })).toBeFocused();
 });
 
+test('a self-hosted fort does not have it in Settings', async ({ page }, info) => {
+  const shell = new ShellHarness(page, 'web');
+  shell.fort = { name: FORT, local: false, pylon: 'https://fort.example.com', oidc_issuer: 'https://id.example.com' };
+  await shell.install();
+  await fortDown(page);
+  await page.goto(`/forts/${FORT}/status`);
+  await expect(page.locator('[data-action="retry-methods"]')).toBeVisible();
+  await page.getByRole('button', { name: 'Menu', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Settings…' }).click();
+  await expect(page.getByText('Clock format')).toBeVisible();
+  await expect(page.locator('[data-cloud-account-settings], a[data-cloud-account-deletion]')).toHaveCount(0);
+  await page.screenshot({ path: info.outputPath('settings-self-hosted.png') });
+});
+
 test('desktop: Settings opens the page in the system browser', async ({ page }, info) => {
   const shell = new ShellHarness(page, 'desktop');
+  shell.fort = CLOUD;
   await shell.install();
   await page.goto(CHAT_PATH);
   await shell.waitForShell();
@@ -90,7 +110,9 @@ test('Android: signed out with the fort down, opens the page in the system brows
       capabilities: ['get_oidc_session', 'check_oidc_session', 'open_external_url', 'start_oidc_login'],
     };
   });
-  await new ShellHarness(page, 'web').install();
+  const shell = new ShellHarness(page, 'web');
+  shell.fort = CLOUD;
+  await shell.install();
   await fortDown(page);
   const opened: unknown[] = [];
   await page.route('**/_host/invoke', (route) => {

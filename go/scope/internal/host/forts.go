@@ -40,6 +40,8 @@ type fortEntry struct {
 	// Label is what to call it: never empty.
 	Label    string `json:"label"`
 	SignedIn bool   `json:"signed_in"`
+	// OIDCIssuer is who signs the user in, when the app has a sign-in for it.
+	OIDCIssuer string `json:"oidc_issuer,omitempty"`
 }
 
 // Main is the fort that the app shows.
@@ -66,13 +68,14 @@ func (h *Host) list(ctx context.Context) ([]fortEntry, error) {
 	if err != nil {
 		return nil, err
 	}
-	labels := map[string]string{}
+	labels, issuers := map[string]string{}, map[string]string{}
 	out := []fortEntry{}
 	add := func(e fortEntry) {
 		if slices.ContainsFunc(out, func(x fortEntry) bool { return x.Name == e.Name }) {
 			return
 		}
 		e.Label = cmp.Or(labels[e.Name], defaultLabel(e.Name, e.PylonURL()))
+		e.OIDCIssuer = issuers[e.Name]
 		_, err := h.account.Session(ctx, e.Name, nil)
 		e.SignedIn = err == nil
 		out = append(out, e)
@@ -81,6 +84,7 @@ func (h *Host) list(ctx context.Context) ([]fortEntry, error) {
 		labels[f.Name] = f.Label
 	}
 	for i := range sessions {
+		issuers[sessions[i].FortName] = sessions[i].IssuerURL
 		if f, err := h.account.Fort(ctx, sessions[i].FortName); err == nil {
 			f.Local = f.Local || f.Name == localFort
 			add(fortEntry{Fort: f, Direct: true})

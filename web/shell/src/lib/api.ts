@@ -18,6 +18,8 @@ export interface FortInfo {
   label?: string;
   /** Whether the app has a session for it. */
   signed_in?: boolean;
+  /** Who signs the user in to it (apps), once they have signed in. */
+  oidc_issuer?: string;
 }
 
 /**
