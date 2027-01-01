@@ -69,12 +69,25 @@ describe('the zip for the Chrome Web Store', () => {
       'fonts/inter-latin-wght-normal.woff2',
       'fonts/inter-vietnamese-wght-normal.woff2',
       'icons/128.png',
+      'icons/16.png',
       'icons/32.png',
+      'icons/48.png',
       'manifest.json',
       'popup.css',
       'popup.html',
       'popup.js',
     ]);
+  });
+
+  it('has every icon of the manifest in its real size', () => {
+    const dist = join(extension, 'dist');
+    const { action, icons } = JSON.parse(readFileSync(join(dist, 'manifest.json'), 'utf8'));
+    expect(Object.keys(action.default_icon)).toEqual(['16', '32']);
+    expect(Object.keys(icons)).toEqual(['16', '32', '48', '128']);
+    for (const [size, path] of [...Object.entries<string>(action.default_icon), ...Object.entries<string>(icons)]) {
+      const png = readFileSync(join(dist, path));
+      expect([path, png.readUInt32BE(16), png.readUInt32BE(20)]).toEqual([path, Number(size), Number(size)]);
+    }
   });
 
   it('has the licenses of what the popup is made of', () => {
