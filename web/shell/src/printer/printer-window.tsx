@@ -31,10 +31,15 @@ function codeHelp(printer?: { driver: string; model: string }): string {
   const model = printer?.driver === BAMBU ? printer.model.replace('Bambu Lab ', '') : '';
   if (printer?.driver === 'elegoo_cc2') return 'On the printer, open the Device screen. The code is under LAN-Only Mode.';
   if (/^P1/.test(model)) return 'On the printer, open Settings, then WLAN. The code is under LAN Only Mode.';
-  if (/^A/.test(model)) return 'On the printer, open Settings. The code is under LAN Only Mode.';
+  if (/^A/.test(model)) return 'On the printer, open Settings, then LAN Only Mode. Turn it on to see the code.';
   if (/^(X|H|P2)/.test(model)) return 'On the printer, open Settings. The code is under LAN Only.';
   return 'You find it in the network settings on the printer.';
 }
+
+const REPLACED = 'A different printer answered. Only continue if you reset or replaced this printer yourself.';
+/** A replaced Bambu Lab printer has another serial number, which connecting again does not accept. */
+const REPLACED_BAMBU =
+  'A different printer answered. Only continue if you reset this printer yourself. If you replaced it, remove it here and add the new one.';
 
 const Field: Component<{
   name: FieldName; label: string; value: string; problem: Problem; hint?: string; warning?: string; code?: boolean;
@@ -174,7 +179,7 @@ const EditPrinter: Component<{ printer: PrinterInWindow }> = (props) => {
   const [storage, setStorage] = createSignal(props.printer.storage.join(', '));
   const save = () => void of.run(() => editPrinter(control(), control() ? storage().split(/[\s,]+/).filter(Boolean) : []));
   const printCaption = () =>
-    `Also send prints, pause them and stop the printer.${control() && props.printer.driver === BAMBU ? ' This Bambu Lab printer needs Developer Mode for that. Turn it on at the printer.' : ''}`;
+    `Also send prints, pause them and stop the printer.${control() && props.printer.driver === BAMBU ? ' This Bambu Lab printer needs Developer Mode for that. Turn it on at the printer. It then no longer connects to Bambu Cloud.' : ''}`;
   return (
     <Ask
       title={`What the Fort can do with ${props.printer.name}`} about={`Fort: ${props.printer.fort_name}`} of={of} submit={save}
@@ -224,7 +229,7 @@ const AccessCode: Component<{ printer: PrinterInWindow; reconnect: boolean }> = 
       }
     >
       <Show when={props.reconnect}>
-        <p class="printer-window__text">A different printer answered. Only continue if you reset or replaced this printer yourself.</p>
+        <p class="printer-window__text">{props.printer.driver === BAMBU ? REPLACED_BAMBU : REPLACED}</p>
       </Show>
       <Field
         name="access_code" label={props.reconnect ? 'Access code' : 'New access code'} code hint={codeHelp(props.printer)} value={code()} problem={of.problem()}

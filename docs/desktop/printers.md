@@ -78,7 +78,8 @@ lets the printer be watched.
   they reset or replaced the printer, and enters its code. The app trusts the new serial
   number, or the new certificate of a Bambu Lab printer, once that printer took the code. To
   the Fort it stays the same printer. A Bambu Lab printer with another serial number is
-  another printer, which the user adds.
+  another printer: its window asks only about a reset, and says to remove a replaced printer
+  and add the new one.
 
 While a code is tried, the printer's own connection pauses, as both use the same of the few
 places that the printer has. Turning sharing off, or closing the window, ends the try, and

@@ -304,7 +304,7 @@ for (const [size, viewport] of [['', { width: 1440, height: 900 }], ['-narrow', 
 
     test('says that a Bambu Lab printer needs Developer Mode to print', async ({ page }) => {
       const problems = await openWindow(page, 'dark', { task: 'edit', printer: { ...WORKSHOP, name: 'Office', ...bambu('P1S') } });
-      const note = page.getByText('This Bambu Lab printer needs Developer Mode for that. Turn it on at the printer.');
+      const note = page.getByText('This Bambu Lab printer needs Developer Mode for that. Turn it on at the printer. It then no longer connects to Bambu Cloud.');
       await expect(page.getByRole('radio', { name: 'Watch only' })).toBeChecked();
       await expect(note).toHaveCount(0);
       await page.getByRole('radio', { name: 'Print and stop' }).click();

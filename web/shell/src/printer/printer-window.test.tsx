@@ -76,7 +76,7 @@ describe('PrinterWindow', () => {
     const lanOnly = 'On the printer, open Settings. The code is under LAN Only.';
     for (const [i, help] of [
       'On the printer, open Settings, then WLAN. The code is under LAN Only Mode.',
-      'On the printer, open Settings. The code is under LAN Only Mode.',
+      'On the printer, open Settings, then LAN Only Mode. Turn it on to see the code.',
       lanOnly, lanOnly, lanOnly,
       'You find it in the network settings on the printer.',
     ].entries()) {
@@ -127,7 +127,7 @@ describe('PrinterWindow', () => {
   });
 
   it("says that a Bambu Lab printer needs Developer Mode, only for 'Print and stop'", async () => {
-    const note = 'This Bambu Lab printer needs Developer Mode for that. Turn it on at the printer.';
+    const note = 'This Bambu Lab printer needs Developer Mode for that. Turn it on at the printer. It then no longer connects to Bambu Cloud.';
     await mount('edit', printer({ driver: 'bambu_lan', model: 'Bambu Lab P1S' }));
     expect(document.body.textContent).not.toContain('Developer Mode');
     await choose('control');
@@ -164,6 +164,13 @@ describe('PrinterWindow', () => {
     await press('Save anyway');
     expect(app.updateCode.mock.calls).toEqual([['K7M2QX9P'], ['K7M2QX9P'], ['K7M2QX9P']]);
     expect(app.saveCode.mock.calls).toEqual([['K7M2QX9P']]);
+  });
+
+  it('asks to connect again to a Bambu Lab printer only after a reset, not for a new printer', async () => {
+    await mount('reconnect', printer({ driver: 'bambu_lan', model: 'Bambu Lab P1S' }));
+    expect(document.querySelector('.printer-window__text')!.textContent).toBe(
+      'A different printer answered. Only continue if you reset this printer yourself. If you replaced it, remove it here and add the new one.',
+    );
   });
 
   it('connects again to another printer, without a way to save an untried code', async () => {
