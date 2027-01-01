@@ -1,13 +1,13 @@
 module github.com/Work-Fort/Scope/go/scope
 
-go 1.27.3
+go 1.27.5
 
 require (
 	filippo.io/age v1.4.0
-	fyne.io/systray v1.12.2
+	fyne.io/systray v1.12.3
 	github.com/Microsoft/go-winio v0.6.4
-	github.com/Work-Fort/Proto v0.198.0
-	github.com/Work-Fort/Replicator v0.0.0-20270101125208-a84ddf587ff9
+	github.com/Work-Fort/Proto v0.203.0
+	github.com/Work-Fort/Replicator v0.0.0-20270101170136-a4e3afcc8e6a
 	github.com/fxamacker/cbor/v2 v2.10.0
 	github.com/godbus/dbus/v5 v5.2.4
 	github.com/gorilla/websocket v1.5.3
@@ -28,14 +28,14 @@ require (
 require (
 	filippo.io/hpke v0.4.0 // indirect
 	github.com/dustin/go-humanize v1.1.0 // indirect
-	github.com/eclipse/paho.mqtt.golang v1.5.1 // indirect
+	github.com/eclipse/paho.mqtt.golang v1.5.2 // indirect
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/jackc/pgpassfile v1.0.0 // indirect
 	github.com/jackc/pgservicefile v0.0.0-20240606120523-5a60cdf6a761 // indirect
 	github.com/jackc/puddle/v2 v2.2.4 // indirect
-	github.com/jchv/go-winloader v0.0.0-20210711035445-715c2860da7e // indirect
+	github.com/jchv/go-winloader v0.0.0-20250406163304-c1995be93bd1 // indirect
 	github.com/mattn/go-isatty v0.0.24 // indirect
-	github.com/ncruces/go-strftime v1.1.0 // indirect
+	github.com/ncruces/go-strftime v1.3.0 // indirect
 	github.com/qmuntal/stateless v1.8.0 // indirect
 	github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec // indirect
 	github.com/rs/xid v1.6.0 // indirect
@@ -45,5 +45,5 @@ require (
 	golang.org/x/text v0.45.0 // indirect
 	modernc.org/libc v1.80.2 // indirect
 	modernc.org/mathutil v1.7.1 // indirect
-	modernc.org/memory v1.12.1 // indirect
+	modernc.org/memory v1.13.2 // indirect
 )
