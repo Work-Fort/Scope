@@ -131,6 +131,9 @@ func TestPhonesStayWithTheirFort(t *testing.T) {
 		}
 	}
 	shared("default")
+	if s := do("get_device_bridge_status", "{}").(devicebridge.Status); s.PhonesEnabled || s.SerialEnabled || s.BrowsersEnabled || a.bridge.Shares() {
+		t.Errorf("shares from the start: %+v", s)
+	}
 	do("set_device_bridge_enabled", `{"enabled":true}`)
 	open("team")
 	shared("default")
@@ -193,6 +196,10 @@ func TestBrowsersOfARemovedFort(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if a.bridge.Shares() {
+		t.Fatal("a browser that the user didn't turn on is shared")
+	}
+	a.shareIsolated(grant.ID)
 	do("set_device_bridge_enabled", `{"enabled":true}`)
 	if s := do("set_device_bridge_enabled", `{"enabled":false}`); s.Fort != "team" || !a.bridge.Shares() {
 		t.Fatalf("%+v", s)
@@ -241,7 +248,7 @@ func TestNewBrowsersAfterARemovedFort(t *testing.T) {
 	}
 	for name, add := range map[string]func(*testing.T, *app){
 		"isolated": func(t *testing.T, a *app) {
-			s := &browserSetup{grants: a.browsers.isolated.Grants, now: time.Now, adding: a.beforeNewBrowser, created: a.bridge.Rescan, close: func() {}}
+			s := &browserSetup{grants: a.browsers.isolated.Grants, now: time.Now, adding: a.beforeNewBrowser, created: a.shareIsolated, close: func() {}}
 			if _, err := s.invoke(t.Context(), "new_browser_create", json.RawMessage(`{"any_website":true,"term":"until_revoked"}`)); err != nil {
 				t.Fatal(err)
 			}

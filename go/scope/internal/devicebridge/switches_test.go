@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -36,7 +37,14 @@ type kinds struct {
 	phones, ports, tabs *fakeTransport
 }
 
+// setUpKinds is for a user who turned on all that is there.
 func setUpKinds(t *testing.T, dir string, change func(*Options), phones, ports, tabs []LocalDevice) *kinds {
+	optIn(t, dir, slices.Concat(phones, ports, tabs)...)
+	return runKinds(t, dir, change, phones, ports, tabs)
+}
+
+// runKinds goes by the switches in dir, if there are any.
+func runKinds(t *testing.T, dir string, change func(*Options), phones, ports, tabs []LocalDevice) *kinds {
 	k := &kinds{phones: newFake(phones...), ports: newFake(ports...), tabs: newFake(tabs...)}
 	k.fixture = setUp(t, k.phones, func(b *Bridge) {
 		o := Options{Nexus: b.nexus, ConfigDir: dir, Transport: k.phones, Serial: k.ports, Browsers: k.tabs, Log: b.log}
@@ -146,36 +154,194 @@ func TestBrowsersGoOnWithoutPhonesAndSerialPorts(t *testing.T) {
 	k.tabs.set(func() { k.tabs.devices = nil })
 	eventually(t, "no tunnel", func() bool { return k.bridge.Status().Connection == Disabled })
 	receive(t, p.closed, "cut")
+	if err := k.bridge.ShareBrowser("browser:C", true); err != nil {
+		t.Fatal(err)
+	}
 	k.tabs.set(func() { k.tabs.devices = []LocalDevice{tab("C")} })
 	k.connect(offered(tab("C"))...)
 	k.stop()
 
 	// The same after a restart.
-	k = setUpKinds(t, dir, nil, []LocalDevice{pixel("A")}, []LocalDevice{port("S")}, []LocalDevice{tab("B")})
+	k = runKinds(t, dir, nil, []LocalDevice{pixel("A")}, []LocalDevice{port("S")}, []LocalDevice{tab("B")})
 	k.connect(offered(tab("B"))...)
 }
 
-// The only switch of an older version was for browsers too.
-func TestBrowsersStayOffAfterAnUpdate(t *testing.T) {
+// quiet checks that for a while nobody connects to the fort.
+func (k *kinds) quiet() {
+	k.t.Helper()
+	select {
+	case <-k.nexus.tunnels:
+		k.t.Fatal("connected to the fort")
+	case <-time.After(100 * time.Millisecond): // ten looks at the devices
+	}
+	if s := k.bridge.Status(); s.Connection != Disabled {
+		k.t.Fatalf("%+v", s)
+	}
+}
+
+// Without a file, and with one from before the user was asked, nothing is shared, and nobody
+// even looks at USB and serial ports.
+func TestFreshInstallSharesNothingByDefault(t *testing.T) {
+	for name, file := range map[string]string{
+		"no file":               "",
+		"unreadable":            "nonsense",
+		"empty":                 `{}`,
+		"only switch on":        `{"enabled":true}`,
+		"only switch off":       `{"enabled":false}`,
+		"version 1":             `{"enabled":true,"phones_enabled":true,"serial_enabled":true}`,
+		"version 1, one off":    `{"enabled":false,"phones_enabled":true,"serial_enabled":true,"disabled_devices":["usb:B"]}`,
+		"new keys, no version":  `{"phones_enabled":true,"serial_enabled":true,"browsers_enabled":true,"enabled_devices":["usb:A","serial:S","browser:B"]}`,
+		"of an unknown version": `{"version":3,"phones_enabled":true,"serial_enabled":true,"browsers_enabled":true,"enabled_devices":["usb:A","serial:S","browser:B"]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			if file != "" {
+				if err := os.WriteFile(filepath.Join(dir, prefsFile), []byte(file), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			k := runKinds(t, dir, func(o *Options) {
+				o.Nexus.(*mockNexus).lease = func(method, path, _ string) (int, string) {
+					t.Errorf("asked the fort: %s %s", method, path)
+					return 500, ""
+				}
+			}, []LocalDevice{pixel("A")}, []LocalDevice{port("S")}, []LocalDevice{tab("B")})
+			// The browser is listed for the user, who can turn it on.
+			eventually(t, "the browser's row", func() bool { return k.device("browser:B").Label != "" })
+			k.quiet()
+			s := k.bridge.Status()
+			if s.Enabled || s.PhonesEnabled || s.SerialEnabled || s.BrowsersEnabled || k.bridge.Shares() {
+				t.Errorf("%+v", s)
+			}
+			if len(s.Devices) != 1 || s.Devices[0].Enabled || s.Devices[0].DeviceID != nil {
+				t.Errorf("%+v", s.Devices)
+			}
+			for what, fake := range map[string]*fakeTransport{"phones": k.phones, "serial ports": k.ports} {
+				fake.set(func() {
+					if fake.lists != 0 {
+						t.Errorf("looked for %s %d times", what, fake.lists)
+					}
+				})
+			}
+			// What the user turns on is shared, and nothing else.
+			if s := k.do("set_device_sharing_enabled", `{"localId":"browser:B","enabled":true}`); !s.BrowsersEnabled || s.Enabled || !k.bridge.Shares() {
+				t.Errorf("%+v", s)
+			}
+			k.connect(offered(tab("B"))...)
+		})
+	}
+}
+
+// The switch of a kind shares no device by itself, whether the device was there or comes later.
+func TestNewlyPluggedDeviceNotAutoShared(t *testing.T) {
+	for _, c := range []struct {
+		kind string
+		new  func(string) LocalDevice
+		of   func(*kinds) *fakeTransport
+	}{
+		{adbKind, pixel, func(k *kinds) *fakeTransport { return k.phones }},
+		{SerialKind, port, func(k *kinds) *fakeTransport { return k.ports }},
+	} {
+		t.Run(c.kind, func(t *testing.T) {
+			dir, one, two := t.TempDir(), c.new("1"), c.new("2")
+			k := runKinds(t, dir, nil, nil, nil, nil)
+			fake := c.of(k)
+			plug := func(devices ...LocalDevice) { fake.set(func() { fake.devices = devices }) }
+			turnOn := func(d LocalDevice) { k.do("set_device_sharing_enabled", `{"localId":"`+d.LocalID+`","enabled":true}`) }
+			listedOff := func(d LocalDevice) {
+				t.Helper()
+				eventually(t, "the row of "+d.LocalID, func() bool { return k.device(d.LocalID).Label != "" })
+				if got := k.device(d.LocalID); got.Enabled || got.DeviceID != nil {
+					t.Fatalf("%+v", got)
+				}
+			}
+			k.do("set_device_kind_enabled", `{"kind":"`+c.kind+`","enabled":true}`)
+			k.quiet()
+			plug(one)
+			listedOff(one)
+			k.quiet()
+			turnOn(one)
+			k.connect(offered(one)...)
+
+			// Another one, while there is a tunnel: the next list that the fort gets has it
+			// only because the user turned it on.
+			plug(one, two)
+			listedOff(two)
+			time.Sleep(50 * time.Millisecond)
+			turnOn(two)
+			k.wantRegister(offered(one, two)...)
+
+			// Without a shared device there is no tunnel. One that was turned on stays so.
+			plug()
+			eventually(t, "no tunnel", func() bool { return k.bridge.Status().Connection == Disabled })
+			plug(c.new("3"))
+			listedOff(c.new("3"))
+			k.quiet()
+			plug(c.new("3"), two)
+			k.connect(offered(two)...)
+			k.stop()
+
+			k = runKinds(t, dir, nil, nil, nil, nil)
+			fake = c.of(k)
+			plug(one, c.new("3"))
+			k.connect(offered(one)...)
+		})
+	}
+}
+
+// A device's own switch shares nothing while its kind is off.
+func TestADeviceNeedsItsKind(t *testing.T) {
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, prefsFile), []byte(`{"enabled":false}`), 0o600); err != nil {
+	if err := writeSwitches(dir, switches{serial: true, enabled: map[string]bool{"usb:A": true}}); err != nil {
 		t.Fatal(err)
 	}
-	k := setUpKinds(t, dir, nil, []LocalDevice{pixel("A")}, []LocalDevice{port("S")}, []LocalDevice{tab("B")})
-	// Off, but listed, so that it can be turned on.
-	eventually(t, "the browser's row", func() bool { return k.device("browser:B").Label != "" })
-	if s := k.bridge.Status(); s.Connection != Disabled || s.Enabled || k.device("browser:B").Enabled || k.bridge.Shares() {
+	k := runKinds(t, dir, nil, []LocalDevice{pixel("A")}, []LocalDevice{port("S")}, nil)
+	eventually(t, "the port's row", func() bool { return k.device("serial:S").Label != "" })
+	k.quiet()
+	k.do("set_device_kind_enabled", `{"kind":"adb","enabled":true}`)
+	k.connect(offered(pixel("A"))...)
+}
+
+func TestAnUnknownKindIsOff(t *testing.T) {
+	if (switches{phones: true, serial: true, browsers: true}).kind("toaster") {
+		t.Error("on")
+	}
+}
+
+// Turning on one browser after all were turned off doesn't bring back the others; the switch
+// of the kind does.
+func TestTheSwitchOfAllBrowsers(t *testing.T) {
+	k := setUpKinds(t, t.TempDir(), nil, nil, nil, []LocalDevice{tab("B"), tab("C")})
+	k.connect(offered(tab("B"), tab("C"))...)
+	k.do("set_device_bridge_enabled", `{"enabled":false}`)
+	s := k.do("set_device_kind_enabled", `{"kind":"browser","enabled":false}`)
+	if s.BrowsersEnabled || s.Connection != Disabled || k.device("browser:B").Enabled || k.bridge.Shares() {
 		t.Fatalf("%+v", s)
 	}
-	// One made later is on, and the earlier one still isn't.
-	k.tabs.set(func() { k.tabs.devices = []LocalDevice{tab("B"), tab("C")} })
+	k.do("set_device_kind_enabled", `{"kind":"browser","enabled":true}`)
+	k.connect(offered(tab("B"), tab("C"))...)
+	k.do("set_device_kind_enabled", `{"kind":"browser","enabled":false}`)
+	k.do("set_device_sharing_enabled", `{"localId":"browser:C","enabled":true}`)
 	k.connect(offered(tab("C"))...)
-	k.stop()
+}
 
-	k = setUpKinds(t, dir, nil, []LocalDevice{pixel("A")}, []LocalDevice{port("S")}, []LocalDevice{tab("B"), tab("C")})
-	k.connect(offered(tab("C"))...)
-	k.do("set_device_sharing_enabled", `{"localId":"browser:B","enabled":true}`)
-	k.wantRegister(offered(tab("B"), tab("C"))...)
+// Browsers are on from the start only when the user made or shared them.
+func TestShareBrowser(t *testing.T) {
+	dir := t.TempDir()
+	k := runKinds(t, dir, nil, nil, nil, []LocalDevice{tab("old")})
+	eventually(t, "the row", func() bool { return k.device("browser:old").Label != "" })
+	for id, lasting := range map[string]bool{"browser:made": true, "browser:tab": false} {
+		if err := k.bridge.ShareBrowser(id, lasting); err != nil {
+			t.Fatal(err)
+		}
+	}
+	k.quiet() // they aren't there yet
+	k.tabs.set(func() { k.tabs.devices = []LocalDevice{tab("made"), tab("old"), tab("tab")} })
+	k.connect(offered(tab("made"), tab("tab"))...)
+	want := switches{browsers: true, enabled: map[string]bool{"browser:made": true}}
+	if w := readSwitches(dir); !reflect.DeepEqual(w, want) {
+		t.Errorf("saved %+v", w)
+	}
 }
 
 func TestOneBrowserOff(t *testing.T) {
@@ -219,7 +385,7 @@ func TestStopSharingTurnsOffWhatIsThere(t *testing.T) {
 	if s := k.bridge.Status(); s.Connection != Disabled || s.Enabled || k.device("browser:B").Enabled || k.device("browser:tab").Enabled || k.bridge.Shares() {
 		t.Fatalf("%+v", s)
 	}
-	if w, _ := readSwitches(dir); w.phones || w.serial || !reflect.DeepEqual(w.off, map[string]bool{"browser:B": true}) {
+	if w := readSwitches(dir); !reflect.DeepEqual(w, switches{enabled: map[string]bool{}}) {
 		t.Errorf("saved %+v", w)
 	}
 }
@@ -257,7 +423,7 @@ func TestOneDeviceOff(t *testing.T) {
 	k.wantRegister(offered(port("S"), pixel("B"))...)
 	k.stop()
 
-	k = setUpKinds(t, dir, nil, []LocalDevice{pixel("A"), pixel("B")}, []LocalDevice{port("S")}, nil)
+	k = runKinds(t, dir, nil, []LocalDevice{pixel("A"), pixel("B")}, []LocalDevice{port("S")}, nil)
 	k.connect(offered(port("S"), pixel("B"))...)
 	k.do("set_device_sharing_enabled", `{"localId":"usb:A","enabled":true}`)
 	k.wantRegister(offered(port("S"), pixel("A"), pixel("B"))...)
@@ -267,8 +433,8 @@ func TestOneDeviceOff(t *testing.T) {
 			t.Errorf("took %s", args)
 		}
 	}
-	if _, err := k.bridge.Invoke(t.Context(), "set_device_kind_enabled", json.RawMessage(`{"kind":"browser","enabled":false}`)); err == nil {
-		t.Error("turned browsers off")
+	if _, err := k.bridge.Invoke(t.Context(), "set_device_kind_enabled", json.RawMessage(`{"kind":"toaster","enabled":true}`)); err == nil {
+		t.Error("turned on a kind that there isn't")
 	}
 }
 
@@ -305,7 +471,7 @@ func TestOneDeviceOffCutsASlowPhone(t *testing.T) {
 		t.Fatal(err)
 	}
 	receive(t, p.closed, "cut")
-	f.wantRegister()
+	eventually(t, "no tunnel", func() bool { return f.bridge.Status().Connection == Disabled })
 }
 
 func TestOffEndsTheLoanToLocalContainers(t *testing.T) {
@@ -345,55 +511,30 @@ func TestMoveCutsFirst(t *testing.T) {
 
 func TestSwitchesFile(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "new")
-	path := filepath.Join(dir, prefsFile)
-	is := func(what string, phones, serial bool, off ...string) {
-		t.Helper()
-		want := switches{phones, serial, map[string]bool{}}
-		for _, id := range off {
-			want.off[id] = true
-		}
-		if got, _ := readSwitches(dir); !reflect.DeepEqual(got, want) {
-			t.Errorf("%s: got %+v, want %+v", what, got, want)
-		}
-	}
-	is("no file", true, true)
-	// A port without an ID of its own is only off for this session.
-	if err := writeSwitches(dir, switches{false, true, map[string]bool{"usb:B": true, "usb:A": true, "serial:session:1": false}}); err != nil {
+	// A port without an ID of its own is only on for this session.
+	if err := writeSwitches(dir, switches{false, true, true, map[string]bool{"usb:B": true, "usb:A": true, "serial:session:1": false}}); err != nil {
 		t.Fatal(err)
 	}
-	is("written", false, true, "usb:A", "usb:B")
-	want := "{\n  \"enabled\": false,\n  \"phones_enabled\": false,\n  \"serial_enabled\": true,\n  \"disabled_devices\": [\n    \"usb:A\",\n    \"usb:B\"\n  ]\n}"
-	if got, _ := os.ReadFile(path); string(got) != want {
+	if got, want := readSwitches(dir), (switches{false, true, true, map[string]bool{"usb:A": true, "usb:B": true}}); !reflect.DeepEqual(got, want) {
+		t.Errorf("got %+v, want %+v", got, want)
+	}
+	// "enabled" is off for versions that know no other switch.
+	want := "{\n  \"version\": 2,\n  \"enabled\": false,\n  \"phones_enabled\": false,\n  \"serial_enabled\": true,\n  \"browsers_enabled\": true,\n" +
+		"  \"enabled_devices\": [\n    \"usb:A\",\n    \"usb:B\"\n  ]\n}"
+	if got, _ := os.ReadFile(filepath.Join(dir, prefsFile)); string(got) != want {
 		t.Errorf("got %s", got)
-	}
-	if err := writeSwitches(dir, switches{true, true, map[string]bool{"usb:A": true}}); err != nil {
-		t.Fatal(err)
-	}
-	if got, _ := os.ReadFile(path); !strings.Contains(string(got), `"enabled": false`) {
-		t.Errorf("an older version would share a device that is off: %s", got)
-	}
-	for text, on := range map[string][2]bool{
-		`{}`: {true, true}, `nonsense`: {true, true}, `{"enabled":true}`: {true, true},
-		"{\n  \"enabled\": false\n}":              {false, false},
-		`{"enabled":false,"serial_enabled":true}`: {false, true},
-		`{"enabled":true,"phones_enabled":false}`: {false, true},
-	} {
-		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		is(text, on[0], on[1])
 	}
 }
 
-func TestASessionOnlyPortIsOffForThisSession(t *testing.T) {
+func TestASessionOnlyPortIsOnForThisSession(t *testing.T) {
 	dir := t.TempDir()
 	p := port("session:1")
 	p.SessionOnly = true
-	k := setUpKinds(t, dir, nil, nil, []LocalDevice{p}, nil)
+	optIn(t, dir)
+	k := runKinds(t, dir, nil, nil, []LocalDevice{p}, nil)
+	k.turnOn(p.LocalID)
 	k.connect(offered(p)...)
-	k.do("set_device_sharing_enabled", `{"localId":"serial:session:1","enabled":false}`)
-	k.wantRegister()
-	if w, _ := readSwitches(dir); k.device(p.LocalID).Enabled || len(w.off) != 0 {
-		t.Error("on, or saved")
+	if w := readSwitches(dir); !k.device(p.LocalID).Enabled || len(w.enabled) != 0 {
+		t.Error("off, or saved")
 	}
 }

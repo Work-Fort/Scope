@@ -60,7 +60,8 @@ func (l *Lease) EndsAt() (time.Time, bool) {
 // DeviceStatus is one attached phone as Settings shows it.
 type DeviceStatus struct {
 	LocalDevice
-	// Enabled is the device's own switch, whether its kind is on or not. Kept by shared.
+	// Enabled is the device's own switch, whether its kind is on or not. Only a browser's is
+	// off while its kind is, as Settings has no switch for that kind. Kept by shared.
 	Enabled bool `json:"enabled"`
 	// DeviceID is Nexus's ID, once registered.
 	DeviceID *string `json:"device_id"`
@@ -99,7 +100,9 @@ type Status struct {
 	Enabled       bool `json:"enabled"`
 	PhonesEnabled bool `json:"phones_enabled"`
 	SerialEnabled bool `json:"serial_enabled"`
-	// Connection is Disabled while both are off and no browser is on.
+	// BrowsersEnabled: turning on or making a browser turns this on.
+	BrowsersEnabled bool `json:"browsers_enabled"`
+	// Connection is Disabled while no device that is there is shared.
 	Connection ConnectionState `json:"connection"`
 	Error      *string         `json:"error"`
 	Devices    []DeviceStatus  `json:"devices"`
@@ -156,8 +159,9 @@ type shared struct {
 	// gates are those of the devices that are on, by local ID, once asked for.
 	gates  map[string]gate
 	phones gate
-	// browsers are the local IDs of those that are there. pauses counts the calls of Move.
-	browsers []string
+	// attached are the local IDs of the devices that are there, of the kinds that are on, and
+	// of all browsers. pauses counts the calls of Move.
+	attached []string
 	pauses   int
 	// on is the time that a tunnel is wanted. It ends the moment that is over, also
 	// when it is wanted again at once. changed is closed on every update.
@@ -168,11 +172,9 @@ type shared struct {
 
 func newShared(w switches, notify func(Status)) *shared {
 	s := &shared{notify: notify, switches: w, gates: map[string]gate{}, errors: map[string]phoneError{}, local: map[string]int{}, loans: map[string]*localLoan{}, changed: make(chan struct{})}
-	s.status = Status{Connection: Connecting}
+	s.status = Status{Connection: Disabled}
 	s.on, s.off = context.WithCancel(context.Background())
-	if !w.phones && !w.serial {
-		s.off()
-	}
+	s.off() // until a shared device is there
 	s.settle()
 	return s
 }
@@ -252,7 +254,7 @@ func (s *shared) settle() {
 	if st.Devices == nil {
 		st.Devices = []DeviceStatus{}
 	}
-	st.PhonesEnabled, st.SerialEnabled = s.switches.phones, s.switches.serial
+	st.PhonesEnabled, st.SerialEnabled, st.BrowsersEnabled = s.switches.phones, s.switches.serial, s.switches.browsers
 	st.Enabled = st.PhonesEnabled || st.SerialEnabled
 	tunnel := s.on.Err() == nil
 	if !tunnel {
@@ -264,7 +266,7 @@ func (s *shared) settle() {
 	for i := range st.Devices {
 		d := &st.Devices[i]
 		attached[d.LocalID] = true
-		d.Enabled = s.switches.device(d.LocalID)
+		d.Enabled = s.switches.device(d.LocalID) && (kindOf(d.LocalID) != BrowserKind || s.switches.browsers)
 		sharing := s.switches.shares(d.LocalID)
 		if !tunnel || !sharing {
 			d.DeviceID, d.Lease, d.tunneled = nil, nil, false

@@ -271,7 +271,7 @@ export interface DeviceBridgeDevice {
   kind: string;
   serial: string;
   label: string;
-  /** Its own switch, whether its kind is on or not. */
+  /** Its own switch, whether its kind is on or not; a browser's is off while `browsers_enabled` is. */
   enabled: boolean;
   /** `serial` is made up and ends with this session: nothing may be stored under it. */
   session_only?: boolean;
@@ -302,6 +302,8 @@ export interface DeviceBridgeStatus {
   enabled: boolean;
   phones_enabled: boolean;
   serial_enabled: boolean;
+  /** Turning on or making a browser turns this on. */
+  browsers_enabled: boolean;
   connection: DeviceBridgeConnection;
   error: string | null;
   devices: DeviceBridgeDevice[];
@@ -320,8 +322,11 @@ export async function getDeviceBridgeStatus(): Promise<DeviceBridgeStatus | null
   return invokeHost<DeviceBridgeStatus>('get_device_bridge_status');
 }
 
-/** Turns all phones or all serial ports on or off, at once; resolves to the new status. */
-export const setDeviceKindEnabled = (kind: 'adb' | 'serial', enabled: boolean): Promise<DeviceBridgeStatus> =>
+/**
+ * Turns a kind of devices on or off, at once; resolves to the new status. On shares only
+ * the devices whose own switch is on.
+ */
+export const setDeviceKindEnabled = (kind: 'adb' | 'serial' | 'browser', enabled: boolean): Promise<DeviceBridgeStatus> =>
   invokeHost('set_device_kind_enabled', { kind, enabled });
 
 /** Turns one phone, serial port or browser on or off, at once. Who may use it stays as it is. */

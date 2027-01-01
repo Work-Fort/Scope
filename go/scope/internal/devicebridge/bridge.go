@@ -73,7 +73,7 @@ type Bridge struct {
 	saving sync.Mutex
 }
 
-// New reads the switches, and converts those of an older version; nothing else happens before Run.
+// New reads the switches; nothing else happens before Run.
 func New(o Options) *Bridge {
 	if o.Transport == nil {
 		o.Transport = NewUSB()
@@ -100,7 +100,7 @@ func New(o Options) *Bridge {
 	b.listen, b.log, b.transport = strings.TrimSpace(o.Listen), o.Log, newExclusive(o.Transport)
 	b.timing, b.minBackoff = defaultTiming, minBackoff
 	b.cuts, b.rescan = make(chan cutRequest), make(chan struct{}, 1)
-	b.shared = newShared(loadSwitches(o.ConfigDir, o.Browsers, o.Log), func(s Status) {
+	b.shared = newShared(readSwitches(o.ConfigDir), func(s Status) {
 		s.Fort, s.FortName = o.Fort()
 		if o.Emit != nil {
 			o.Emit(StatusEvent, s)
@@ -112,7 +112,7 @@ func New(o Options) *Bridge {
 	return b
 }
 
-// Run shares the phones until ctx ends, and returns once every stream is cut.
+// Run shares the devices that are on until ctx ends, and returns once every stream is cut.
 func (b *Bridge) Run(ctx context.Context) {
 	var work sync.WaitGroup
 	if b.listen != "" {

@@ -84,7 +84,7 @@ func (n *newBrowser) create() (err error) {
 // serve starts the server of one window.
 func (n *newBrowser) serve() (*loopback.Server, error) {
 	s := &browserSetup{grants: n.app.browsers.isolated.Grants, now: time.Now, theme: n.app.host.Theme,
-		adding: n.app.beforeNewBrowser, created: n.app.bridge.Rescan, close: n.close}
+		adding: n.app.beforeNewBrowser, created: n.app.shareIsolated, close: n.close}
 	return loopback.StartApproval(loopback.ApprovalPage(n.app.web, newBrowserPage), s.invoke, newBrowserCommands...)
 }
 
@@ -109,8 +109,9 @@ type browserSetup struct {
 	now    func() time.Time
 	theme  func(context.Context) string
 	// adding is called before the browser is made, which its error prevents.
-	adding  func() error
-	created func()
+	adding func() error
+	// created is told the ID of the browser's grant.
+	created func(id string)
 	close   func()
 
 	mu   sync.Mutex
@@ -125,40 +126,42 @@ func (s *browserSetup) invoke(ctx context.Context, command string, args json.Raw
 	case "new_browser_theme":
 		return s.theme(ctx), nil
 	case "new_browser_create":
-		if err := s.create(ctx, args); err != nil {
+		id, err := s.create(ctx, args)
+		if err != nil {
 			slog.Warn("new browser: not created", "error", err)
 			return nil, err
 		}
-		s.created()
+		s.created(id)
 	}
 	s.close()
 	return nil, nil
 }
 
-func (s *browserSetup) create(ctx context.Context, args json.RawMessage) error {
+func (s *browserSetup) create(ctx context.Context, args json.RawMessage) (id string, err error) {
 	var c browserChoices
 	d := json.NewDecoder(bytes.NewReader(args))
 	d.DisallowUnknownFields()
 	if d.Decode(&c) != nil {
-		return errors.New("the command has missing or unreadable arguments")
+		return "", errors.New("the command has missing or unreadable arguments")
 	}
 	grant, err := c.grant(s.now())
 	if err != nil {
-		return err
+		return "", err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.done {
-		return errors.New("this window has made its browser")
+		return "", errors.New("this window has made its browser")
 	}
 	if err := s.adding(); err != nil {
-		return err
+		return "", err
 	}
-	if _, err := s.grants.Create(ctx, grant); err != nil {
-		return err
+	made, err := s.grants.Create(ctx, grant)
+	if err != nil {
+		return "", err
 	}
 	s.done = true
-	return nil
+	return made.ID, nil
 }
 
 // browserChoices are what the user chose in the setup window.

@@ -287,6 +287,12 @@ func (s *session) serve(in <-chan message) {
 
 // scan looks for devices that came or went, or were turned on or off.
 func (s *session) scan() {
+	// What the last scan found, so that Nexus hears why the last device is gone before the
+	// tunnel closes.
+	s.b.shared.attach(s.devices)
+	if s.ctx.Err() != nil {
+		return
+	}
 	devices, err := s.b.transport.List()
 	if err != nil {
 		devices = s.devices // one of them may have been turned off
@@ -305,9 +311,6 @@ func (s *session) scan() {
 			why = EOF // turned off
 		}
 		s.closeStream(id, why)
-	}
-	if !s.b.shared.kindOn(adbKind) && !s.b.shared.kindOn(SerialKind) {
-		s.b.lookForBrowsers()
 	}
 }
 
@@ -592,12 +595,13 @@ func (b *Bridge) checkHeld(devices []LocalDevice) {
 	}
 }
 
-// showLocal lists the phones while there is no connection.
+// showLocal lists the devices while there is no connection, for this computer only.
 func (b *Bridge) showLocal() error {
 	devices, err := b.transport.List()
 	if err != nil {
 		return err
 	}
+	b.shared.attach(devices)
 	b.shared.change(func(st *Status) { st.Devices = plainStatus(devices) })
 	b.checkHeld(devices)
 	return nil
@@ -616,30 +620,27 @@ func sleep(ctx context.Context, d time.Duration, changed, rescan <-chan struct{}
 	}
 }
 
-// supervise keeps the tunnel up while there is something to share.
+// supervise keeps the tunnel up while a device that is on is there, and only then.
 func (b *Bridge) supervise(ctx context.Context) {
 	backoff, failedConnects := b.minBackoff, 0
 	for ctx.Err() == nil {
 		on, changed := b.shared.enabled()
 		if on.Err() != nil {
 			backoff = b.minBackoff
-			b.lookForBrowsers()
-			idle := time.Hour
-			if b.browsers != nil {
-				idle = b.timing.poll // a tab may be shared at any time
-				_ = b.showLocal()    // a browser that is off can be turned on
+			// What is off is listed too, so that it can be turned on.
+			if err := b.showLocal(); err != nil {
+				b.log.Debug("device bridge: cannot list the devices", "error", err)
+			}
+			idle := b.timing.poll
+			if b.browsers == nil && !b.shared.kindOn(adbKind) && !b.shared.kindOn(SerialKind) {
+				idle = time.Hour // nothing is listed
 			}
 			sleep(ctx, idle, changed, b.rescan)
 			continue
 		}
-		notReady := func(state ConnectionState, text *string) {
-			b.shared.change(func(st *Status) { st.Connection, st.Error = state, text })
-			sleep(ctx, notReadyRecheck, changed, b.rescan)
-		}
-		if err := b.showLocal(); errors.Is(err, ErrUnsupported) {
-			text := err.Error()
-			notReady(Offline, &text)
-			continue
+		_ = b.showLocal()
+		if on.Err() != nil {
+			continue // the last shared device is gone
 		}
 		if b.ready != nil {
 			if state := b.ready(ctx); state == NoSession || state == NoNexus {

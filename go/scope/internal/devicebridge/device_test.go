@@ -40,9 +40,10 @@ func (p *phone) Write(ctx context.Context, b []byte) bool {
 }
 
 type fakeTransport struct {
-	mu        sync.Mutex
-	devices   []LocalDevice
-	listError error
+	mu      sync.Mutex
+	devices []LocalDevice
+	// lists counts the looks at the devices.
+	lists     int
 	openError error
 	held      bool
 	by        Holder
@@ -67,7 +68,8 @@ func (f *fakeTransport) set(change func()) {
 func (f *fakeTransport) List() ([]LocalDevice, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return slices.Clone(f.devices), f.listError
+	f.lists++
+	return slices.Clone(f.devices), nil
 }
 
 func (f *fakeTransport) Open(ctx context.Context, id string) (Link, error) {
@@ -245,14 +247,20 @@ func TestCancelledOpenFreesThePhone(t *testing.T) {
 	}
 }
 
-func allOn() switches { return switches{phones: true, serial: true} }
+// sharing has one phone, usb:A, that is there and on.
+func sharing(notify func(Status)) *shared {
+	s := newShared(switches{phones: true, serial: true, enabled: map[string]bool{"usb:A": true}}, nil)
+	s.attach([]LocalDevice{pixel("A")})
+	s.notify = notify
+	return s
+}
 
 func turn(s *shared, on bool) {
 	s.update(func() { s.switches.phones, s.switches.serial = on, on })
 }
 
 func TestErrorsStayUntilAnswerUnplugOrSwitch(t *testing.T) {
-	s := newShared(allOn(), nil)
+	s := sharing(nil)
 	attach := func() { s.change(func(st *Status) { st.Devices = []DeviceStatus{deviceRow("", true)} }) }
 	want := func(text string, busy bool) {
 		t.Helper()
@@ -295,7 +303,7 @@ func TestErrorsStayUntilAnswerUnplugOrSwitch(t *testing.T) {
 
 func TestSwitchClearsStatusAndLateWritesDoNotUndoIt(t *testing.T) {
 	var seen []Status
-	s := newShared(allOn(), func(st Status) { seen = append(seen, st) })
+	s := sharing(func(st Status) { seen = append(seen, st) })
 	publish := func() {
 		s.change(func(st *Status) {
 			d := deviceRow("scope-dev", true)
@@ -333,9 +341,9 @@ func TestSwitchClearsStatusAndLateWritesDoNotUndoIt(t *testing.T) {
 }
 
 func TestStatusJSON(t *testing.T) {
-	s := newShared(allOn(), nil)
+	s := newShared(switches{}, nil)
 	got, _ := json.Marshal(s.snapshot())
-	if want := `{"enabled":true,"phones_enabled":true,"serial_enabled":true,"connection":"connecting","error":null,"devices":[],"local_listen":null}`; string(got) != want {
+	if want := `{"enabled":false,"phones_enabled":false,"serial_enabled":false,"browsers_enabled":false,"connection":"disabled","error":null,"devices":[],"local_listen":null}`; string(got) != want {
 		t.Errorf("got %s", got)
 	}
 	b := New(Options{ConfigDir: t.TempDir(), Fort: func() (string, string) { return "team", "Team Fort" }})

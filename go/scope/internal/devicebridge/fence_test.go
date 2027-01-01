@@ -126,6 +126,7 @@ func testStreamsOfAKind(t *testing.T, kind, other string) {
 	ports := fakes[kind]
 	f := setUp(t, phones, func(b *Bridge) {
 		b.transport = newExclusive(withKind{withKind{phones, serialPrefix, fakes[SerialKind]}, browserPrefix, fakes[BrowserKind]})
+		b.shared.switches.enabled["serial:X1"], b.shared.switches.enabled["browser:X1"] = true, true
 	})
 	f.connect(registerDevice{LocalDevice: browser("X1")}, registerDevice{LocalDevice: serialPort("X1")}, registerDevice{LocalDevice: pixel("X1")})
 	f.send(`{"type":"registered","devices":[{"id":"rdev_p","kind":"adb","serial":"X1"},{"id":"rdev_s","kind":"` + kind + `","serial":"X1"},

@@ -235,7 +235,7 @@ func (a *app) start(launch *update.Launch) error {
 		a.bridge = devicebridge.New(devicebridge.Options{Nexus: &a.bridgeFort, Serial: newSerialPorts(serialbridge.NewSystem()), Browsers: a.browsers, Ready: a.nexus, ConfigDir: a.at.config, Emit: a.emit,
 			Fort:            func() (string, string) { f := a.bridgeFort.get(); return f, h.Label(a.ctx, f) },
 			RefreshServices: func(context.Context) { h.RefreshServices() }, OnStatus: func(devicebridge.Status) { a.desk.Refresh() }})
-		a.browsers.tabs.adding = func() { _ = a.beforeNewBrowser() } // it logs its error
+		a.browsers.tabs.adding = a.shareTab
 	}
 	if err := a.startLocal(paths); err != nil {
 		h.Close()

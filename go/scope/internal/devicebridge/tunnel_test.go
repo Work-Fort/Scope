@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -78,14 +79,29 @@ type fixture struct {
 	seen   func() []Status
 }
 
-// setUp runs a bridge with fast timing; o may change it before it runs.
+// optIn saves that the user turned on every kind and these devices.
+func optIn(t *testing.T, dir string, devices ...LocalDevice) {
+	t.Helper()
+	w := switches{phones: true, serial: true, browsers: true, enabled: map[string]bool{}}
+	for _, d := range devices {
+		w.enabled[d.LocalID] = true
+	}
+	if err := writeSwitches(dir, w); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// setUp runs a bridge with fast timing, for which the user turned on what is there; change
+// may change it before it runs.
 func setUp(t *testing.T, fake *fakeTransport, change func(*Bridge)) *fixture {
 	f := &fixture{t: t, fake: fake, nexus: newNexus(t)}
 	var mu sync.Mutex
 	var seen []Status
 	f.seen = func() []Status { mu.Lock(); defer mu.Unlock(); return append([]Status(nil), seen...) }
+	dir := t.TempDir()
+	optIn(t, dir, fake.devices...)
 	f.bridge = New(Options{
-		Nexus: f.nexus, ConfigDir: t.TempDir(), Transport: fake, Log: slog.New(slog.DiscardHandler),
+		Nexus: f.nexus, ConfigDir: dir, Transport: fake, Log: slog.New(slog.DiscardHandler),
 		Emit: func(event string, detail any) {
 			if event != StatusEvent {
 				t.Errorf("event %s", event)
@@ -165,6 +181,15 @@ func (f *fixture) wantRegister(devices ...registerDevice) {
 		f.t.Fatal(err)
 	}
 	f.want(string(frame))
+}
+
+// turnOn waits until the device is listed, and turns it on.
+func (f *fixture) turnOn(localID string) {
+	f.t.Helper()
+	eventually(f.t, localID, func() bool {
+		_, err := f.bridge.SetDeviceEnabled(localID, true)
+		return err == nil
+	})
 }
 
 func (f *fixture) row() DeviceStatus {
@@ -402,7 +427,7 @@ func TestKillSwitchCutsAtOnceAndIsRemembered(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s := got.(Status); s.Enabled || s.Connection != Disabled || s.Devices[0].Lease != nil || s.Devices[0].Streaming {
+	if s := got.(Status); s.Enabled || s.Connection != Disabled || slices.ContainsFunc(s.Devices, func(d DeviceStatus) bool { return d.Lease != nil || d.Streaming }) {
 		t.Fatalf("%+v", s)
 	}
 	receive(t, p.closed, "close")
@@ -489,7 +514,7 @@ func TestAnEndedLeaseCutsItsStream(t *testing.T) {
 }
 
 func TestASilentNexusIsGivenUp(t *testing.T) {
-	f := setUp(t, newFake(), func(b *Bridge) { b.timing.readDeadline = 100 * time.Millisecond })
+	f := setUp(t, newFake(pixel("A")), func(b *Bridge) { b.timing.readDeadline = 100 * time.Millisecond })
 	// Never read, so that no ping is answered.
 	silent := receive(t, f.nexus.tunnels, "tunnel")
 	defer silent.Close()
@@ -497,7 +522,7 @@ func TestASilentNexusIsGivenUp(t *testing.T) {
 }
 
 func TestPingsKeepAQuietTunnel(t *testing.T) {
-	f := setUp(t, newFake(), func(b *Bridge) { b.timing.readDeadline, b.timing.ping = 300*time.Millisecond, 20*time.Millisecond })
+	f := setUp(t, newFake(pixel("A")), func(b *Bridge) { b.timing.readDeadline, b.timing.ping = 300*time.Millisecond, 20*time.Millisecond })
 	ws := receive(t, f.nexus.tunnels, "tunnel")
 	defer ws.Close()
 	pings, pong := 0, ws.PingHandler()
@@ -549,13 +574,6 @@ func TestNothingToConnectTo(t *testing.T) {
 			t.Error("no phone, or a tunnel")
 		}
 	}
-	fake := newFake()
-	fake.listError = ErrUnsupported
-	f := setUp(t, fake, nil)
-	eventually(t, "a clear error", func() bool {
-		s := f.bridge.Status()
-		return s.Connection == Offline && s.Error != nil && *s.Error == ErrUnsupported.Error()
-	})
 }
 
 func TestLocalBridge(t *testing.T) {
@@ -689,6 +707,7 @@ func TestRescan(t *testing.T) {
 	f.connect(registerDevice{LocalDevice: pixel("A")})
 	fake.set(func() { fake.devices = append(fake.devices, pixel("B")) })
 	f.bridge.Rescan()
+	f.turnOn("usb:B")
 	f.wantRegister(registerDevice{LocalDevice: pixel("A")}, registerDevice{LocalDevice: pixel("B")})
 
 	alone := newFake(pixel("A"))
@@ -725,5 +744,6 @@ func TestTheFortDoesNotLearnABrowsersWebsites(t *testing.T) {
 	fake.mu.Lock()
 	fake.devices = append(fake.devices, pixel("A"))
 	fake.mu.Unlock()
+	f.turnOn("usb:A")
 	f.wantRegister(registerDevice{LocalDevice: isolated}, registerDevice{LocalDevice: pixel("A")})
 }

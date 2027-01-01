@@ -33,6 +33,7 @@ const STATUS = {
   enabled: true,
   phones_enabled: true,
   serial_enabled: true,
+  browsers_enabled: true,
   connection: 'connected',
   error: null,
   local_listen: null,
@@ -44,6 +45,8 @@ const STATUS = {
     port('session:k3', 'USB Serial (ttyUSB1)', { session_only: true, last_error: PORT_BUSY, busy: true }),
   ],
 };
+
+type BridgeStatus = Omit<typeof STATUS, 'devices'> & { devices: { local_id: string; serial: string }[] };
 
 const TEAMS = ['Scope', 'Nexus', 'Flow', 'Hive', 'Sharkfin', 'Combine', 'Pylon', 'Adjutant', 'Voidable', 'Allot'];
 const ROLES = ['Lead', 'Dev', 'Reviewer', 'Tester', 'Docs', 'Release'];
@@ -63,11 +66,12 @@ const DIRECTORY = {
 };
 
 /** Plays the desktop app: its commands change the status and announce it, as Nexus does over the tunnel. */
-function mockDeviceBridge(status: typeof STATUS): void {
+function mockDeviceBridge(status: BridgeStatus): void {
   const w = window as any;
   const { fetch } = window;
   // Nexus's end of the lease, which nobody is to see.
-  (status.devices[0] as any).lease.expires_at = new Date(Date.now() + 3_600_000).toISOString();
+  const lent = (status.devices[0] as any).lease;
+  if (lent) lent.expires_at = new Date(Date.now() + 3_600_000).toISOString();
   w.__leaseCalls = [];
   w.__grantCalls = [];
   const change = (deviceId: string, lease: (old: any) => unknown) => {
@@ -112,7 +116,7 @@ function mockDeviceBridge(status: typeof STATUS): void {
   });
 }
 
-async function openSettings(page: Page, scheme: 'light' | 'dark'): Promise<void> {
+async function openSettings(page: Page, scheme: 'light' | 'dark', status: BridgeStatus = STATUS): Promise<void> {
   await page.addInitScript((t) => localStorage.setItem('wf-theme', t), scheme);
   const h = new ShellHarness(page, 'desktop');
   await h.install();
@@ -138,7 +142,7 @@ async function openSettings(page: Page, scheme: 'light' | 'dark'): Promise<void>
     (url) => url.pathname.replace('/forts/default/api', '') in json && url.pathname.startsWith('/forts/default/api/'),
     (route) => route.fulfill({ json: json[new URL(route.request().url()).pathname.replace('/forts/default/api', '')]!() }),
   );
-  await page.addInitScript(mockDeviceBridge, STATUS);
+  await page.addInitScript(mockDeviceBridge, status);
   await page.goto(CHAT_PATH);
   await h.waitForShell();
   await page.getByRole('button', { name: 'Menu' }).click();
@@ -245,7 +249,7 @@ test.describe('switches', () => {
     await expect(devices).toHaveCount(3);
     await flip(page, 'Share Pixel 8 with the Fort');
     await expect(use(page, 'B')).toHaveText('Not shared');
-    await expect(access(page, 'B').getByRole('button', { name: 'Edit access to Pixel 8' })).toBeEnabled();
+    await expect(access(page, 'B')).toHaveCount(0);
     await expect(use(page, 'A')).toHaveText('In use by Scope Lead');
     await expect(access(page, 'A')).toContainText('Scope Lead, Nexus Lead 2');
 
@@ -295,8 +299,7 @@ test.describe('switches of browsers', () => {
     await expect(of('bgr_1')).toContainText('In use by Scope Lead');
     await of('bgr_2').getByRole('switch').click();
     await expect(of('bgr_2')).toContainText('Not shared');
-    await expect(access(page, 'bgr_2', 'browser').getByRole('button', { name: 'Edit access to Isolated browser 2' })).toBeEnabled();
-    await expect(access(page, 'bgr_2', 'browser')).toContainText('Nexus Lead 2');
+    await expect(access(page, 'bgr_2', 'browser')).toHaveCount(0);
 
     // The same column as the other switches, and Disconnect to the left on the same line.
     const box = async (l: ReturnType<Page['locator']>) => (await l.boundingBox())!;
@@ -319,7 +322,21 @@ test.describe('switches of browsers', () => {
     await expect(of('bgr_2')).toContainText('Not shared');
     await of('bgr_2').getByRole('switch').click();
     await expect(of('bgr_2')).toContainText('Ready');
+    await expect(access(page, 'bgr_2', 'browser')).toContainText('Nexus Lead 2');
   });
+});
+
+test('lists a device that is off without telling the fort about it', async ({ page }) => {
+  const asked: string[] = [];
+  page.on('request', (r) => { if (r.url().includes('/me/devices/')) asked.push(new URL(r.url()).pathname); });
+  // The switch of each kind is on, and no device's.
+  const devices = STATUS.devices.map((d) => ({ ...d, enabled: false, device_id: null, lease: null, last_error: null, busy: false }));
+  await openSettings(page, 'dark', { ...STATUS, connection: 'disabled', devices });
+  await expect(page.locator('[data-device-bridge-device]')).toHaveCount(STATUS.devices.length);
+  for (const id of ['A', 'B', 'C']) await expect(use(page, id)).toHaveText('Not shared');
+  await expect(page.locator('[data-device-access]')).toHaveCount(0);
+  await shot(page, 'settings-devices-all-off-dark');
+  expect(asked).toEqual([]);
 });
 
 test('shares a phone with local containers', async ({ page }) => {
