@@ -71,6 +71,47 @@ func (a *accepted) stop() {
 	*a = nil
 }
 
+// mqttListener has every connection end before mochi waits for them. Mochi v2.7.9 counts one
+// only in the connection's own goroutine, so with its own listener a connection that comes
+// in while the server closes is a data race, or one that Close waits for forever.
+type mqttListener struct {
+	net.Listener
+	served chan struct{} // closed once nothing is accepted anymore
+	conns  []net.Conn    // Serve's until then
+	work   sync.WaitGroup
+}
+
+func newMQTTListener(ln net.Listener) *mqttListener {
+	return &mqttListener{Listener: ln, served: make(chan struct{})}
+}
+
+func (l *mqttListener) Init(*slog.Logger) error { return nil }
+func (l *mqttListener) ID() string              { return "t" }
+func (l *mqttListener) Address() string         { return l.Addr().String() }
+func (l *mqttListener) Protocol() string        { return l.Addr().Network() }
+
+func (l *mqttListener) Serve(establish listeners.EstablishFn) {
+	defer close(l.served)
+	for {
+		c, err := l.Accept()
+		if err != nil {
+			return
+		}
+		l.conns = append(l.conns, c)
+		l.work.Go(func() { establish(l.ID(), c) })
+	}
+}
+
+func (l *mqttListener) Close(closeClients listeners.CloseFn) {
+	l.Listener.Close()
+	<-l.served
+	closeClients(l.ID())
+	for _, c := range l.conns { // also those that are no clients yet
+		c.Close()
+	}
+	l.work.Wait()
+}
+
 type loginHook struct {
 	mochi.HookBase
 	p *fakePrinter
@@ -127,21 +168,14 @@ func newFakePrinter(t *testing.T) *fakePrinter {
 	}
 	p.mqttPort = ln.Addr().(*net.TCPAddr).Port
 	p.mqtt = mochi.New(&mochi.Options{InlineClient: true, Logger: slog.New(slog.DiscardHandler)})
-	for _, err := range []error{p.mqtt.AddHook(&loginHook{p: p}, nil), p.mqtt.AddListener(listeners.NewNet("t", ln)), p.mqtt.Serve(),
+	for _, err := range []error{p.mqtt.AddHook(&loginHook{p: p}, nil), p.mqtt.AddListener(newMQTTListener(ln)), p.mqtt.Serve(),
 		p.mqtt.Subscribe("elegoo/+/api_register", 1, p.onRegister),
 		p.mqtt.Subscribe("elegoo/+/+/api_request", 2, p.onRequest)} {
 		if err != nil {
 			t.Fatal(err)
 		}
 	}
-	t.Cleanup(func() {
-		done := make(chan struct{})
-		go func() { p.mqtt.Close(); close(done) }()
-		select {
-		case <-done:
-		case <-time.After(2 * time.Second): // mochi-mqtt v2.7.9 can hang here
-		}
-	})
+	t.Cleanup(func() { p.mqtt.Close() })
 
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)

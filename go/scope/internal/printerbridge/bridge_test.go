@@ -688,9 +688,11 @@ func TestAddRefuses(t *testing.T) {
 	if err := r.Add(t.Context(), "127.0.0.1", "Workshop", testCode); !errors.Is(err, ErrNotFound) {
 		t.Errorf("added what doesn't answer: %v", err)
 	}
-	if r.printer.logins != 0 {
-		t.Error("the access code was sent")
-	}
+	r.printer.set(func() {
+		if r.printer.logins != 0 {
+			t.Error("the access code was sent")
+		}
+	})
 }
 
 func TestStorageAddresses(t *testing.T) {
