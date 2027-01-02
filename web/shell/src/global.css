@@ -1245,6 +1245,8 @@ void-nav-bar {
   text-align: left;
   cursor: pointer;
 }
+/* Alone in the menu while the fort loads. */
+.app-launcher__fort:last-child { border-bottom: 0; }
 .app-launcher__fort-kind { color: var(--void-color-text-secondary); }
 .app-launcher__fort-name {
   flex: 1;
@@ -1884,17 +1886,8 @@ void-nav-bar {
 .loading-view--shapes .loading-view__notice {
   position: static;
 }
-.fort-loading-page {
-  display: flex;
-  flex-direction: column;
-  height: 100%;
-}
-/* The bar above is taller than the shell's, which follows it: the icon stays in place then. */
 .fort-loading {
-  display: flex;
-  flex: 1;
-  min-height: 0;
-  padding-bottom: 18.5px;
+  display: contents;
 }
 
 /* Grey shapes like Chat's (chat-shapes.tsx). Each rule has the sizes of Chat's own element. */

@@ -26,7 +26,11 @@ import { voidOn } from '../lib/void-events';
 import MenuIcon from './menu-icon';
 import LeaveFortDialog from './leave-fort-dialog';
 
-const NavBar: Component<{ hasSidebar?: boolean }> = (props) => {
+const NavBar: Component<{
+  hasSidebar?: boolean;
+  /** The fort still loads: the menus have only what works without a session. */
+  loading?: boolean;
+}> = (props) => {
   const params = useParams<{ fort: string }>();
 
   const [settingsOpen, setSettingsOpen] = createSignal(false);
@@ -106,13 +110,15 @@ const NavBar: Component<{ hasSidebar?: boolean }> = (props) => {
         <void-dropdown-menu-item value="about" ref={voidOn('void-dropdown-menu-item', 'void-select', () => openSettings('about'))}>
           About…
         </void-dropdown-menu-item>
-        <void-dropdown-menu-item value="force-refresh" ref={voidOn('void-dropdown-menu-item', 'void-select', handleForceRefresh)}>
-          Force refresh
-        </void-dropdown-menu-item>
-        <void-dropdown-menu-separator />
-        <void-dropdown-menu-item value="logout" destructive ref={voidOn('void-dropdown-menu-item', 'void-select', () => void handleLogout())}>
-          Sign out
-        </void-dropdown-menu-item>
+        <Show when={!props.loading}>
+          <void-dropdown-menu-item value="force-refresh" ref={voidOn('void-dropdown-menu-item', 'void-select', handleForceRefresh)}>
+            Force refresh
+          </void-dropdown-menu-item>
+          <void-dropdown-menu-separator />
+          <void-dropdown-menu-item value="logout" destructive ref={voidOn('void-dropdown-menu-item', 'void-select', () => void handleLogout())}>
+            Sign out
+          </void-dropdown-menu-item>
+        </Show>
       </void-dropdown-menu-content>
     </void-dropdown-menu>
   );
@@ -132,7 +138,7 @@ const NavBar: Component<{ hasSidebar?: boolean }> = (props) => {
       </void-button>
     </Show>,
     <void-brand>
-      <AppLauncher />
+      <AppLauncher loading={props.loading} />
     </void-brand>,
     <void-spacer />,
     <DownloadIndicator />,
@@ -143,7 +149,10 @@ const NavBar: Component<{ hasSidebar?: boolean }> = (props) => {
     <void-nav-bar class="shell-nav">
       {handedness() === 'left' ? [menu, ...bar] : [...bar, menu]}
 
-      <SettingsDialog open={settingsOpen()} initialTab={settingsTab()} access={settingsAccess()} onClose={() => setSettingsOpen(false)} />
+      {/* While the fort loads it is there only when open: its tabs ask the fort for things. */}
+      <Show when={!props.loading || settingsOpen()}>
+        <SettingsDialog open={settingsOpen()} initialTab={settingsTab()} access={settingsAccess()} onClose={() => setSettingsOpen(false)} />
+      </Show>
 
       <Portal>
         <void-dialog

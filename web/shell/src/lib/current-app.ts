@@ -1,5 +1,5 @@
 import type { ServiceInfo } from './api';
-import { fortName, services } from '../stores/services';
+import { services } from '../stores/services';
 
 /** Apps the user can open: enabled services that ship a UI. */
 export const appServices = (): ServiceInfo[] => services().filter((s) => s.enabled && s.ui);
@@ -11,5 +11,4 @@ export function isAppPath(svc: ServiceInfo, pathname: string): boolean {
 }
 
 /** The fort's name, or WorkFort for the default fort. */
-export const brandLabel = (): string =>
-  fortName() && fortName() !== 'default' ? fortName() : 'WorkFort';
+export const brandLabel = (fort: string): string => (fort && fort !== 'default' ? fort : 'WorkFort');

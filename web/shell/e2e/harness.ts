@@ -223,9 +223,10 @@ export class ShellHarness {
     ];
   }
 
-  /** Waits until the shell shows its nav bar and opened `/ws/shell` (and, in desktop mode, listens to the app). */
+  /** Waits until the fort has loaded, and the shell shows its nav bar and opened `/ws/shell` (and, in desktop mode, listens to the app). */
   async waitForShell(): Promise<void> {
     await expect(this.page.locator('.notification-bell')).toBeVisible();
+    await expect(this.page.locator('.fort-loading')).toHaveCount(0);
     await expect.poll(() => this.sockets.length).toBeGreaterThan(0);
     const android = await this.page.evaluate(() => 'WorkFortAndroid' in window);
     if (this.mode === 'desktop' && !android) {
