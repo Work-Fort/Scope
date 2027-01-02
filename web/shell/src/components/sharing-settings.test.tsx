@@ -335,6 +335,7 @@ describe('SharingSettings', () => {
   it('disconnects, and says why when it can’t', async () => {
     await mount();
     await show(used());
+    expect(button('Disconnect Pixel 5')!.matches('void-button[variant="outline"][color="error"]')).toBe(true);
     await press('Disconnect Pixel 5');
     expect(desktop.takeBackDevice).toHaveBeenCalledExactlyOnceWith('rdev_1');
     desktop.takeBackDevice.mockRejectedValue('Could not reach the Fort.');
@@ -486,10 +487,12 @@ describe('SharingSettings', () => {
     await local(pixel());
     expect(button('Share locally: Pixel 5')).toBeUndefined();
     await local(pixel({ device_id: null }));
+    expect(button('Share locally: Pixel 5')!.matches('void-button[variant="outline"]:not([color="error"])')).toBe(true);
     await press('Share locally: Pixel 5');
     expect(desktop.shareDeviceLocally).toHaveBeenCalledWith('usb:A');
     await local(pixel({ device_id: null, lease: { lease_id: 'local-1', lessee: 'local containers', local: true, until_revoked: true } }));
     expect(part('usb:A', 'state')).toBe('In use by local containers');
+    expect(button('Stop local share: Pixel 5')!.matches('void-button[variant="outline"][color="error"]')).toBe(true);
     await press('Stop local share: Pixel 5');
     expect(desktop.takeBackLocalDevice).toHaveBeenCalledWith('usb:A');
     expect(desktop.takeBackDevice).not.toHaveBeenCalled();
