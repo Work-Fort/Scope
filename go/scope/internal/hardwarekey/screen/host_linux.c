@@ -250,8 +250,8 @@ void hk_ask(uintptr_t id, hk_review *r, int key, int asks_pin, int front) {
 
 struct message {
 	uintptr_t id;
-	char *title, *text, *button;
-	int failed, front;
+	char *title, *text, *note, *button;
+	int working, failed, front;
 };
 
 static GHashTable *messages; // dialogs by ID, on the main thread
@@ -259,6 +259,25 @@ static GHashTable *messages; // dialogs by ID, on the main thread
 static void on_message(GtkDialog *dialog, int response, gpointer id) {
 	gtk_dialog_set_response_sensitive(dialog, GTK_RESPONSE_CLOSE, FALSE);
 	hkAnswered((uintptr_t)id, HK_CLOSED, 0, NULL, 0);
+}
+
+static gboolean pulse(gpointer bar) {
+	gtk_progress_bar_pulse(GTK_PROGRESS_BAR(bar));
+	return G_SOURCE_CONTINUE;
+}
+
+static void stop_pulse(GtkWidget *bar, gpointer timer) { g_source_remove(GPOINTER_TO_UINT(timer)); }
+
+// moving_bar says that something goes on, not how far it is. It stands still for people
+// who switched off animations.
+static GtkWidget *moving_bar(void) {
+	GtkWidget *bar = gtk_progress_bar_new();
+	gboolean moves = TRUE;
+	g_object_get(gtk_widget_get_settings(bar), "gtk-enable-animations", &moves, NULL);
+	pulse(bar);
+	if (moves)
+		g_signal_connect(bar, "destroy", G_CALLBACK(stop_pulse), GUINT_TO_POINTER(g_timeout_add(100, pulse, bar)));
+	return bar;
 }
 
 static gboolean show_message(gpointer data) {
@@ -278,7 +297,13 @@ static gboolean show_message(gpointer data) {
 	int width = 0;
 	gtk_widget_get_preferred_width(text, NULL, &width);
 	gtk_widget_set_size_request(text, MAX(width, 280), -1);
-	gtk_container_add(GTK_CONTAINER(row), text);
+	GtkWidget *column = gtk_box_new(GTK_ORIENTATION_VERTICAL, 16);
+	gtk_container_add(GTK_CONTAINER(column), text);
+	if (m->working)
+		gtk_container_add(GTK_CONTAINER(column), moving_bar());
+	if (m->note[0] != '\0')
+		gtk_container_add(GTK_CONTAINER(column), label(m->note));
+	gtk_container_add(GTK_CONTAINER(row), column);
 	gtk_container_add(GTK_CONTAINER(gtk_dialog_get_content_area(GTK_DIALOG(dialog))), row);
 	g_signal_connect(dialog, "response", G_CALLBACK(on_message), (gpointer)m->id);
 	if (messages == NULL)
@@ -287,14 +312,15 @@ static gboolean show_message(gpointer data) {
 	gtk_widget_show_all(dialog);
 	g_free(m->title);
 	g_free(m->text);
+	g_free(m->note);
 	g_free(m->button);
 	g_free(m);
 	return G_SOURCE_REMOVE;
 }
 
-void hk_message(uintptr_t id, const char *title, const char *text, const char *button, int failed, int front) {
+void hk_message(uintptr_t id, const char *title, const char *text, const char *note, const char *button, int working, int failed, int front) {
 	struct message *m = g_new0(struct message, 1);
-	*m = (struct message){id, g_strdup(title), g_strdup(text), g_strdup(button), failed, front};
+	*m = (struct message){id, g_strdup(title), g_strdup(text), g_strdup(note), g_strdup(button), working, failed, front};
 	g_idle_add(show_message, m);
 }
 

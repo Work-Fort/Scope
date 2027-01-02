@@ -39,6 +39,7 @@ const (
 	apart        = 16 // more, above a line that is apart
 	fieldHeight  = 26
 	buttonHeight = 30
+	barHeight    = 16
 	maxDetails   = 480 // so that the whole window fits on a screen with 768 lines
 	briefDetails = 260
 )
@@ -80,6 +81,9 @@ const (
 	spiGetNonClientMetrics, spiGetWorkArea  = 0x29, 0x30
 	swpNoActivate, swpShowWindow            = 0x10, 0x40
 	vkPrior, vkNext, idcArrow               = 0x21, 0x22, 32512
+	spiGetClientAnimation                   = 0x1042
+	pbsMarquee, pbmSetMarquee, iccProgress  = 8, 0x400 + 10, 0x20
+	progressClassName                       = "msctls_progress32"
 	dpiSystemAware                          = ^uintptr(1) // DPI_AWARENESS_CONTEXT_SYSTEM_AWARE, -2
 	windowClassName, detailsClassName       = "WorkFortHardwareKey", "WorkFortHardwareKeyDetails"
 )
@@ -124,6 +128,7 @@ var (
 	user32   = windows.NewLazySystemDLL("user32.dll")
 	gdi32    = windows.NewLazySystemDLL("gdi32.dll")
 	kernel32 = windows.NewLazySystemDLL("kernel32.dll")
+	comctl32 = windows.NewLazySystemDLL("comctl32.dll")
 
 	adjustWindowRectEx   = user32.NewProc("AdjustWindowRectEx")
 	createWindowEx       = user32.NewProc("CreateWindowExW")
@@ -164,6 +169,7 @@ var (
 	setBkColor           = gdi32.NewProc("SetBkColor")
 	setTextColor         = gdi32.NewProc("SetTextColor")
 	getModuleHandle      = kernel32.NewProc("GetModuleHandleW")
+	initCommonControls   = comctl32.NewProc("InitCommonControlsEx")
 )
 
 // call: what a pointer points to stays in place until it returns, but only if the
@@ -567,14 +573,39 @@ func (Native) Ask(r hardwarekey.Review, asksPIN, front bool) Answer {
 	}
 }
 
-// message shows a window with nothing but a text and one button.
-func message(title, text, label string, front bool) *shown {
+// message shows a window with nothing but a step and one button.
+func message(title string, step Step, label string, front bool) *shown {
 	s := create(title)
 	edge, width := s.px(margin), s.px(messageWidth)
-	height := s.height(text, s.font, width-2*edge)
-	s.text(s.window, text, 0, edge, edge, width-2*edge, height)
-	s.finish(width, height+2*edge, front, button{id: closeID, label: label})
+	inner, y := width-2*edge, edge
+	add := func(text string) {
+		height := s.height(text, s.font, inner)
+		s.text(s.window, text, 0, edge, y, inner, height)
+		y += height + edge
+	}
+	add(step.Text)
+	if step.Working {
+		s.movingBar(edge, y, inner, s.px(barHeight))
+		y += s.px(barHeight) + edge
+	}
+	if step.Note != "" {
+		add(step.Note)
+	}
+	s.finish(width, y, front, button{id: closeID, label: label})
 	return s
+}
+
+// movingBar says that something goes on, not how far it is. It stands still for people who
+// switched off animations.
+func (s *shown) movingBar(x, y, width, height int32) {
+	classes := [2]uint32{8, iccProgress} // INITCOMMONCONTROLSEX: its size, and what to load
+	call(initCommonControls, uintptr(unsafe.Pointer(&classes)))
+	bar := s.add(s.window, progressClassName, "", pbsMarquee, 0, x, y, width, height)
+	moves := int32(1)
+	call(systemParametersInfo, spiGetClientAnimation, 0, uintptr(unsafe.Pointer(&moves)), 0)
+	if moves != 0 {
+		call(sendMessage, bar, pbmSetMarquee, 1, 0)
+	}
 }
 
 // closes: Enter sends acceptID, although there is no such button.
@@ -582,9 +613,9 @@ func closes(e event) bool {
 	return e.what == wmClose || e.what == wmCommand && slices.Contains([]int32{acceptID, closeID}, e.control) && e.change == bnClicked
 }
 
-func (Native) Wait(text string, cancel *hardwarekey.Cancel, work func(uintptr)) {
+func (Native) Wait(step Step, cancel *hardwarekey.Cancel, work func(uintptr)) {
 	// Without the focus on Cancel: Enter may still be held down.
-	s := message(waitTitle, text, "Cancel", true)
+	s := message(waitTitle, step, "Cancel", true)
 	defer s.close()
 	finished := make(chan struct{})
 	go func() {
@@ -609,7 +640,7 @@ func (Native) Wait(text string, cancel *hardwarekey.Cancel, work func(uintptr)) 
 }
 
 func (Native) Report(text string, _, front bool) {
-	s := message(reportTitle, text, "Close", front)
+	s := message(reportTitle, Step{Text: text}, "Close", front)
 	defer s.close()
 	if front {
 		s.focus(closeID)

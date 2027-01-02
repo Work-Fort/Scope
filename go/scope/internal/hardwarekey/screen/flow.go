@@ -11,6 +11,7 @@ package screen
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"sync/atomic"
 	"time"
@@ -28,10 +29,24 @@ const (
 	systemTouchText = "Windows now asks for your hardware key, its PIN and a touch."
 	keepText        = "Keep it plugged in until this closes. To stop a key that is already blinking, wait or unplug it."
 
-	renewalText = "Getting the certificates ready. Your browser may open to sign you in."
-
 	waitTitle   = "Using your key"
 	reportTitle = "Hardware key"
+)
+
+// Step is what a request is doing while the person can only wait, or has to touch the key.
+type Step struct {
+	Text string
+	// Working: the computer or the network is busy, so a bar moves below the text. Without
+	// it, it is the person's turn.
+	Working bool
+	Note    string // below that
+}
+
+const workingNote = "This can take a few minutes."
+
+var (
+	gettingReady = Step{Text: "Getting the certificates ready…", Working: true, Note: workingNote}
+	uploading    = Step{Text: "Uploading the signed certificates…", Working: true, Note: workingNote}
 )
 
 // Answer is what the person did with a review.
@@ -58,10 +73,10 @@ type Screen interface {
 	// person is already busy with this request, so the window may take the keyboard.
 	// Otherwise someone may be typing elsewhere.
 	Ask(review hardwarekey.Review, asksPIN, front bool) Answer
-	// Wait shows the text and a Cancel button until work is done. The window stays after
+	// Wait shows the step and a Cancel button until work is done. The window stays after
 	// a cancel, because the key may still answer. work gets the native window (HWND), if
 	// it has to be named to the system, or 0.
-	Wait(text string, cancel *hardwarekey.Cancel, work func(window uintptr))
+	Wait(step Step, cancel *hardwarekey.Cancel, work func(window uintptr))
 	Report(text string, failed, front bool)
 	// SystemAsksFIDOPIN: the system asks for the PIN of a FIDO2 key itself.
 	SystemAsksFIDOPIN() bool
@@ -104,23 +119,32 @@ func Pinned(r *hardwarekey.Renewal) *RenewalPlan {
 	return &RenewalPlan{Keys: r.Pins().Keys, NeedsKey: r.NeedsKey(), Start: func() (*hardwarekey.Renewal, error) { return r, nil }}
 }
 
+// RenewalEnd is what became of a renewal by the time its last window closed.
+type RenewalEnd struct {
+	// Signed: the key was used, and the issuer has all that it signed.
+	Signed bool
+	// Installed: the certificates are in use.
+	Installed bool
+}
+
 // ShowRenewal is Show for the renewal of a fort's CA certificates. ended, if it isn't nil,
 // is called after the last window, with the renewal if it got as far as that.
-func ShowRenewal(s Screen, plan func(context.Context) (*RenewalPlan, error), ended func(*hardwarekey.Renewal)) {
+func ShowRenewal(s Screen, plan func(context.Context) (*RenewalPlan, error), ended func(*hardwarekey.Renewal, RenewalEnd)) {
 	if !open.CompareAndSwap(false, true) {
 		return
 	}
 	go func() {
 		var r *hardwarekey.Renewal
+		var end RenewalEnd
 		defer func() {
 			open.Store(false)
 			if ended != nil {
-				ended(r)
+				ended(r, end)
 			}
 		}()
 		front := false
 		if r = startRenewal(s, plan, &front); r != nil {
-			runRenewal(s, r, front)
+			end = runRenewal(s, r, front)
 		}
 	}()
 }
@@ -141,10 +165,10 @@ func Confirm(s Screen, question hardwarekey.Review) (agreed, asked bool) {
 // cancelCheck is how soon a cancel ends a call to the fort or the issuer.
 const cancelCheck = 100 * time.Millisecond
 
-// wait shows a text while work runs. A cancel ends its context.
-func wait(s Screen, text string, work func(ctx context.Context, window uintptr)) {
+// wait shows a step while work runs. A cancel ends its context.
+func wait(s Screen, step Step, work func(ctx context.Context, window uintptr)) {
 	cancel := &hardwarekey.Cancel{}
-	s.Wait(text, cancel, func(window uintptr) {
+	s.Wait(step, cancel, func(window uintptr) {
 		ctx, stop := context.WithCancel(context.Background())
 		defer stop()
 		go func() {
@@ -169,7 +193,7 @@ func startRenewal(s Screen, find func(context.Context) (*RenewalPlan, error), fr
 	var plan *RenewalPlan
 	var key hardwarekey.RenewalKey
 	var err error
-	wait(s, renewalText, func(ctx context.Context, window uintptr) {
+	wait(s, gettingReady, func(ctx context.Context, window uintptr) {
 		if plan, err = find(ctx); err != nil || !plan.NeedsKey {
 			return
 		}
@@ -207,23 +231,39 @@ func startRenewal(s Screen, find func(context.Context) (*RenewalPlan, error), fr
 }
 
 // runRenewal shows one certificate after the other. Each has its own review, PIN and touch.
-func runRenewal(s Screen, r *hardwarekey.Renewal, front bool) {
+// Nobody waits here for the install: it goes on without a window.
+func runRenewal(s Screen, r *hardwarekey.Renewal, front bool) (end RenewalEnd) {
+	used := false
 	for ; ; front = true {
+		step := gettingReady
+		if !r.NeedsKey() && !r.Installing() {
+			step = uploading
+		}
 		var entry hardwarekey.RequestID
 		var done bool
 		var err error
-		wait(s, renewalText, func(ctx context.Context, _ uintptr) { entry, done, err = r.Next(ctx) })
+		wait(s, step, func(ctx context.Context, _ uintptr) { entry, done, err = r.Next(ctx) })
 		if err != nil || done {
-			reportRenewal(s, err, nil, front)
-			return
+			installing := errors.Is(err, hardwarekey.ErrInstalling) || errors.Is(err, hardwarekey.ErrUploaded)
+			end.Installed = done
+			end.Signed = used && (done || installing || errors.Is(err, hardwarekey.ErrPartialInstall))
+			if !done && !(installing && r.Installing()) {
+				reportRenewal(s, err, nil, front)
+			}
+			return end
 		}
-		signed, err := carryOut(s, r.Ceremony(), entry, &front)
+		touch := "If your YubiKey blinks, touch it."
+		if n, of := r.Position(entry); of > 1 {
+			touch += fmt.Sprintf("\nCertificate %d of %d", n, of)
+		}
+		signed, err := carryOut(s, r.Ceremony(), entry, touch, &front)
 		if err != nil {
 			reportRenewal(s, err, r.ExpectedKeys(), true)
 		}
 		if !signed {
-			return
+			return end
 		}
+		used = true
 	}
 }
 
@@ -243,15 +283,15 @@ func reportRenewal(s Screen, err error, keys []hardwarekey.RenewalKey, front boo
 
 func run(s Screen, c *hardwarekey.Ceremony, id hardwarekey.RequestID) {
 	front := false
-	done, err := carryOut(s, c, id, &front)
+	done, err := carryOut(s, c, id, touchText, &front)
 	if done || err != nil {
 		report(s, err, front)
 	}
 }
 
 // carryOut shows a request and uses the key. Not done and no error: the person closed it.
-// front becomes true once the person is busy with it.
-func carryOut(s Screen, c *hardwarekey.Ceremony, id hardwarekey.RequestID, front *bool) (done bool, err error) {
+// touch asks for the touch. front becomes true once the person is busy with it.
+func carryOut(s Screen, c *hardwarekey.Ceremony, id hardwarekey.RequestID, touch string, front *bool) (done bool, err error) {
 	key := 0
 	for {
 		prepared, err := c.Prepare(id, key)
@@ -269,14 +309,14 @@ func carryOut(s Screen, c *hardwarekey.Ceremony, id hardwarekey.RequestID, front
 			return false, nil
 		}
 		*front = true
-		text := touchText
+		text := touch
 		if bySystem {
 			text = systemTouchText
 		}
 		consent, cancel := prepared.Consent(), &hardwarekey.Cancel{}
 		// Holds if the work panics.
 		err = hardwarekey.ErrOutcomeUnknown
-		s.Wait(text+"\n\n"+keepText, cancel, func(window uintptr) {
+		s.Wait(Step{Text: text, Note: keepText}, cancel, func(window uintptr) {
 			defer answer.PIN.Wipe()
 			defer func() {
 				if recover() != nil { // what it says may be too much for a log
@@ -296,8 +336,6 @@ func report(s Screen, err error, front bool) {
 	switch {
 	case err == nil:
 		s.Report("Done.", false, front)
-	case errors.Is(err, hardwarekey.ErrUploaded):
-		s.Report(err.Error(), false, front)
 	case !errors.Is(err, hardwarekey.ErrCancelled):
 		s.Report(err.Error(), true, front)
 	}

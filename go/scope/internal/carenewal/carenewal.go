@@ -63,10 +63,18 @@ const (
 // Commands of the page. [Renewals.Invoke] answers them.
 var Commands = []string{list, discover, openOne, importPins}
 
-// Changed is the event for the page: the list may have changed.
+// Changed is the event for the page: the list may have changed. Its detail is a [News], or nil.
 const Changed = "workfort:certificate-renewal"
 
-// Options of Renewals. Only Trusted, Polls and Every may be left out.
+// News is what the page tells the user, wherever they are in the app.
+type News struct {
+	// What is "signed" (the key has nothing more to do) or "installed".
+	What string `json:"what"`
+	// NotAfter is when the first of the installed certificates ends, in Unix seconds.
+	NotAfter int64 `json:"not_after,omitempty"`
+}
+
+// Options of Renewals. Only Trusted and FollowEvery may be left out.
 type Options struct {
 	Config, Data string // folders
 	Browse       func(url string) error
@@ -86,9 +94,8 @@ type Options struct {
 	// Busy: a hardware-key request is on the screen.
 	Busy func() bool
 	Emit func(event string, detail any)
-	// Polls and Every are those of [hardwarekey.RenewalOptions]. 0: as usual.
-	Polls int
-	Every time.Duration
+	// FollowEvery is that of [hardwarekey.RenewalOptions]. 0: as usual.
+	FollowEvery time.Duration
 }
 
 // Renewals of all forts.
@@ -103,12 +110,14 @@ type Renewals struct {
 	confirmed map[string]hardwarekey.DiscoveredRenewal
 	found     map[string]*hardwarekey.DiscoveredRenewal // verified, in this run of the app
 	active    map[string]*active                        // what the user agreed to
+	follows   bool                                      // see Follow
 }
 
 type active struct {
 	*hardwarekey.Renewal
 	ctx  context.Context
 	stop context.CancelFunc
+	told int64 // the end of the certificates that the user last heard are installed
 }
 
 // Row is what a page learns about the renewal of a fort: nothing to sign in with.
@@ -119,10 +128,11 @@ type Row struct {
 	Issuer string `json:"issuer"`
 	// Imported: the user's own pins count, not what the fort says.
 	Imported bool `json:"imported"`
-	// State is "installing", "stopped" (the install needs the user to go on) or "".
+	// State is "installing", "stopped" (the install needs the user to go on, but no key),
+	// "lost" (it ended, and new signatures are needed) or "".
 	State string `json:"state"`
-	// Following: the app hears by itself when the install has ended.
-	Following bool `json:"following"`
+	// Since is when the install began, in Unix seconds. Only for "installing".
+	Since int64 `json:"installing_since,omitempty"`
 	// NotAfter is when the first certificate ends, in Unix seconds. Left out if no
 	// verified certificate says it.
 	NotAfter int64 `json:"not_after,omitempty"`
@@ -228,7 +238,7 @@ func (r *Renewals) use(i *hardwarekey.RenewalIssuer) *active {
 	client := oidc.New()
 	api := oidc.Resource{IssuerURL: i.IdentityIssuer, ClientID: i.ClientID, RedirectURI: i.RedirectURI, Audience: i.Audience, Scopes: i.Scopes}
 	ctx, stop := context.WithCancel(r.ctx)
-	renewal, err := hardwarekey.NewRenewal(ctx, hardwarekey.RenewalOptions{Issuer: *i, Journal: r.journal, Clock: r.Clock, Polls: r.Polls, Every: r.Every,
+	renewal, err := hardwarekey.NewRenewal(ctx, hardwarekey.RenewalOptions{Issuer: *i, Journal: r.journal, Clock: r.Clock, FollowEvery: r.FollowEvery,
 		Token: func(ctx context.Context) (string, error) {
 			token, err := client.ResourceToken(ctx, api, r.Browse)
 			if err != nil {
@@ -241,8 +251,11 @@ func (r *Renewals) use(i *hardwarekey.RenewalIssuer) *active {
 		slog.Warn("no certificate renewal", "fort", i.Fort, "error", err)
 		return nil
 	}
-	a := &active{renewal, ctx, stop}
+	a := &active{Renewal: renewal, ctx: ctx, stop: stop}
 	r.active[at] = a
+	if r.follows {
+		go r.follow(at, a)
+	}
 	return a
 }
 
@@ -295,6 +308,9 @@ func (r *Renewals) discover(ctx context.Context, f host.KnownFort) (*hardwarekey
 		return nil, err
 	}
 	r.found[at] = d
+	if a := r.active[at]; a != nil {
+		a.InUse(d)
+	}
 	// The page shows the new dates also when the fort can't be reached any more.
 	if old, ok := r.confirmed[at]; ok && !slices.Equal(old.Ends, d.Ends) && len(hardwarekey.RenewalDrift(&old.Issuer, &d.Issuer)) == 0 {
 		old.Ends = d.Ends
@@ -368,11 +384,14 @@ func (r *Renewals) row(at string) (row Row, ok bool) {
 	}
 	if a := r.active[at]; a != nil {
 		// Right after a renewal, the fort may still have the earlier certificates.
-		row.NotAfter, row.Following = max(row.NotAfter, a.NotAfter()), a.Following()
-		if a.Installing() {
-			row.State = "installing"
-		} else if a.InstallStopped() {
+		row.NotAfter = max(row.NotAfter, a.NotAfter())
+		switch {
+		case a.Installing():
+			row.State, row.Since = "installing", a.InstallingSince()
+		case a.InstallStopped():
 			row.State = "stopped"
+		case a.InstallLost():
+			row.State = "lost"
 		}
 	}
 	return row, ok
@@ -445,24 +464,65 @@ func (r *Renewals) Show(at string) bool {
 	if !known {
 		return false
 	}
-	screen.ShowRenewal(r.Screen, func(ctx context.Context) (*screen.RenewalPlan, error) { return r.plan(ctx, at) }, func(started *hardwarekey.Renewal) {
-		if started != nil {
-			go r.follow(at, started)
-		}
+	screen.ShowRenewal(r.Screen, func(ctx context.Context) (*screen.RenewalPlan, error) { return r.plan(ctx, at) }, func(started *hardwarekey.Renewal, end screen.RenewalEnd) {
 		r.Emit(Changed, nil)
+		if end.Signed {
+			r.Emit(Changed, News{What: "signed"})
+		}
+		r.mu.RLock()
+		a := r.active[at]
+		r.mu.RUnlock()
+		if a == nil || a.Renewal != started {
+			return
+		}
+		if end.Installed {
+			r.installed(a)
+		} else {
+			go r.follow(at, a)
+		}
 	})
 	return true
 }
 
-func (r *Renewals) follow(at string, started *hardwarekey.Renewal) {
-	r.mu.RLock()
-	a := r.active[at]
-	r.mu.RUnlock()
-	if a == nil || a.Renewal != started || !a.Installing() {
+// Follow goes on with the installs that an earlier run of the app left, and with all later
+// ones. The forts have to be there.
+func (r *Renewals) Follow() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.follows = true
+	for at, a := range r.active {
+		go r.follow(at, a)
+	}
+}
+
+// follow waits for the end of an install, if there is one. Besides the issuer it asks the
+// fort: the fort's own sign-in also works after a restart.
+func (r *Renewals) follow(at string, a *active) {
+	if !a.Follow(a.ctx, func(ctx context.Context) {
+		forts, err := r.Forts(ctx)
+		if n := slices.IndexFunc(forts, func(f host.KnownFort) bool { return key(f.Address) == at }); err == nil && n >= 0 {
+			r.discover(ctx, forts[n])
+		}
+	}) || a.ctx.Err() != nil {
 		return
 	}
-	a.Follow(a.ctx, func() { r.Emit(Changed, nil) })
-	r.Emit(Changed, nil)
+	if a.Installing() || a.InstallStopped() || a.InstallLost() {
+		r.Emit(Changed, nil)
+		return
+	}
+	r.installed(a)
+}
+
+// installed tells the user once, whoever notices it first.
+func (r *Renewals) installed(a *active) {
+	ends := a.NotAfter()
+	r.mu.Lock()
+	told := a.told == ends
+	a.told = ends
+	r.mu.Unlock()
+	if !told {
+		r.Emit(Changed, News{What: "installed", NotAfter: ends})
+	}
 }
 
 // plan asks the fort again and compares what it says with what the user agreed to. Nothing

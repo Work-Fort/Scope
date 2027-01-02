@@ -97,14 +97,16 @@ func (Native) Ask(r hardwarekey.Review, asksPIN, front bool) Answer {
 	return <-answered
 }
 
-func message(id uintptr, title, body, button string, failed, front bool) {
-	text(func(c []*C.char) { C.hk_message(C.uintptr_t(id), c[0], c[1], c[2], flag(failed), flag(front)) }, title, body, button)
+func message(id uintptr, title string, body Step, button string, failed, front bool) {
+	text(func(c []*C.char) {
+		C.hk_message(C.uintptr_t(id), c[0], c[1], c[2], c[3], flag(body.Working), flag(failed), flag(front))
+	}, title, body.Text, body.Note, button)
 }
 
-func (Native) Wait(body string, cancel *hardwarekey.Cancel, work func(uintptr)) {
+func (Native) Wait(step Step, cancel *hardwarekey.Cancel, work func(uintptr)) {
 	id, answered, done := window()
 	defer done()
-	message(id, waitTitle, body, "Cancel", false, true)
+	message(id, waitTitle, step, "Cancel", false, true)
 	finished := make(chan struct{})
 	go func() {
 		defer close(finished)
@@ -122,7 +124,7 @@ func (Native) Wait(body string, cancel *hardwarekey.Cancel, work func(uintptr)) 
 func (Native) Report(body string, failed, front bool) {
 	id, answered, done := window()
 	defer done()
-	message(id, reportTitle, body, "Close", failed, front)
+	message(id, reportTitle, Step{Text: body}, "Close", failed, front)
 	<-answered
 	C.hk_close(C.uintptr_t(id))
 }

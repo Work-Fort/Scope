@@ -51,8 +51,11 @@ func (s *script) Ask(r hardwarekey.Review, asksPIN, front bool) Answer {
 	return a
 }
 
-func (s *script) Wait(text string, cancel *hardwarekey.Cancel, work func(uintptr)) {
+func (s *script) Wait(step Step, cancel *hardwarekey.Cancel, work func(uintptr)) {
 	s.shown = append(s.shown, "waiting")
+	if step.Working || step.Text == "" || step.Note != keepText {
+		s.shown = append(s.shown, "not for the person")
+	}
 	if s.cancels {
 		cancel.Cancel()
 	}
@@ -120,7 +123,7 @@ func TestTheStepsOfARequest(t *testing.T) {
 	}
 }
 
-// Waiting for the CAs isn't shown as a failure. Certificates that aren't all uploaded are.
+// Certificates that aren't all uploaded are shown as a failure.
 func TestRenewalReports(t *testing.T) {
 	for _, x := range []struct {
 		err    error
@@ -128,7 +131,6 @@ func TestRenewalReports(t *testing.T) {
 		failed bool
 	}{
 		{nil, "Done.", false},
-		{hardwarekey.ErrUploaded, "Certificates uploaded. Installing on the CAs can take up to 10 minutes.", false},
 		{hardwarekey.ErrPartialInstall, "Not all certificates are in use yet.", true},
 	} {
 		s := &script{}

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { For, Show, createSignal, onSettled, type Component } from 'solid-js';
 import { Button, MenuAction, MoreActions } from '../access/parts';
-import { expiry, type Expiry } from '../lib/certificate-expiry';
+import { renewalView, type Expiry } from '../lib/certificate-expiry';
 import {
   CERTIFICATE_RENEWAL_EVENT,
   CERTIFICATE_RENEWAL_IMPORT,
@@ -14,6 +14,7 @@ import {
   openCertificateRenewal,
   type CertificateRenewal,
 } from '../lib/mobile';
+import { renewalsShown } from '../stores/certificate-renewal';
 import { addToast } from '../stores/toasts';
 import SettingsGroup from './settings-group';
 
@@ -24,6 +25,27 @@ const TONE: Record<Expiry['tone'], string | undefined> = {
   soon: 'certificate-renewal__soon',
   failed: 'certificate-renewal__failed',
 };
+
+/** With motion switched off, Voidable fills a bar of unknown length, as if it were done. A part of it says "not yet". */
+const STILL_PART = 30;
+
+/** It says that something goes on, not how far it is: its text takes the place of a number. */
+const InstallBar: Component = () => {
+  const still = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
+  return (
+    <void-progress
+      size="sm"
+      prop:indeterminate={!still}
+      prop:value={still ? STILL_PART : 0}
+      aria-label="Installing new certificates"
+      aria-valuetext={still ? 'Installing new certificates' : undefined}
+    />
+  );
+};
+
+const Line: Component<{ of: Expiry }> = (props) => (
+  <span data-void-type="caption" class={TONE[props.of.tone]} data-renewal-expiry={props.of.tone}>{props.of.text}</span>
+);
 
 /**
  * Settings > Forts (desktop only): when the CA certificates of each Fort end, and a button to renew them. The app
@@ -37,6 +59,7 @@ const CertificateRenewalSettings: Component = () => {
   onSettled(() => {
     if (!isDesktopApp() || !hostHas(CERTIFICATE_RENEWAL_IMPORT)) return;
     let gone = false;
+    const hidden = renewalsShown();
     let stop = () => {};
     const read = async () => {
       try {
@@ -56,6 +79,7 @@ const CertificateRenewalSettings: Component = () => {
     const tick = setInterval(() => setNow(Date.now()), TICK_MS);
     return () => {
       gone = true;
+      hidden();
       stop();
       clearInterval(tick);
     };
@@ -98,27 +122,36 @@ const CertificateRenewalSettings: Component = () => {
         >
           <void-rows>
             <For each={list()} keyed={(r: CertificateRenewal) => r.fort}>
-              {(r) => (
-                <void-row data-renewal-fort={r().fort}>
-                  <void-row-text>
-                    <span>{r().name}</span>
-                    <Show when={expiry(r(), now())}>
-                      {(line) => (
-                        <span data-void-type="caption" class={TONE[line().tone]} data-renewal-expiry={line().tone}>{line().text}</span>
-                      )}
-                    </Show>
-                  </void-row-text>
-                  <void-actions>
-                    <Button
-                      label={`Renew CA certificates of ${r().name}`}
-                      disabled={busy() || r().following}
-                      onPress={() => void run(() => openCertificateRenewal(r().fort))}
-                    >
-                      Renew CA certificates
-                    </Button>
-                  </void-actions>
-                </void-row>
-              )}
+              {(r) => {
+                const view = () => renewalView(r(), now());
+                return (
+                  <void-row data-renewal-fort={r().fort}>
+                    <void-row-text>
+                      <span>{r().name}</span>
+                      <Show when={view().installing} fallback={<Show when={view().line}>{(line) => <Line of={line()} />}</Show>}>
+                        {/* Voidable makes what is directly in the text as wide as the row. The bar stays as wide as its text. */}
+                        <span>
+                          <span class="certificate-renewal__install">
+                            <Line of={view().line!} />
+                            <InstallBar />
+                            <Show when={view().note}>{(note) => <span data-void-type="caption" data-renewal-note>{note()}</span>}</Show>
+                            <Show when={view().warning}>{(warning) => <Line of={warning()} />}</Show>
+                          </span>
+                        </span>
+                      </Show>
+                    </void-row-text>
+                    <void-actions>
+                      <Button
+                        label={view().retry ? `Try again: ${r().name}` : `Renew CA certificates of ${r().name}`}
+                        disabled={busy() || view().waits}
+                        onPress={() => void run(() => openCertificateRenewal(r().fort))}
+                      >
+                        {view().retry ? 'Try again' : 'Renew CA certificates'}
+                      </Button>
+                    </void-actions>
+                  </void-row>
+                );
+              }}
             </For>
           </void-rows>
         </SettingsGroup>

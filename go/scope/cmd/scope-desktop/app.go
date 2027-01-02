@@ -239,6 +239,9 @@ func (a *app) start(launch *update.Launch) error {
 		return err
 	}
 	a.host = h
+	if renewals != nil {
+		renewals.Follow()
+	}
 
 	a.downloads = downloads.New(downloads.Options{Link: h.DownloadLink, PlainHTTP: h.PlainHTTPFile, Emit: a.emit, Announce: a.announce,
 		Transport: &http.Transport{Proxy: http.ProxyFromEnvironment, TLSClientConfig: netx.TLSConfig(), TLSHandshakeTimeout: 10 * time.Second,

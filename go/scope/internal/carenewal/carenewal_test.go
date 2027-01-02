@@ -88,9 +88,9 @@ func (c confirmation) Ask(r hardwarekey.Review, asksPIN, _ bool) screen.Answer {
 	}
 	return screen.Answer{Kind: screen.Agreed}
 }
-func (c confirmation) Wait(_ string, _ *hardwarekey.Cancel, work func(uintptr)) { work(0) }
-func (c confirmation) Report(string, bool, bool)                                { c.a.shows.Add(1) }
-func (c confirmation) SystemAsksFIDOPIN() bool                                  { return false }
+func (c confirmation) Wait(_ screen.Step, _ *hardwarekey.Cancel, work func(uintptr)) { work(0) }
+func (c confirmation) Report(string, bool, bool)                                     { c.a.shows.Add(1) }
+func (c confirmation) SystemAsksFIDOPIN() bool                                       { return false }
 func (c confirmation) WithKey(bool, uintptr, func(hardwarekey.Key) error) error {
 	return hardwarekey.ErrNoDevice
 }
@@ -199,8 +199,8 @@ func TestImportedPinsCountAtOnceAndArePrivate(t *testing.T) {
 	text := append(settingsText(t, issuer, elsewhere), '\n')
 	answer, err := a.choose(text)
 	// Without the certificates in use, nobody knows when they end.
-	want := `[{"fort":"https://fort.test.invalid","name":"Home","issuer":"synthetic","imported":true,"state":"","following":false},` +
-		`{"fort":"https://other.test.invalid","name":"other.test.invalid","issuer":"other","imported":true,"state":"","following":false}]`
+	want := `[{"fort":"https://fort.test.invalid","name":"Home","issuer":"synthetic","imported":true,"state":""},` +
+		`{"fort":"https://other.test.invalid","name":"other.test.invalid","issuer":"other","imported":true,"state":""}]`
 	if err != nil || answer != want {
 		t.Fatalf("%s, %v", answer, err)
 	}

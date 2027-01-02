@@ -55,6 +55,8 @@ func do(title Window, what int, text string, number int) bool {
 	case shows:
 		details := call(findWindowEx, w, 0, uintptr(unsafe.Pointer(wide(detailsClassName))), 0)
 		return labelled(w, "STATIC") != 0 || details != 0 && labelled(details, "STATIC") != 0
+	case isWorking:
+		return call(findWindowEx, w, 0, uintptr(unsafe.Pointer(wide("msctls_progress32"))), 0) != 0
 	case isEnabled:
 		b := labelled(w, "BUTTON")
 		return b != 0 && call(isWindowEnabled, b) != 0

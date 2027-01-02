@@ -7,7 +7,7 @@
 
 // A click or key press meant for something else can't agree this soon.
 static const NSTimeInterval PAUSE = 1;
-static const CGFloat WIDTH = 560, MARGIN = 20, NAMES = 140, ROW_GAP = 8, APART = 16, FIELD = 26, BUTTON = 32;
+static const CGFloat WIDTH = 560, MARGIN = 20, NAMES = 140, ROW_GAP = 8, APART = 16, FIELD = 26, BUTTON = 32, BAR = 20, PART_GAP = 12;
 static const CGFloat VALUES = 560 - 3 * 20 - 140;
 static const CGFloat MAX_DETAILS = 480; // so that the whole window fits on a screen with 768 lines
 static const CGFloat BRIEF_DETAILS = 260;
@@ -278,14 +278,29 @@ void hk_ask(uintptr_t id, hk_review *review, int key, int asks_pin, int front) {
 	dispatch_async(dispatch_get_main_queue(), ^{ ask(id, r, key, asks_pin != 0, front != 0); });
 }
 
-void hk_message(uintptr_t id, const char *title, const char *body, const char *button_title, int failed, int front) {
-	NSString *t = text(title), *b = text(body), *close = text(button_title);
+void hk_message(uintptr_t id, const char *title, const char *body, const char *note, const char *button_title, int working, int failed, int front) {
+	NSString *t = text(title), *b = text(body), *n = text(note), *close = text(button_title);
 	dispatch_async(dispatch_get_main_queue(), ^{
-		CGFloat width = 440, height;
-		NSTextField *l = label(b, width - 2 * MARGIN, NO, NO, &height);
-		HKWindow *w = make(id, t, width, height + 3 * MARGIN + BUTTON);
+		CGFloat width = 440, inner = width - 2 * MARGIN, height, below = 0, y = MARGIN;
+		NSTextField *l = label(b, inner, NO, NO, &height), *under = nil;
+		if (n.length > 0)
+			under = label(n, inner, NO, NO, &below);
+		CGFloat all = height + (working ? PART_GAP + BAR : 0) + (under != nil ? PART_GAP + below : 0);
+		HKWindow *w = make(id, t, width, all + 3 * MARGIN + BUTTON);
 		w.isMessage = YES;
-		place(w.window.contentView, l, MARGIN, MARGIN, width - 2 * MARGIN, height);
+		place(w.window.contentView, l, MARGIN, y, inner, height);
+		y += height + PART_GAP;
+		if (working) { // it says that something goes on, not how far it is
+			NSProgressIndicator *bar = [[NSProgressIndicator alloc] initWithFrame:NSZeroRect];
+			bar.style = NSProgressIndicatorStyleBar;
+			bar.indeterminate = YES;
+			place(w.window.contentView, bar, MARGIN, y, inner, BAR);
+			if (!NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion)
+				[bar startAnimation:nil];
+			y += BAR + PART_GAP;
+		}
+		if (under != nil)
+			place(w.window.contentView, under, MARGIN, y, inner, below);
 		CGFloat right = width - MARGIN;
 		w.close = button(w, close, @selector(close:), @"\033", &right);
 		show(w, front != 0);
