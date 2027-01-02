@@ -7,7 +7,7 @@ pkgbase = workfort
 	arch = x86_64
 	arch = aarch64
 	license = Apache-2.0
-	makedepends = go
+	makedepends = go>=2:1.27.5
 	makedepends = nodejs
 	makedepends = pnpm
 	makedepends = pkg-config

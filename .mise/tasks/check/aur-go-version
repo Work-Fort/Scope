@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+#MISE description="Check that aur/PKGBUILD asks for the Go version in go/scope/go.mod"
+#MISE sources=["aur/PKGBUILD", "go/scope/go.mod"]
+set -euo pipefail
+
+# The package builds with GOTOOLCHAIN=local, so an older Go stops at go.mod. Only a
+# versioned makedepends makes AUR helpers update Go first.
+version="$(sed -nE 's/^go[[:space:]]+([^[:space:]]+).*/\1/p' go/scope/go.mod)"
+if [ -z "$version" ]; then
+  echo "aur-go-version: no go version in go/scope/go.mod" >&2
+  exit 1
+fi
+# 2 is the epoch of Arch's go package. Without it every Go package is new enough.
+want="go>=2:${version}"
+
+# shellcheck disable=SC1091
+got="$(source aur/PKGBUILD && printf '%s\n' "${makedepends[@]}" | grep -E '^go([<>=]|$)' || true)"
+if [ "$got" != "$want" ]; then
+  echo "aur-go-version: aur/PKGBUILD makedepends has '${got}', go/scope/go.mod needs '${want}'" >&2
+  echo "Change it in aur/PKGBUILD and in aur/testdata/*.SRCINFO." >&2
+  exit 1
+fi
+echo "aur-go-version: OK ($want)"
