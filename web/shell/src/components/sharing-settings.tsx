@@ -397,19 +397,19 @@ const SharingSettings: Component<{
   );
   /** At most one: ends the use of a device, or shares it with the containers on this computer. */
   const UseButton: Component<{ device: DeviceBridgeDevice }> = (p) => {
-    const button = (text: string, label: string, what: string, run: () => Promise<void>) => (
-      <Button label={label} disabled={busy().includes(p.device.local_id)} onPress={() => void act(p.device, what, run)}>{text}</Button>
+    const button = (text: string, label: string, what: string, run: () => Promise<void>, color?: 'error') => (
+      <Button label={label} color={color} disabled={busy().includes(p.device.local_id)} onPress={() => void act(p.device, what, run)}>{text}</Button>
     );
     return (
       <>
         <Show when={canDisconnect(p.device)}>
-          {button('Disconnect', `Disconnect ${nameOf(p.device)}`, 'disconnect', () => takeBackDevice(p.device.device_id!))}
+          {button('Disconnect', `Disconnect ${nameOf(p.device)}`, 'disconnect', () => takeBackDevice(p.device.device_id!), 'error')}
         </Show>
         <Show when={canShareLocally(p.device)}>
           {button('Share locally', `Share locally: ${nameOf(p.device)}`, 'share', () => shareDeviceLocally(p.device.local_id))}
         </Show>
         <Show when={stopsLocally(p.device)}>
-          {button('Stop local share', `Stop local share: ${nameOf(p.device)}`, 'stop sharing', () => takeBackLocalDevice(p.device.local_id))}
+          {button('Stop local share', `Stop local share: ${nameOf(p.device)}`, 'stop sharing', () => takeBackLocalDevice(p.device.local_id), 'error')}
         </Show>
       </>
     );
