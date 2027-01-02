@@ -11,7 +11,7 @@ if [ "${WORKFORT_TEST_KEY:-}" = 1 ]; then
   keytool -genkeypair -keystore "$WORKFORT_KEYSTORE" -storepass test-only -keypass test-only -alias test \
     -keyalg RSA -keysize 2048 -validity 2 -dname CN=test 2>/dev/null
 fi
-: "${WORKFORT_KEYSTORE:?set it to the upload keystore file (docs/android-play-store.md), or WORKFORT_TEST_KEY=1}"
+: "${WORKFORT_KEYSTORE:?set it to the upload keystore file, or WORKFORT_TEST_KEY=1}"
 : "${WORKFORT_KEYSTORE_PASSWORD:?}" "${WORKFORT_KEY_ALIAS:?}" "${WORKFORT_KEY_PASSWORD:?}"
 # Gradle resolves a relative path from its own project folder.
 WORKFORT_KEYSTORE=$(realpath -e "$WORKFORT_KEYSTORE")

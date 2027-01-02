@@ -11,8 +11,8 @@ later. It talks only to the WorkFort desktop app, over Native Messaging:
     mise run extension:zip     # builds, and makes dist/workfort-chrome-extension.zip
 
 `SCOPE_VERSION=v1.2.3` sets the version in the built manifest; without it, it is the one
-in `package.json`. How releases get into the Chrome Web Store:
-[`chrome-web-store.md`](../../docs/chrome-web-store.md).
+in `package.json`. `chrome-extension-publish.yml` uploads releases to the
+Chrome Web Store.
 
 To try it, open `chrome://extensions`, turn on developer mode, choose **Load
 unpacked** and select `extensions/chrome/dist`.

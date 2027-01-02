@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
-#MISE description="Build the release-candidate APK for Google Play screenshots: the app of the Play bundle, as an APK (docs/play-store-screenshots.md)"
+#MISE description="Build the release-candidate APK for Google Play screenshots: the app of the Play bundle, as an APK"
 set -euo pipefail
 
 : "${SCOPE_VERSION:?set it to the candidate, vX.Y.Z-rc.N}"

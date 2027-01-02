@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # Zips the Chrome co-pilot extension of a release tag and uploads it to the Chrome Web
-# Store. Setup and first upload: docs/chrome-web-store.md.
+# Store. Needs the chrome-publish environment, whose variables the first step checks.
 name: Chrome extension publish
 
 on:
@@ -123,7 +123,7 @@ jobs:
           missing=0
           for name in GCP_WORKLOAD_IDENTITY_PROVIDER CHROME_PUBLISH_SERVICE_ACCOUNT CHROME_PUBLISHER_ID CHROME_EXTENSION_ID; do
             [ -z "${!name}" ] || continue
-            echo "::$level::Missing in the chrome-publish environment: variable $name (docs/chrome-web-store.md)"
+            echo "::$level::Missing in the chrome-publish environment: variable $name"
             missing=1
           done
           if [ "$missing" = 1 ] && [ "$DRY_RUN" != true ]; then
