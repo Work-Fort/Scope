@@ -223,3 +223,29 @@ export function openedLink(this: typeof globalThis): string {
   workfortLinks?.stop();
   return url;
 }
+
+/**
+ * Does the page show nothing? Small pictures don't count, as a page that only leads on often has
+ * a spinner. What can't be looked into counts as something, so that in doubt a page is not empty.
+ */
+export function isEmpty(this: typeof globalThis): boolean {
+  const things = ['INPUT', 'SELECT', 'TEXTAREA', 'BUTTON'];
+  const pictures = ['IMG', 'SVG', 'CANVAS', 'VIDEO', 'IFRAME', 'FRAME', 'OBJECT', 'EMBED', 'FENCEDFRAME'];
+  const visible = (el: Element) => el.checkVisibility({ visibilityProperty: true, opacityProperty: true });
+  const todo: (Element | ShadowRoot)[] = [document.documentElement];
+  for (let n = todo.pop(); n; n = todo.pop()) {
+    const el = n instanceof Element ? n : n.host;
+    const shown = visible(el);
+    if (shown && [...n.childNodes].some((c) => c.nodeType === Node.TEXT_NODE && c.nodeValue?.trim())) return false;
+    if (n instanceof Element) {
+      const tag = n.tagName.toUpperCase();
+      const { width, height } = n.getBoundingClientRect();
+      const closed = tag.includes('-') && !n.shadowRoot && n.childNodes.length === 0;
+      if (shown && things.includes(tag)) return false;
+      if (shown && (closed ? width > 0 && height > 0 : pictures.includes(tag) && width >= 100 && height >= 100)) return false;
+      if (n.shadowRoot) todo.push(n.shadowRoot);
+    }
+    todo.push(...n.children);
+  }
+  return true;
+}

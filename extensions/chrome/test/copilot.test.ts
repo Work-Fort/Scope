@@ -943,6 +943,209 @@ describe('other websites', () => {
   });
 });
 
+describe('an empty page that only leads on', () => {
+  const OTHER = 'https://other.example';
+  const SECRET = `${OTHER}/signin?token=hunter2`;
+  let empty: boolean;
+  let at: number;
+  let entries: { id: number; url: string }[];
+  let debug: ReturnType<typeof vi.spyOn>;
+
+  beforeEach(async () => {
+    debug = vi.spyOn(console, 'debug').mockImplementation(() => {});
+    empty = true;
+    at = 0;
+    entries = [{ id: 10, url: `${SHOP}/cart#top` }];
+    env.page.override = (c, p) => {
+      if (c === 'Page.getNavigationHistory') return { currentIndex: at, entries };
+      if (c === 'Runtime.callFunctionOn' && p.functionDeclaration.startsWith('function isEmpty')) return { result: { value: empty } };
+      if (c === 'Page.navigate') return { loaderId: 'L2' };
+      return undefined;
+    };
+    await shareTab();
+    await startSession();
+    await look();
+  });
+  afterEach(() => debug.mockRestore());
+
+  /** The approved page is there. */
+  const arrive = () => {
+    entries.push({ id: 11, url: `${SHOP}/console` });
+    at = 1;
+    env.page.url = `${SHOP}/console`;
+    env.page.loader = 'L2';
+    event('Page.frameNavigated', { frame: { id: 'MAIN' }, type: 'Navigation' });
+  };
+  /** An agent goes to an approved page, which leads on to another website. */
+  const led = async (method = 'GET') => {
+    act('a', { navigate: { url: `${SHOP}/console` } });
+    await tick();
+    arrive();
+    asks(SECRET, method);
+    await tick();
+    expect(answers('a')[0].error.code).toBe('BROWSER_ERROR_CODE_ORIGIN_APPROVAL_REQUIRED');
+  };
+  const deny = () => say({ decision: { share_id: shareId, block_id: sent('blocked').at(-1).block_id, approved: false } });
+  const back = () => did('Page.navigateToHistoryEntry');
+  const logged = () => debug.mock.calls.map((c: unknown[]) => JSON.parse(c[1] as string));
+  const returned = (type = 'Navigation') => {
+    at = 0;
+    env.page.url = `${SHOP}/cart`;
+    event('Page.frameNavigated', { frame: { id: 'MAIN' }, type });
+  };
+
+  it('is left when the user denies where it leads', async () => {
+    await led();
+    await tick(5000);
+    expect(back()).toEqual([]); // the user still has to decide
+    deny();
+    await tick(500);
+    expect(back()).toEqual([{ entryId: 10 }]);
+    returned('BackForwardCacheRestore');
+    act('b', { snapshot: {} });
+    await tick();
+    expect(answers('b')[0].snapshot.target_origin).toBe(SHOP);
+  });
+
+  it('is left also when it leads on only after the action', async () => {
+    act('a', { navigate: { url: `${SHOP}/console` } });
+    await tick();
+    arrive();
+    event('Page.lifecycleEvent', { frameId: 'MAIN', name: 'DOMContentLoaded', loaderId: 'L2' });
+    await tick(200);
+    expect(answers('a')[0].action_ok).toBeDefined();
+    asks(SECRET);
+    deny();
+    await tick(500);
+    expect(back()).toEqual([{ entryId: 10 }]);
+  });
+
+  it('is not left when the user approves where it leads', async () => {
+    await led();
+    say({ decision: { share_id: shareId, block_id: sent('blocked')[0].block_id, approved: true } });
+    await tick(1000);
+    expect(back()).toEqual([]);
+    expect(did('Page.navigate').at(-1)).toEqual({ url: SECRET });
+  });
+
+  it('stays when it shows something, also if only a moment later', async () => {
+    await led();
+    deny();
+    await tick(150);
+    empty = false;
+    await tick(1000);
+    expect(back()).toEqual([]);
+  });
+
+  it('stays when the tab goes somewhere else meanwhile', async () => {
+    await led();
+    deny();
+    await tick(150);
+    asks(`${SHOP}/other`, 'GET', 'F2');
+    await tick(1000);
+    expect(back()).toEqual([]);
+  });
+
+  it('is left when the session ends before the user decides, and the next session waits for it', async () => {
+    await led();
+    say({ session_end: { share_id: shareId, session_generation: '7' } });
+    await startSession('8');
+    act('b', { snapshot: {} }, '8');
+    await tick(450);
+    expect(back()).toEqual([{ entryId: 10 }]);
+    expect(answers('b')).toEqual([]);
+    returned('BackForwardCacheRestore');
+    await tick();
+    expect(answers('b')[0].snapshot).toBeDefined();
+  });
+
+  it('is left for a page that is not approved, as the tab was there already, but for no other', async () => {
+    entries[0]!.url = `${OTHER}/home#x`;
+    await led();
+    deny();
+    await tick(500);
+    asks(`${OTHER}/home`, 'GET', 'F2');
+    expect(did('Fetch.continueRequest')).toEqual([{ requestId: 'F2' }]);
+    event('Page.frameNavigated', { frame: { id: 'MAIN' }, type: 'Navigation' });
+    asks(`${OTHER}/home`, 'GET', 'F3');
+    expect(did('Fetch.failRequest').at(-1)).toMatchObject({ requestId: 'F3' });
+  });
+
+  it.each(['GET', 'POST'])('is left when the desktop app goes away, before the debugger does (%s)', async (method) => {
+    await led(method);
+    host.onDisconnect.fire();
+    await tick(450);
+    expect(did('Fetch.failRequest')).toHaveLength(1);
+    expect(back()).toEqual([{ entryId: 10 }]);
+    // The browser would hang if the debugger went while it holds the request.
+    expect([...env.attached]).toEqual([1]);
+    asks(`${SHOP}/cart`, 'GET', 'F2');
+    expect(did('Fetch.continueRequest')).toEqual([{ requestId: 'F2' }]);
+    returned();
+    await tick();
+    expect([...env.attached]).toEqual([]);
+  });
+
+  it('does not keep the debugger when the browser does not go back', async () => {
+    await led();
+    host.onDisconnect.fire();
+    await tick(1000);
+    expect([...env.attached]).toEqual([]);
+  });
+
+  it('loads to its end when the action is interrupted after it came', async () => {
+    act('a', { navigate: { url: `${SHOP}/console` } });
+    await tick();
+    arrive();
+    say({ session_end: { share_id: shareId, session_generation: '7' } });
+    await tick(1000);
+    expect(did('Page.stopLoading')).toEqual([]);
+    expect(logged()).toEqual([{ event: 'navigation_interrupted', to: SHOP, committed: true, stopped: false, closed: false }]);
+  });
+
+  it.each([
+    ['keeps the page before it when interrupted before it came', undefined, []],
+    ['is left when it came at the moment when it was stopped', 'L2', [{ entryId: 10 }]],
+  ])('%s', async (_, loaderId, expected) => {
+    const { override } = env.page;
+    let answer = (_: object) => {};
+    env.page.override = (c, p) => {
+      if (c === 'Page.navigate') return new Promise((done) => (answer = done));
+      if (c === 'Page.stopLoading') {
+        if (loaderId) arrive();
+        answer(loaderId ? { loaderId } : { errorText: 'net::ERR_ABORTED' });
+      }
+      return override(c, p);
+    };
+    act('a', { navigate: { url: `${SHOP}/console` } });
+    await tick(100);
+    say({ session_end: { share_id: shareId, session_generation: '7' } });
+    await tick(500);
+    expect(did('Page.stopLoading')).toHaveLength(1);
+    expect(back()).toEqual(expected);
+  });
+
+  it('is logged with origins only', async () => {
+    await led();
+    host.onDisconnect.fire();
+    await tick(1000);
+    expect(logged()).toEqual([
+      { event: 'navigation_blocked', to: OTHER, method: 'GET', held: false, acting: true },
+      { event: 'host_disconnected', session: true },
+      { event: 'block_abandoned', why: 'share_ended', kind: 'NAVIGATION', to: OTHER },
+      { event: 'tab_recovery', why: 'share_ended', from: SHOP, to: SHOP, back: true },
+    ]);
+    expect(JSON.stringify(debug.mock.calls)).not.toMatch(/hunter2|signin|console"|cart/);
+  });
+
+  it('is logged without a user name and password', async () => {
+    asks('https://me:hunter2@other.example/');
+    await tick();
+    expect(logged()[0]).toMatchObject({ event: 'navigation_blocked', to: 'https:' });
+    expect(JSON.stringify(debug.mock.calls)).not.toContain('hunter2');
+  });
+});
+
 describe('every website', () => {
   const OTHER = 'https://other.example';
   const every = { ...policy(), allow_any_origin: true };
