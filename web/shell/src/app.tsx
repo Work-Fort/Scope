@@ -7,6 +7,7 @@ import {
   createSignal,
   onCleanup,
   onSettled,
+  untrack,
   useContext,
 } from 'solid-js';
 import type { JSX } from '@solidjs/web';
@@ -17,6 +18,7 @@ import { fortInRoute, fortLabel, forts, loadForts, openFort, showFort } from './
 import { addBanner, removeBanner } from './stores/banners';
 import { UNENCRYPTED_TEXT, UNENCRYPTED_TITLE, fortUnencrypted } from './lib/unencrypted-fort';
 import { consumePendingRoute, peekPendingRoute } from './lib/mobile';
+import { watchAdvisories } from './lib/advisories';
 import { savedSubRoute, setLocationPersistenceEnabled } from './lib/last-location';
 import { shellStorageSignedIn } from './lib/shell-storage';
 import { listenOpenRoute, navigateDeepLink } from './lib/deep-link';
@@ -142,6 +144,9 @@ const FortShell: Component<{ children?: JSX.Element }> = (props) => {
     // Unless the link was to a ceremony itself.
     restoreCeremony(params.fort);
   });
+
+  // Known problems of installed apps: also while the App Store is never opened.
+  createEffect(() => (shellReady() ? params.fort : ''), (fort) => (fort ? untrack(() => watchAdvisories(fort)) : undefined));
 
   // A tapped notification of another fort: opened at once, as this one may never answer.
   onSettled(() => {

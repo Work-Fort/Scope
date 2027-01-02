@@ -33,6 +33,8 @@ export interface ShellNotification {
   source_channel_uuid?: string;
   /** Sound key the sender asked for (`workfort.common.v1.Notification.sound`); live deliveries only. */
   sound?: string;
+  /** The catalog app it is about; its icon is shown instead of the service's. Notices of the shell only. */
+  app?: { name: string; label: string; icon_url?: string };
   read: boolean;
   created_at: string;
 }
@@ -203,10 +205,37 @@ export function openNotificationPanel(): void { setPanelOpen(true); }
 export function closeNotificationPanel(): void { setPanelOpen(false); }
 export function toggleNotificationPanel(): void { setPanelOpen((open) => !open); }
 
-export const notifications = (): ShellNotification[] => bell().list;
+/**
+ * Notices that the shell itself makes, with negative IDs. They are only in the
+ * bell: the fort's store doesn't know them, and a list loaded from it keeps them.
+ */
+const [notices, setNotices] = createSyncSignal<{
+  list: ShellNotification[];
+  onRead: (id: number) => void;
+}>({ list: [], onRead: () => {} });
+
+/** Replaces the shell's own notices. `onRead` is called for one that was opened or dismissed. */
+export function setShellNotices(list: ShellNotification[], onRead: (id: number) => void): void {
+  if (list.length === 0 && notices().list.length === 0) return;
+  setNotices({ list, onRead });
+}
+const unreadNotices = () => notices().list.filter((n) => !n.read);
+
+/** The shell's unread notices first, then everything by time. */
+export const notifications = (): ShellNotification[] => {
+  const read = notices().list.filter((n) => n.read);
+  const list = [...bell().list];
+  for (const n of read) {
+    const older = list.findIndex((m) => Date.parse(m.created_at) <= Date.parse(n.created_at));
+    list.splice(older < 0 ? list.length : older, 0, n);
+  }
+  return [...unreadNotices(), ...list];
+};
 /** Unread critical notifications, newest first. */
 export const criticalNotifications = (): ShellNotification[] => bell().critical;
-export const unreadCount = (): number => bell().unread;
+export const unreadCount = (): number => bell().unread + unreadNotices().length;
+/** Whether "mark all read" would change anything: critical ones stay unread until each is opened or dismissed. */
+export const canMarkAllRead = (): boolean => bell().unread > bell().critical.length;
 
 /** The fort whose notifications the bell has; null until the shell shows one. */
 let currentBellFort: string | null = null;
@@ -265,6 +294,7 @@ export function applyNotificationsRead(update: NotificationsReadUpdate): void {
 
 /** Mark a single notification read (e.g. when the user clicks it). */
 export function markNotificationRead(id: number): void {
+  if (id < 0) return notices().onRead(id);
   const target = [...bell().critical, ...bell().list].find((n) => n.id === id);
   if (!target || target.read) return;
   applyNotificationsRead({ read_ids: [id] });

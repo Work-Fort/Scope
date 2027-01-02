@@ -21,6 +21,7 @@ import { voidOn } from '../lib/void-events';
 import { shellStorage } from '../lib/shell-storage';
 import { addToast } from '../stores/toasts';
 import AppIcon from './app-icon';
+import { PAUSED_TEXT, PAUSED_TITLE } from './security-check';
 
 interface Props {
   fort: string;
@@ -32,6 +33,8 @@ interface Props {
   /** False for a non-operator, who can't add the running app to the fort. */
   canManage: boolean;
   onClose: () => void;
+  /** Asks the source whether new installs of the app are paused now. Rejects when it can't be asked. */
+  isPaused: () => Promise<boolean>;
   /** Adds the app that runs at `url` to the fort. Rejects with the reason when that fails. */
   onAdd: (app: CatalogApp, url: string) => Promise<void>;
   /** The same for the container that was installed on this computer. */
@@ -131,6 +134,7 @@ const AppInstallDialog: Component<Props> = (props) => {
   const [address, setAddress] = createSignal(`http://${app.name}:${app.container.port}`);
   const [busy, setBusy] = createSignal(false);
   const [failure, setFailure] = createSignal('');
+  const [paused, setPaused] = createSignal(false);
   /** The fields that were left, by key: only these show what is wrong with them. */
   const [touched, setTouched] = createSignal<Record<string, boolean>>({});
 
@@ -234,6 +238,7 @@ const AppInstallDialog: Component<Props> = (props) => {
 
   const goTo = (n: number) => {
     setFailure('');
+    setPaused(false);
     setStep(n);
     setTimeout(() => heading?.focus());
   };
@@ -246,13 +251,20 @@ const AppInstallDialog: Component<Props> = (props) => {
       const mine = { ...saved, ...edited() };
       if (Object.keys(mine).length > 0) saveOidc(fort, mine);
     }
-    goTo(2);
+    // The files of the next step start the app, too.
+    await act(async () => goTo(2), 'Could not install the app');
   }
 
+  /** Does `work` unless new installs are paused, whatever the page showed. */
   async function act(work: () => Promise<void>, fallback: string) {
     setBusy(true);
     setFailure('');
+    setPaused(false);
     try {
+      if (await props.isPaused()) {
+        setPaused(true);
+        return;
+      }
       await work();
     } catch (e) {
       setFailure(message(e, fallback));
@@ -558,6 +570,12 @@ const AppInstallDialog: Component<Props> = (props) => {
             </Show>
           </Show>
 
+          <Show when={paused()}>
+            <void-alert color="error" data-install-paused>
+              <void-alert-title>{PAUSED_TITLE}</void-alert-title>
+              <void-alert-description>{PAUSED_TEXT}</void-alert-description>
+            </void-alert>
+          </Show>
           <Show when={failure()}>
             <void-alert color="error" data-install-error><void-alert-description>{failure()}</void-alert-description></void-alert>
           </Show>
@@ -601,7 +619,7 @@ const AppInstallDialog: Component<Props> = (props) => {
           </Show>
           <Show
             when={step() === steps()}
-            fallback={<Action name="next" filled onPress={() => void next()}>Next</Action>}
+            fallback={<Action name="next" filled disabled={busy()} onPress={() => void next()}>Next</Action>}
           >
             <Show when={props.canManage} fallback={<Action name="done" filled onPress={() => props.onClose()}>Done</Action>}>
               <Action name="add-app" filled disabled={busy()} onPress={() => void add()}>{busy() ? 'Adding…' : 'Add app'}</Action>

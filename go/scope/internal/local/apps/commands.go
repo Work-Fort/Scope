@@ -310,8 +310,14 @@ func (s *Service) installApp(ctx context.Context, spec *AppInstallSpec, inputs A
 		return nil, err
 	}
 	defer unlock()
-	if err := approvedSource(ctx, s.o.HTTP, pylon, token, source); err != nil {
+	catalog, err := approvedSource(ctx, s.o.HTTP, pylon, token, source)
+	if err != nil {
 		return nil, err
+	}
+	if catalog != "" {
+		if err := notPaused(ctx, s.o.HTTP, catalog, spec.Name); err != nil {
+			return nil, err
+		}
 	}
 	m, err := s.manager(ctx)
 	if err != nil {

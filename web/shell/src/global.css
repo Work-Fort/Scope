@@ -1767,6 +1767,11 @@ void-nav-bar {
   background: var(--void-color-bg-elevated);
 }
 
+.notification-item__icon:has(> .app-icon) {
+  border: 0;
+  overflow: hidden;
+}
+
 .notification-item__icon svg {
   width: 16px;
   height: 16px;
@@ -2897,6 +2902,52 @@ void-nav-bar {
 }
 .app-page__values--tags {
   gap: var(--void-space-2);
+}
+/* The security check on an app's page (`security-check.tsx`). */
+.security-check__result {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--void-space-2);
+  color: var(--void-color-text-secondary);
+}
+.security-check__result svg,
+.security-check__sign {
+  flex-shrink: 0;
+}
+.security-check__result--good {
+  color: var(--void-color-success);
+}
+.security-check__result--bad,
+.security-check__sign {
+  color: var(--void-color-error);
+}
+.security-check__result--warn,
+.security-check__sign--small {
+  color: var(--void-color-caution);
+}
+.security-check__list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-block-start: 1px solid var(--void-color-border);
+}
+.security-check__list > li {
+  display: flex;
+  gap: var(--void-space-4);
+  padding-block: var(--void-space-4);
+  border-block-end: 1px solid var(--void-color-border);
+}
+.security-check__finding {
+  display: grid;
+  gap: var(--void-space-1);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.security-check__finding strong {
+  font-weight: var(--void-weight-medium);
+}
+.security-check__where {
+  color: var(--void-color-text-secondary);
 }
 
 @media (max-width: 48rem) {

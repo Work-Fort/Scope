@@ -1,6 +1,6 @@
 import { Show, For, type Component } from 'solid-js';
 import {
-  criticalNotifications,
+  canMarkAllRead,
   notifications,
   unreadCount,
   markAllRead,
@@ -22,6 +22,7 @@ import { notificationRoute } from '../lib/deep-link';
 import { formatHostDate, isSameHostDay } from '../lib/time-zone';
 import { useOpenNotification } from '../lib/open-notification';
 import { voidOn } from '../lib/void-events';
+import AppIcon from './app-icon';
 import ServiceIcon from './service-icon';
 
 /** The time today, else the date; empty when the sender gave none that can be read. */
@@ -39,7 +40,9 @@ const NotificationContent: Component<{ notification: ShellNotification }> = (pro
   return (
     <>
       <span class="notification-item__icon">
-        <ServiceIcon service={service() ?? {}} />
+        <Show when={props.notification.app} fallback={<ServiceIcon service={service() ?? {}} />}>
+          {(app) => <AppIcon name={app().name} label={app().label} src={app().icon_url} size={32} />}
+        </Show>
       </span>
       <span class="notification-item__text">
         <span class="notification-item__title">{props.notification.title}</span>
@@ -78,9 +81,6 @@ const NotificationBell: Component = () => {
     }
     closeNotificationPanel();
   };
-
-  // Critical ones stay unread until each is opened or dismissed.
-  const canMarkAll = () => unreadCount() > criticalNotifications().length;
 
   const handleSettings = () => {
     closeNotificationPanel();
@@ -147,7 +147,7 @@ const NotificationBell: Component = () => {
             )}
           </Show>
           <span class="notification-dropdown__actions">
-            <Show when={canMarkAll()}>
+            <Show when={canMarkAllRead()}>
               <void-button size="sm" variant="outline" data-action="mark-all-read" ref={voidOn('void-button', 'void-click', () => markAllRead())}>
                 Mark all read
               </void-button>
