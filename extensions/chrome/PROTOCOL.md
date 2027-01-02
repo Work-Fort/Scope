@@ -127,8 +127,11 @@ share can have several sessions, one after the other.
 - The host makes the generations: each greater than all before it, also after a
   restart. The extension ignores a `session_start` that isn't greater than the last
   one of the share, and any message with another `share_id`.
-- `session_start` ends the session before it, without answers. Nothing is replayed, and
-  `element_ref`s of the old session are gone.
+- `session_start` ends the session before it, without answers. Nothing is replayed.
+- `element_ref`s outlast a session, as each command of `scope-browser` is one of its own.
+  They are gone when the page loads another document, when the share ends, and when a
+  session starts with another `agent_name` than the one before. Without an `agent_name`
+  the agent counts as another one each time.
 - Requests that arrive without a session get no answer. The host has been told already,
   or has ended the session itself.
 - `target_origin` of `session_ready` goes into the agent's `BrowserBridgeHello`. The

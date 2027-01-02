@@ -373,7 +373,7 @@ export class Copilot {
     );
     share.session = session;
     share.agent = m.agentName;
-    share.tab.allow(m.policy, true);
+    share.tab.begin(m.policy, m.agentName);
     this.show();
     const origin = await share.tab.origin();
     if (share.session === session && !session.ended && this.share === share) {

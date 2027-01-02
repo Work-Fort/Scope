@@ -151,8 +151,10 @@ func proveCLI(b bench) {
 	}
 
 	c.run("", "select", "--ref", c.ref("Layers"), "--value", "4")
-	c.run("", "type", "--ref", c.ref("Quantity"), "--text", "1")
-	c.run("", "type", "--ref", c.ref("Quantity"), "--text", "0") // after what is there
+	// Each command is a stream of its own, and a ref is good for all of them.
+	quantity := c.ref("Quantity")
+	c.run("", "type", "--ref", quantity, "--text", "1")
+	c.run("", "type", "--ref", quantity, "--text", "0") // after what is there
 	c.run("", "scroll", "--dy", "10")
 	c.run("USAGE", "upload", "--ref", c.ref("Gerber"), "--file-id", path)
 	c.run("FILE_NOT_APPROVED", "upload", "--ref", c.ref("Gerber"), "--file-id", "bfile_unknown")
@@ -171,6 +173,9 @@ func proveCLI(b bench) {
 		b.t.Fatal(err)
 	}
 	c.run("", "wait", "--timeout", "10s", "--text", "payment page /checkout")
+	if out := c.run("INVALID_REQUEST", "click", "--ref", quantity); !out.Error.NotExecuted { // of the page before
+		b.t.Errorf("got %+v", out)
+	}
 	for _, args := range [][]string{nil, {"--max-width", "200", "--max-height", "100"}} {
 		out := c.run("", append([]string{"screenshot", "--output", picture}, args...)...)
 		f, err := os.Open(picture)
