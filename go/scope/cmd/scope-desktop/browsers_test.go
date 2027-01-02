@@ -830,6 +830,53 @@ func TestABlockThatCrossesWithAnApproval(t *testing.T) {
 	}
 }
 
+// The extension has a connection for each tab, and with it a host.
+func TestSeveralSharedTabsOfOneBrowser(t *testing.T) {
+	b := runningApp(t)
+	ids := func(want int) map[string]string {
+		t.Helper()
+		var byTitle map[string]string
+		for range 500 {
+			byTitle = map[string]string{}
+			for _, d := range b.tabs.list() {
+				byTitle[d.PageTitle] = strings.TrimPrefix(d.LocalID, devicebridge.BrowserLocalID(""))
+			}
+			if _, untold := byTitle[""]; !untold && len(byTitle) == want {
+				return byTitle
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatalf("%v, want %d tabs", byTitle, want)
+		return nil
+	}
+	tabs := map[string]*chrome{}
+	for _, title := range []string{"one", "two", "three"} {
+		x := newChrome(t)
+		x.say(&nativemessaging.ExtensionHello{ProtocolVersion: 1, ExtensionVersion: "0.1.0+tab_title"})
+		hears[*nativemessaging.HostHello](x)
+		hears[*nativemessaging.TabTitleWanted](x)
+		x.say(&nativemessaging.Share{ShareID: title, TargetOrigin: shop})
+		x.say(&nativemessaging.TabTitle{ShareID: title, Title: title, Origin: shop})
+		tabs[title] = x
+	}
+	all := ids(3)
+	// The user stops one in the app, and another in the popup.
+	if err := b.tabs.Stop(all["one"]); err != nil {
+		t.Error(err)
+	}
+	if e := hears[*nativemessaging.ShareEnd](tabs["one"]); e.ShareID != "one" {
+		t.Errorf("%+v", e)
+	}
+	if left := ids(2); left["two"] != all["two"] || left["three"] != all["three"] {
+		t.Errorf("%v, before %v", left, all)
+	}
+	tabs["two"].say(&nativemessaging.ShareEnded{ShareID: "two", Reason: nativemessaging.UserStopped})
+	if left := ids(1); left["three"] != all["three"] {
+		t.Errorf("%v, before %v", left, all)
+	}
+	tabs["three"].quiet()
+}
+
 func TestHowASharedTabEnds(t *testing.T) {
 	for name, x := range map[string]struct {
 		end  func(x *chrome, b *browsers, id string, generation uint64)
