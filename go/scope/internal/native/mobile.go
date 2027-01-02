@@ -16,7 +16,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Work-Fort/Scope/go/scope/internal/domain"
 	"github.com/Work-Fort/Scope/go/scope/internal/host"
+	"github.com/Work-Fort/Scope/go/scope/internal/presence"
 )
 
 // androidCommands are what the page may ask of the Android app. None approves,
@@ -33,17 +35,50 @@ var androidCommands = []string{
 // Android is the Go side of the Android app: one private host for as long as the
 // process runs. cmd/scope-android connects it to Kotlin.
 type Android struct {
-	// App asks Kotlin: a page's command, or one of open_url and auth_changed.
+	// App asks Kotlin: a page's command, or one of open_url, auth_changed and client_info.
 	App func(method string, args []byte) ([]byte, error)
 
 	starting sync.Mutex
 	ready    chan struct{} // closed once host is set
 	host     *host.Host
+	presence *presence.Reporter
 	keys     hardwareKeys
 }
 
 func NewAndroid(app func(method string, args []byte) ([]byte, error)) *Android {
-	return &Android{App: app, ready: make(chan struct{})}
+	a := &Android{App: app, ready: make(chan struct{})}
+	a.presence = presence.New(func() presence.Host { return a.host }, a.client)
+	return a
+}
+
+// client asks Kotlin about the app. Not a command of the page.
+func (a *Android) client(context.Context) (domain.Client, error) {
+	out, err := a.App("client_info", []byte("{}"))
+	if err != nil {
+		return domain.Client{}, err
+	}
+	var in struct {
+		Version   string `json:"version"`
+		OSVersion string `json:"os_version"`
+		Channel   string `json:"install_channel"`
+		// Currency is up_to_date, update_available or unknown.
+		Currency  string `json:"currency"`
+		CheckedAt int64  `json:"checked_at"` // Unix milliseconds; 0: never
+	}
+	if err := json.Unmarshal(out, &in); err != nil || in.Version == "" {
+		return domain.Client{}, errors.New("the app gave no answer")
+	}
+	c := domain.Client{Platform: "android", Version: in.Version, OSVersion: in.OSVersion, Channel: in.Channel}
+	switch in.Currency {
+	case "up_to_date":
+		c.Currency = domain.UpToDate
+	case "update_available":
+		c.Currency = domain.UpdateAvailable
+	}
+	if in.CheckedAt > 0 {
+		c.CheckedAt = time.UnixMilli(in.CheckedAt)
+	}
+	return c, nil
 }
 
 // AndroidConfig is what Kotlin starts the host with.
@@ -85,13 +120,14 @@ func (a *Android) Start(ctx context.Context, c AndroidConfig) error {
 		},
 		AuthChanged: func() { a.App("auth_changed", []byte("{}")) },
 		// Notifications carry the names of the forts.
-		FortsChanged: func() { go a.App("auth_changed", []byte("{}")) },
+		FortsChanged: func() { a.presence.Wake(); go a.App("auth_changed", []byte("{}")) },
 	})
 	if err != nil {
 		return err
 	}
 	a.host = h
 	close(a.ready)
+	go a.presence.Run(ctx)
 	return nil
 }
 

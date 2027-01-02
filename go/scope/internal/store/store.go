@@ -6,8 +6,10 @@ package store
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
 	"embed"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -38,6 +40,9 @@ const shellPreferences = "CREATE TABLE IF NOT EXISTS shell_preferences (key TEXT
 const appForts = `CREATE TABLE IF NOT EXISTS app_forts (name TEXT PRIMARY KEY, label TEXT NOT NULL DEFAULT '',
 	pylon TEXT NOT NULL DEFAULT '', active BOOLEAN NOT NULL DEFAULT FALSE)`
 
+// appClient has one row at most: see domain.Store.ClientID.
+const appClient = "CREATE TABLE IF NOT EXISTS app_client (one INTEGER PRIMARY KEY CHECK (one = 1), client_id TEXT NOT NULL)"
+
 // DB is a domain.Store. Its SQL is written once, with numbered parameters
 // (?1), which Postgres spells $1.
 type DB struct {
@@ -65,7 +70,7 @@ func Open(ctx context.Context, address string) (*DB, error) {
 		}
 		err = s.migrateSQLite(ctx)
 	}
-	for _, table := range []string{shellPreferences, appForts, outboxItems, outboxEpochs} {
+	for _, table := range []string{shellPreferences, appForts, outboxItems, outboxEpochs, appClient} {
 		if err == nil {
 			_, err = s.db.ExecContext(ctx, table)
 		}
@@ -699,4 +704,17 @@ func (s *DB) UpdateShellPreferences(ctx context.Context, changes map[string]*str
 		}
 		return nil
 	}))
+}
+
+func (s *DB) ClientID(ctx context.Context) (string, error) {
+	random := make([]byte, 16)
+	rand.Read(random) // never fails
+	// The first one stays, whoever else asks at the same time.
+	if _, err := s.exec(ctx, "INSERT INTO app_client (one, client_id) VALUES (1, ?1) ON CONFLICT (one) DO NOTHING",
+		base64.RawURLEncoding.EncodeToString(random)); err != nil {
+		return "", err
+	}
+	var id string
+	err := s.db.QueryRowContext(ctx, "SELECT client_id FROM app_client").Scan(&id)
+	return id, dbErr(err)
 }

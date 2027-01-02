@@ -81,6 +81,9 @@ type Fort struct {
 	// Notices: see notices.go.
 	Notices Notices
 
+	// Sentinel: see sentinel.go.
+	Sentinel Sentinel
+
 	// Previews: see preview.go.
 	Previews Previews
 
@@ -140,18 +143,22 @@ func New(t *testing.T) *Fort {
 	})
 	mux.HandleFunc("GET /api/services", func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
-		origins, audience, keys := f.origins, f.Audience, f.JWKSURL
+		origins, audience, keys, sentinel := f.origins, f.Audience, f.JWKSURL, f.Sentinel.On
 		f.mu.Unlock()
 		var ceremony []any
 		for i, o := range origins {
 			ceremony = append(ceremony, map[string]any{"id": fmt.Sprint("keys-", i), "origin": o, "rp_id": strings.TrimPrefix(o, "https://"), "revision": "7"})
 		}
-		answer := map[string]any{"preview_origin_pattern": f.Previews.pattern(), "ceremony_origins": ceremony, "services": []any{
+		services := []any{
 			map[string]any{"name": "sharkfin", "label": "Sharkfin", "route": "/chat", "base_url": f.URL + "/sf", "ui": true, "connected": true,
 				"notification_path": "/api/v1/notifications/subscribe"},
 			map[string]any{"name": "admin-only", "label": "Admin", "route": "/a", "base_url": f.URL + "/sf", "connected": true, "admin_only": true},
 			map[string]any{"name": "hosted", "label": "Hosted", "route": "/h", "base_url": f.URL + "/sf", "connected": true, "project_id": "prj_1"},
-		}}
+		}
+		if sentinel {
+			services = append(services, map[string]any{"name": "sentinel", "label": "Devices", "route": "/sentinel", "base_url": f.URL + "/sentinel", "connected": true})
+		}
+		answer := map[string]any{"preview_origin_pattern": f.Previews.pattern(), "ceremony_origins": ceremony, "services": services}
 		if audience != "" {
 			answer["oidc_audience"] = audience
 		}
@@ -165,6 +172,7 @@ func New(t *testing.T) *Fort {
 	})
 	f.Notices.routes(mux)
 	f.Previews.routes(mux)
+	mux.HandleFunc("/sentinel/", f.sentinel)
 	mux.HandleFunc("GET /api/theme", func(w http.ResponseWriter, r *http.Request) {
 		send(w, map[string]any{"theme": "reef"})
 	})

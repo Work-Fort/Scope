@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/Work-Fort/Scope/go/scope/internal/desktop/internal/kit"
+	"github.com/Work-Fort/Scope/go/scope/internal/domain"
 )
 
 const (
@@ -51,6 +52,8 @@ type Options struct {
 	RestartEntry func(show bool)
 	// Visible: the main window isn't hidden in the tray.
 	Visible func() bool
+	// Checked is called after every check; nil is fine.
+	Checked func()
 	// Quit ends WorkFort, whose last act is then Relaunch: see Restarting.
 	Quit func()
 	// URL and Client are for tests; "" and nil: GitHub, over the default transport.
@@ -172,7 +175,8 @@ func sleep(ctx context.Context, d time.Duration) bool {
 	}
 }
 
-func platform() string {
+// Platform is linux, macos or windows.
+func Platform() string {
 	if runtime.GOOS == "darwin" {
 		return "macos"
 	}
@@ -186,7 +190,7 @@ func (u *Updater) State() State {
 	}
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	s := State{CurrentVersion: display(u.o.Version), Platform: platform(), Latest: u.latest, UpdateCommand: command,
+	s := State{CurrentVersion: display(u.o.Version), Platform: Platform(), Latest: u.latest, UpdateCommand: command,
 		DismissedVersion: u.saved.DismissedVersion, Checking: u.checking, LastCheckedAt: u.saved.LastCheckedAt}
 	if u.why != "" {
 		why := u.why
@@ -245,7 +249,28 @@ func (u *Updater) check(ctx context.Context) State {
 		}
 	}
 	u.mu.Unlock()
+	if u.o.Checked != nil {
+		u.o.Checked()
+	}
 	return u.publish()
+}
+
+// Currency is what the last check said, and when one last worked. State.UpdateAvailable is
+// false when nothing is known, too: this tells the two apart.
+func (u *Updater) Currency() (c domain.Currency, checked time.Time) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if at := u.saved.LastCheckedAt; at != nil {
+		checked = time.UnixMilli(*at)
+	}
+	switch {
+	// The latest release isn't kept over a restart; the time of the check is.
+	case u.latest == nil || u.why != "" || isDev(u.o.Version):
+		return domain.CurrencyUnknown, checked
+	case isNewer(u.latest.Version, u.o.Version):
+		return domain.UpdateAvailable, checked
+	}
+	return domain.UpToDate, checked
 }
 
 // dismiss hides the card for a version; for one that isn't, the latest release.

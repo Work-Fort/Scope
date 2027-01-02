@@ -29,6 +29,10 @@ import (
 // sees an update.
 var version = "dev"
 
+// channel is where the user got this program, as its package's build says: aur, dmg, exe or
+// tarball (-ldflags "-X main.channel=…"). "": not known.
+var channel string
+
 // The main thread is the windows'.
 func init() { runtime.LockOSThread() }
 

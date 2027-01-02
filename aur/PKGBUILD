@@ -79,7 +79,7 @@ build() {
     ./.mise/tasks/build/go-web
 
     local flags=(-trimpath -buildmode=pie -mod=readonly
-        -ldflags "-linkmode=external -X main.version=v${pkgver}")
+        -ldflags "-linkmode=external -X main.version=v${pkgver} -X main.channel=aur")
     export CGO_CPPFLAGS="${CPPFLAGS}" CGO_CFLAGS="${CFLAGS}" CGO_LDFLAGS="${LDFLAGS}"
     # cgo is a must for the sudo approval service: it looks up accounts through the
     # system (NSS), and without cgo it refuses to look any up.

@@ -44,6 +44,19 @@ object StoreUpdate {
         StoreUpdateState(supported = true, error = error).json()
     }
 
+    /** Waits for Google Play, so not on the main thread. Without an answer it is unknown. */
+    fun currency(context: Context): StoreCurrency = try {
+        val info = ask(context)
+        when {
+            state(info).available -> StoreCurrency.UPDATE_AVAILABLE
+            info.updateAvailability() == UpdateAvailability.UPDATE_NOT_AVAILABLE -> StoreCurrency.UP_TO_DATE
+            else -> StoreCurrency.UNKNOWN
+        }
+    } catch (e: Exception) {
+        Log.w(TAG, "not checked: ${reason(e)}")
+        StoreCurrency.UNKNOWN
+    }
+
     /**
      * Restarts into a downloaded update, or opens Google Play's own sheet for it. [listing] is the
      * user's wish for the app's page in the store, which is also what everything else falls back to.

@@ -87,6 +87,7 @@
     {"file": "go/scope/internal/passport/passport.go", "call": "SignOut: .Do(req)", "none": "The sign-in service's own fixed protocol, like OpenID Connect (#workfort#3332)."},
     {"file": "go/scope/internal/passport/passport.go", "call": "Token: .ask(ctx, signIn+\"/v1/token\", cookie)", "none": "The sign-in service's own fixed protocol, like OpenID Connect (#workfort#3332)."},
     {"file": "go/scope/internal/printerbridge/line.go", "call": "connect: .Dial(ctx, l.p.Fort)", "types": ["PrinterHello@go/scope/internal/wire/printers.go", "PrinterLink@go/scope/internal/wire/printers.go", "PrinterTelemetry@go/scope/internal/wire/printers.go", "PrinterReply@go/scope/internal/wire/printers.go", "PrinterFrame@go/scope/internal/wire/printers.go", "PrinterCommand@go/scope/internal/wire/printers.go"]},
+    {"file": "go/scope/internal/presence/presence.go", "call": "tell: .CallFort(ctx, fort, service)", "types": ["ReportConnectedClientRequest@go/scope/internal/wire/presence.go"]},
     {"file": "go/scope/internal/providersignin/openai.go", "call": "do: .Do(r)", "none": "The provider's own sign-in."},
     {"file": "go/scope/internal/providersignin/providersignin.go", "call": "open: .call(ctx, http.MethodGet, h.path)", "types": ["SignInStatus@go/scope/internal/wire/signin.go", "SignInRequest@go/scope/internal/wire/signin.go"]},
     {"file": "go/scope/internal/providersignin/providersignin.go", "call": "deliver: .call(ctx, http.MethodPost, h.path+\"/sealed\")", "types": ["SealedSignIn@go/scope/internal/wire/signin.go"]},

@@ -5,6 +5,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/base64"
 	"errors"
 	"os"
 	"path/filepath"
@@ -70,6 +71,17 @@ func contract(t *testing.T, address string) {
 	check("v's shell preferences", must(v.ShellPreferences(ctx)), map[string]string{"wf-theme": "dark"})
 	check("u's in another fort", must(elsewhere.ShellPreferences(ctx)), map[string]string{})
 	check("the app's user's after theirs", must(db.ShellPreferences(ctx)), map[string]string{"wf-theme": "light"})
+
+	client := must(db.ClientID(ctx))
+	if raw, err := base64.RawURLEncoding.DecodeString(client); err != nil || len(raw) != 16 {
+		t.Errorf("client ID %q", client)
+	}
+	check("the client ID stays", must(db.ClientID(ctx)), client)
+	db.Close()
+	db = must(Open(ctx, address))
+	if address != ":memory:" {
+		check("the client ID after a restart", must(db.ClientID(ctx)), client)
+	}
 
 	fort := domain.Fort{Name: "a", Local: true, Pylon: ptr("https://p"), Services: []domain.ServiceConfig{{URL: "http://s1"}, {URL: "http://s2"}}}
 	ok(db.UpsertFort(ctx, fort))
