@@ -1,0 +1,84 @@
+.shells-window {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+.shells-window__header {
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  gap: var(--void-space-1);
+  padding: var(--void-space-4) var(--void-space-6);
+}
+
+.shells-window h1,
+.shells-window p {
+  margin: 0;
+}
+
+.shells-window h1 {
+  font-size: var(--void-text-lg);
+  font-weight: var(--void-weight-semibold);
+  overflow-wrap: anywhere;
+}
+
+.shells-window__fort {
+  color: var(--void-color-text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.shells-window__body {
+  flex: 1 1 0;
+  min-block-size: 0;
+  padding: 0 var(--void-space-6);
+}
+
+/* The lists of the other task scroll by themselves. */
+.shells-window__body.shell-page {
+  overflow-y: auto;
+  padding-block-end: var(--void-space-4);
+}
+
+.shells-window__body.shell-page > * {
+  flex-shrink: 0;
+}
+
+.shells-window__names {
+  overflow-wrap: anywhere;
+}
+
+.shells-window__failed {
+  color: var(--void-color-error);
+}
+
+.shells-window__failed:empty {
+  display: none;
+}
+
+.shells-window__footer {
+  display: flex;
+  flex-shrink: 0;
+  gap: var(--void-space-2);
+  padding: var(--void-space-3) var(--void-space-6);
+  border-block-start: var(--void-rule-between);
+}
+
+.shells-window__footer:not(.who-dialog__actions) {
+  justify-content: flex-end;
+}
+
+/* As narrow as a phone: room for a finger. The window for the account isn't much wider by itself. */
+@media (max-width: 30rem) {
+  .shells-window {
+    --void-button-height: max(44px, 2.75rem);
+    --void-control-height: max(44px, 2.75rem);
+    --void-tabs-height: max(48px, 3rem);
+  }
+
+  .shells-window__header,
+  .shells-window__body,
+  .shells-window__footer {
+    padding-inline: var(--void-space-4);
+  }
+}

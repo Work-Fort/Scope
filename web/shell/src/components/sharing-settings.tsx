@@ -10,7 +10,7 @@ import { For, Show, createEffect, createMemo, createSignal, onSettled, type Comp
 import { Portal, type JSX } from '@solidjs/web';
 import { Banner, Button, MenuAction, MoreActions, Search } from '../access/parts';
 import { websites } from '../lib/browser-summary';
-import { grantsSummary, knowsGrantee, learnNames, loadGrants, type Grantee } from '../lib/device-grants';
+import { granteeKey, grantsSummary, knowsGrantee, learnNames, loadGrants, type Grantee } from '../lib/device-grants';
 import {
   filterBy, holderName, inUse, isBrowser, isSerial, isShell, isTab, knowsHolder, loadAgents, nameOf, phoneCaption, sharesLocally,
 } from '../lib/lending';
@@ -44,7 +44,7 @@ import { DeviceAccessDialog, reason, type Loaded } from './device-access';
 import SettingsGroup from './settings-group';
 import { Chevron, Icon } from './sharing-icon';
 import { createPrinters, printerActions, PrinterIcon, PrinterList, PrinterPage, printersState, PRINTERS_TITLE } from './sharing-printers';
-import { ACCOUNT_TITLE, createShells } from './sharing-shells';
+import { createShells } from './sharing-shells';
 
 export const canShare = (): boolean => isDesktopApp() && hostHas('get_device_bridge_status');
 
@@ -191,7 +191,14 @@ const SharingSettings: Component<{
    */
   const canEdit = (d: DeviceBridgeDevice) => isOn(d) && !elsewhere() && signedIn() && (!d.session_only || !!d.device_id);
   const [grants, setGrants] = createSignal<Record<string, Loaded<Grantee[]>>>({});
-  const grantsKey = (d: DeviceBridgeDevice) => `${d.local_id} ${d.session_only ? d.device_id : ''}`;
+  /** Of a shell, the list is read again once the app's window has changed it. */
+  const grantsKey = (d: DeviceBridgeDevice) => [d.local_id, d.session_only ? d.device_id : '', ...(d.recipients ?? []).map(granteeKey)].join(' ');
+  /** The app lets only those into a shell that the user allowed in its window, whoever else Hive has. */
+  const usedBy = (d: DeviceBridgeDevice, all: Grantee[]) => {
+    if (!isShell(d)) return all;
+    const may = new Set(d.recipients?.map(granteeKey));
+    return all.filter((g) => may.has(granteeKey(g)));
+  };
   /** Newer answers win, also over a slower read from before. */
   const reads = new Map<string, number>();
   function showGrants(key: string, value: Grantee[]) {
@@ -233,13 +240,15 @@ const SharingSettings: Component<{
   const who = (d: DeviceBridgeDevice): string => {
     named();
     const g = grants()[grantsKey(d)];
-    return !g || g.state === 'loading' ? 'Loading…' : g.state === 'failed' ? 'Could not load the list.' : grantsSummary(g.value);
+    return !g || g.state === 'loading' ? 'Loading…' : g.state === 'failed' ? 'Could not load the list.' : grantsSummary(usedBy(d, g.value));
   };
   const whyNot = (d: DeviceBridgeDevice) => { const g = grants()[grantsKey(d)]; return canEdit(d) && g?.state === 'failed' ? g.message : undefined; };
 
   const edited = () => { const d = deviceOf(editing()); return d && canEdit(d) ? d : undefined; };
   // The dialog closes with the share or the device, and doesn't come back with it.
   createEffect(() => !edited(), (gone) => { if (gone) setEditing(null); });
+
+  const edit = (d: DeviceBridgeDevice) => { if (isShell(d)) shells.edit(d.local_id); else setEditing(d.local_id); };
 
   // --- Opening ---
 
@@ -254,7 +263,6 @@ const SharingSettings: Component<{
     setWanted(null);
     setInside(false);
     setPage(null);
-    shells.close();
   });
   createEffect(() => [props.open, props.request] as const, ([open, request]) => {
     if (!open || !request) return;
@@ -263,7 +271,7 @@ const SharingSettings: Component<{
   });
   // A tab can be shared before the app lists it, and listed before the fort knows it.
   createEffect(
-    () => { const d = props.active && deviceOf(wanted()?.device ?? null); return d && { id: d.local_id, list: listOf(d), ready: canEdit(d) }; },
+    () => { const d = props.active && deviceOf(wanted()?.device ?? null); return d && { id: d.local_id, list: listOf(d), ready: canEdit(d), device: d }; },
     (d) => {
       if (!d || !waiting) return;
       setKind(d.list === 'tab' ? 'browser' : d.list);
@@ -272,7 +280,7 @@ const SharingSettings: Component<{
       setPage(d.id);
       if (!d.ready) return;
       waiting = false;
-      setEditing(d.id);
+      edit(d.device);
     },
   );
 
@@ -332,7 +340,7 @@ const SharingSettings: Component<{
   }
   const changeKind = (k: Kind, on: boolean) => change((s) => ({ ...s, [SWITCH[k]]: on }), () => setDeviceKindEnabled(k, on));
   const shells = createShells({
-    state: () => status()?.shells, narrow, setStatus, turn: (on) => changeKind('shell', on),
+    state: () => status()?.shells, narrow, setStatus, turnOff: () => changeKind('shell', false),
   });
   const changeDevice = (id: string, on: boolean) =>
     change(
@@ -407,8 +415,9 @@ const SharingSettings: Component<{
   );
   const DeviceSwitch: Component<{ device: DeviceBridgeDevice }> = (p) => (
     <void-switch
-      size="sm" aria-label={`Share ${nameOf(p.device)} with the Fort`} prop:checked={p.device.enabled}
-      ref={voidOn('void-switch', 'void-change', (e) => void changeDevice(p.device.local_id, e.detail.checked))}
+      size="sm" aria-label={`Share ${nameOf(p.device)} with the Fort`} prop:checked={p.device.enabled || (isShell(p.device) && shells.turning(p.device.local_id))}
+      ref={voidOn('void-switch', 'void-change', (e) =>
+        void (e.detail.checked && isShell(p.device) ? shells.turnOn(p.device.local_id) : changeDevice(p.device.local_id, e.detail.checked)))}
     />
   );
   /** At most one: ends the use of a device, or shares it with the containers on this computer. */
@@ -453,7 +462,7 @@ const SharingSettings: Component<{
         <div role="cell">
           <Show
             when={whyNot(p.device)}
-            fallback={<Button label={`Edit who can use ${nameOf(p.device)}`} onPress={() => setEditing(p.device.local_id)}>Edit…</Button>}
+            fallback={<Button label={`Edit who can use ${nameOf(p.device)}`} onPress={() => edit(p.device)}>Edit…</Button>}
           >
             <Button label={`Try again: ${nameOf(p.device)}`} onPress={() => retry(p.device)}>Try again</Button>
           </Show>
@@ -687,7 +696,7 @@ const SharingSettings: Component<{
               <void-row-text>
                 <Show
                   when={whyNot(p.device)}
-                  fallback={<button type="button" onClick={() => setEditing(p.device.local_id)}>Who can use it</button>}
+                  fallback={<button type="button" onClick={() => edit(p.device)}>Who can use it</button>}
                 >
                   <span>Who can use it</span>
                 </Show>
@@ -721,27 +730,24 @@ const SharingSettings: Component<{
   );
   const Narrow: Component = () => (
     <div class="sharing sharing--narrow">
-      <Show when={!shells.choosing()} fallback={<shells.Page />}>
-        <Show when={inside()} fallback={<KindCards />}>
-          <Show
-            when={kind() === 'printer'}
-            fallback={
-              <Show when={deviceOf(page())} fallback={<For each={shownKind()}>{(k) => <KindPage kind={k} />}</For>}>
-                {(d) => <DevicePage device={d()} />}
-              </Show>
-            }
-          >
-            <Show when={printerOf(page())} fallback={<Printers />}>{(p) => <PrinterPage printer={p()} printers={printers} />}</Show>
-          </Show>
+      <Show when={inside()} fallback={<KindCards />}>
+        <Show
+          when={kind() === 'printer'}
+          fallback={
+            <Show when={deviceOf(page())} fallback={<For each={shownKind()}>{(k) => <KindPage kind={k} />}</For>}>
+              {(d) => <DevicePage device={d()} />}
+            </Show>
+          }
+        >
+          <Show when={printerOf(page())} fallback={<Printers />}>{(p) => <PrinterPage printer={p()} printers={printers} />}</Show>
         </Show>
       </Show>
     </div>
   );
 
   createEffect(
-    (): { title: string; account?: boolean; device?: DeviceBridgeDevice; printer?: Printer } | null => {
+    (): { title: string; device?: DeviceBridgeDevice; printer?: Printer } | null => {
       if (!narrow() || !inside() || !status()) return null;
-      if (shells.choosing()) return { title: ACCOUNT_TITLE, account: true };
       const k = kind();
       if (k === 'printer') {
         const printer = printerOf(page());
@@ -755,7 +761,7 @@ const SharingSettings: Component<{
       const printer = p?.printer;
       props.onPage?.(p && {
         title: p.title,
-        back: () => { waiting = false; if (p.account) shells.close(); else if (device || printer) setPage(null); else setInside(false); },
+        back: () => { waiting = false; if (device || printer) setPage(null); else setInside(false); },
         remove: device && canRemove(device) ? () => askToRemove(device) : undefined,
         actions: printer && printerActions(printer, printers),
       });
@@ -770,7 +776,6 @@ const SharingSettings: Component<{
           <DeviceAccessDialog device={d()} onLoaded={(value) => showGrants(grantsKey(d()), value)} onClose={() => setEditing(null)} />
         )}
       </Show>
-      <shells.Windows />
       <Show when={printers.all()}><printers.Dialog /></Show>
       <Show when={hostHas(REMOVE_BROWSER)}>
         <Portal>

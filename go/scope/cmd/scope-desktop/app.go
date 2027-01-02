@@ -77,6 +77,7 @@ type app struct {
 	review     review
 	newBrowser newBrowser
 	printers   printers
+	shells     shellWindow
 	request    browserRequest
 	fileShare  fileShare
 
@@ -91,7 +92,8 @@ type app struct {
 func (a *app) route(commands []string, f invoke) {
 	for _, c := range commands {
 		if a.commands[c] != nil || slices.Contains(sudoapproval.ReviewCommands, c) || slices.Contains(newBrowserCommands, c) ||
-			slices.Contains(browserRequestCommands, c) || slices.Contains(shareFilesCommands, c) || slices.Contains(printerWindowCommands, c) {
+			slices.Contains(browserRequestCommands, c) || slices.Contains(shareFilesCommands, c) || slices.Contains(printerWindowCommands, c) ||
+			slices.Contains(shellWindowCommands, c) {
 			panic("command " + c + " can't be the main page's") // a mistake in this program
 		}
 		a.commands[c] = f
@@ -122,7 +124,7 @@ func (a *app) secondInstance(args []string) {
 func (a *app) start(launch *update.Launch) error {
 	a.ctx, a.cancel = context.WithCancel(context.Background())
 	a.commands = map[string]invoke{}
-	a.review, a.newBrowser, a.printers = review{app: a}, newBrowser{app: a}, printers{app: a}
+	a.review, a.newBrowser, a.printers, a.shells = review{app: a}, newBrowser{app: a}, printers{app: a}, shellWindow{app: a}
 	a.request.init(a)
 	a.fileShare.init(a)
 	paths := stack.NewLocalPaths(a.at.config)
@@ -164,6 +166,7 @@ func (a *app) start(launch *update.Launch) error {
 	a.route(devicebridge.Commands, func(ctx context.Context, c string, args json.RawMessage) (any, error) {
 		return a.invokeBridge(ctx, c, args)
 	})
+	a.route(shellCommands, a.shells.invokeMain)
 	if hasDeviceBridge {
 		a.route(printerCommands, a.printers.invokeMain)
 	}
@@ -245,6 +248,7 @@ func (a *app) start(launch *update.Launch) error {
 	bridge := devicebridge.Options{Nexus: &a.bridgeFort, Ready: a.nexus, ConfigDir: a.at.config, Emit: a.emit, ShellsOnly: !hasDeviceBridge,
 		Shells:          newShells(a.at.config, a.at.data, a.lessee),
 		Fort:            func() (string, string) { f := a.bridgeFort.get(); return f, h.Label(a.ctx, f) },
+		FortID:          func() string { return a.fortID(a.bridgeFort.get()) },
 		RefreshServices: func(context.Context) { h.RefreshServices() }, OnStatus: func(devicebridge.Status) { a.desk.Refresh() }}
 	if hasDeviceBridge {
 		a.browsers = newBrowsers(a.ctx, a.at.data, browserbridge.Launcher{}, func(localID string) string { return a.lessee(localID) })
@@ -404,6 +408,7 @@ func (a *app) stop() {
 	a.review.end()
 	a.newBrowser.end()
 	a.printers.end()
+	a.shells.end()
 	a.request.end()
 	a.fileShare.end()
 	if err := a.host.Close(); err != nil {

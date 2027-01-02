@@ -286,6 +286,8 @@ export interface DeviceBridgeDevice {
    * exist for that account, or it did not start the last time.
    */
   problem?: 'not_available' | 'not_with_account' | 'no_start';
+  /** Of a shell: who the user allowed in the app's window. Hive's list lets in nobody else. */
+  recipients?: Array<{ kind: string; id: string }>;
   /** Nexus device id (`rdev_...`) once registered. */
   device_id: string | null;
   lease: DeviceBridgeLease | null;
@@ -363,7 +365,7 @@ export async function getDeviceBridgeStatus(): Promise<DeviceBridgeStatus | null
 
 /**
  * Turns a kind of devices on or off, at once; resolves to the new status. On shares only
- * the devices whose own switch is on.
+ * the devices whose own switch is on. Shells only go off.
  */
 export const setDeviceKindEnabled = (kind: 'adb' | 'serial' | 'browser' | 'shell', enabled: boolean): Promise<DeviceBridgeStatus> =>
   invokeHost('set_device_kind_enabled', { kind, enabled });
@@ -371,10 +373,16 @@ export const setDeviceKindEnabled = (kind: 'adb' | 'serial' | 'browser' | 'shell
 /** Looks again at what the user can choose from. */
 export const checkShellAccount = (): Promise<DeviceBridgeStatus> => invokeHost('check_shell_account');
 
-/** Ends all commands that run in shells, if the account is another one. Rejects for one that isn't allowed now. */
-export const setShellAccount = (account: ShellAccount): Promise<DeviceBridgeStatus> => invokeHost('set_shell_account', { account });
+/**
+ * Opens the app's window (`src/shells`) to choose whom commands run as, and to turn shells on. This page
+ * can only turn them off.
+ */
+export const openShellAccount = (): Promise<void> => invokeHost('open_shell_account');
 
-/** Turns one phone, serial port, browser or shell on or off, at once. Who may use it stays as it is. */
+/** Opens the app's window for who can use one shell, and to turn that on. */
+export const openShellAccess = (localId: string): Promise<void> => invokeHost('open_shell_access', { localId });
+
+/** Turns one phone, serial port or browser on or off, at once, or a shell off. Who may use it stays as it is. */
 export const setDeviceSharingEnabled = (localId: string, enabled: boolean): Promise<DeviceBridgeStatus> =>
   invokeHost('set_device_sharing_enabled', { localId, enabled });
 

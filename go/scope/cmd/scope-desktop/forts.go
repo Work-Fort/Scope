@@ -8,6 +8,8 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,6 +18,7 @@ import (
 	"github.com/gorilla/websocket"
 
 	"github.com/Work-Fort/Scope/go/scope/internal/devicebridge"
+	"github.com/Work-Fort/Scope/go/scope/internal/local/stack"
 	"github.com/Work-Fort/Scope/go/scope/internal/sudoapproval"
 )
 
@@ -55,6 +58,7 @@ func (a *app) startSudo() {
 func (a *app) fortsChanged() {
 	if a.ready.Load() {
 		a.unshareRemoved()
+		a.bridge.CheckShellFort()
 		if hasDeviceBridge {
 			a.printers.unshareRemoved()
 		}
@@ -82,7 +86,7 @@ func (a *app) title() string {
 // bridgeFort is the fort that all devices are shared with: the one that was shown when the
 // user last turned on phones, serial ports or shells, or turned on or added a browser while nothing
 // else was shared.
-// Looking at another fort shares nothing with it.
+// Looking at another fort shares nothing with it. Shells go off when it changes.
 type bridgeFort struct {
 	app *app
 
@@ -120,6 +124,20 @@ func (a *app) unshareRemoved() {
 	}
 }
 
+// fortID tells a fort from a later one of the same name, or from itself at another address. It is
+// "" for one without an address. Local WorkFort may change its port, but not the computer.
+func (a *app) fortID(fort string) string {
+	address := a.host.Address(a.ctx, fort)
+	u, err := url.Parse(address)
+	if address == "" || err != nil {
+		return ""
+	}
+	if ip := net.ParseIP(u.Hostname()); fort == stack.LocalFortID && (ip.IsLoopback() || u.Hostname() == "localhost") {
+		return fort
+	}
+	return fort + " " + address
+}
+
 func (b *bridgeFort) get() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -149,8 +167,9 @@ func (b *bridgeFort) Dial(ctx context.Context, service, path string) (*websocket
 
 // shareWithShown makes the fort that is shown the one that devices are shared with; the
 // connection to an earlier one is cut first.
-func (a *app) shareWithShown() error {
-	fort := a.host.Main()
+func (a *app) shareWithShown() error { return a.shareWith(a.host.Main()) }
+
+func (a *app) shareWith(fort string) error {
 	if fort == a.bridgeFort.get() {
 		return nil
 	}
@@ -187,8 +206,9 @@ func (a *app) shareNew(id string, lasting bool) {
 	}
 }
 
-// invokeBridge answers the page's commands about devices. Turning on phones, serial ports or
-// shells shares with the fort that is shown, and so does a browser when nothing else is shared.
+// invokeBridge answers the page's commands about devices. Turning on phones or serial ports
+// shares with the fort that is shown, and so does a browser when nothing else is shared. Shells
+// only go off here.
 func (a *app) invokeBridge(ctx context.Context, command string, args json.RawMessage) (any, error) {
 	var in struct {
 		Enabled bool   `json:"enabled"`
@@ -199,11 +219,8 @@ func (a *app) invokeBridge(ctx context.Context, command string, args json.RawMes
 	browser := command == "set_device_sharing_enabled" && strings.HasPrefix(in.LocalID, devicebridge.BrowserLocalID("")) ||
 		command == "set_device_kind_enabled" && in.Kind == devicebridge.BrowserKind
 	others := command == "set_device_bridge_enabled" || command == "set_device_kind_enabled" && !browser
-	if on && command == "set_device_kind_enabled" && in.Kind == devicebridge.ShellKind {
-		// Else the devices would move, and no shell be on.
-		if _, err := a.bridge.ShellAccount(ctx); err != nil {
-			return nil, err
-		}
+	if on && in.Kind == devicebridge.ShellKind {
+		return nil, devicebridge.ErrOwnWindow // before the devices move
 	}
 	if on && (others || browser && !a.bridge.Shares()) {
 		if err := a.shareWithShown(); err != nil {

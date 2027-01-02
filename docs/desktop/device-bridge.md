@@ -214,8 +214,8 @@ scheduled task) can go on running.
 
 ### Whom commands run as
 
-The user chooses the account in Settings > Sharing > Shells. It is stored as `shell_account`. The
-fort never hears of it and can't ask for another one.
+The user chooses the account in [the app's own window](#who-can-turn-shells-on). It is stored as
+`shell_account`, for the whole computer. The fort never hears of it and can't ask for another one.
 
 | `shell_account` | Commands run as | Allowed when |
 |---|---|---|
@@ -226,12 +226,39 @@ fort never hears of it and can't ask for another one.
 - The app checks this when the user saves, when shells go on, and again before every command. When
   the chosen account isn't allowed anymore, commands are refused. No other account takes its place.
 - Another account ends the use of every shell, and its commands, before the next command runs.
-- Removing the fort that shells are shared with forgets the account as well.
+- The account stays when shells go off or move to another fort. By itself it shares nothing.
 
 The separate account needs a helper, which an admin installs once with the command that Settings
 shows (`shell-helper install`; `shell-helper uninstall` removes it). It is a system service that
 runs as `workfort-shell`, and talks only to the user who installed it, over a local socket (a named pipe on
 Windows). Both sides verify the other's account. On Linux it needs systemd.
+
+### Who can turn shells on
+
+The main window also runs the interfaces of the fort's services, with the user's session. Any of them
+can call the main page's commands and change Hive's lists. So the main page can only take a shell
+away: turn all shells or one of them off, and disconnect. What gives one is in a window of the app's own
+(`go/scope/cmd/scope-desktop/shellwindow.go`, `web/shell/src/shells`), which has a server and a token of
+its own and runs nothing of the fort's. The main page can only ask for it to be shown:
+
+| Window | Opened by | What it does |
+|---|---|---|
+| Account for agents | the switch for all shells, "Change…" | "Save" stores the account and turns shells on with the fort that the window names. It lists the shells that go on again, and everybody who can use them |
+| Who can use a shell | the switch of a shell, "Edit…" | "Add" allows agents and teams and turns the shell on. "Turn on for 3" turns it on for those on the list. "Remove" works right away |
+
+Closing a window changes nothing. What it is about (the fort, the shell) is settled when it opens, and
+it is refused once that fort has another address. One that is open already stays as it is.
+
+**Hive's list alone lets nobody in.** The app keeps those whom the user allowed in the window
+(`shell_recipients`), for one shell and one fort. It compares them with the `recipient` of every
+`stream_open`, which Nexus has verified, and refuses anybody else with `stale_binding`, also the user's own VMs
+and jobs. An ephemeral worker counts as the agent that it works as. For a team the app asks Hive who is in it, and without
+an answer nobody is. Somebody has to be on both lists; Settings shows those who are.
+
+Shells belong to the fort that the window named, by its key and address (`shell_fort`). When the devices move
+to another fort, or that fort is removed or gets another address, all shells go off and the app
+forgets who could use them. Neither the switch of phones and serial ports nor opening another fort turns
+a shell on.
 
 ### Commands
 
@@ -242,7 +269,7 @@ Windows). Both sides verify the other's account. On Linux it needs systemd.
   process group on Linux and macOS, a Job Object on Windows, and a process group inside the distribution
   for WSL, which needs `setsid` there. WSL itself is never shut down.
 - A new WSL distribution is off until the user turns it on. One that is removed and made again under the same
-  name keeps its switch.
+  name keeps its switch, and those who can use it.
 - The app's log has who used which shell, from when to when, and why that ended. It never has a command or its output.
 
 ### In the VM or job
@@ -269,6 +296,8 @@ using it, and while it is on also who can use it:
   "Remove" save at once. Removing everyone leaves the device to its owner.
 - **Disconnect** is there while someone uses the device, and ends that at once. It doesn't
   change the list: remove the agent or team there to keep it from connecting again.
+
+For a shell, that dialog is [a window of the app's own](#who-can-turn-shells-on).
 
 "Edit access…" in the tray menu and in the Chrome extension's popup bring the window to the front
 and open that dialog (`workfort://open-settings` with `{"device": "<local_id>"}`). A tab that was
@@ -339,20 +368,22 @@ The choices are in `device-bridge.json` in the app config directory:
 | `version` | `2`. With a file of another version everything is off: before, what the user never chose was on |
 | `phones_enabled`, `serial_enabled`, `browsers_enabled`, `shells_enabled` | The switch of each kind |
 | `shell_account` | [Whom commands run as](#whom-commands-run-as) |
+| `shell_fort`, `shell_recipients` | The fort that shells are shared with, and by the `local_id` of each shell [who can use it](#who-can-turn-shells-on) (`kind`: `agent` or `team`, and `id`) |
 | `enabled_devices` | The `local_id` of each device that is on. A port without an ID of its own and a shared tab (`session_only`) aren't saved, and are on until Scope quits |
 | `enabled` | The only switch of the first versions, always off so that they share nothing |
 
 There is one fort for all devices: the one that was shown when phones or serial
 ports were last turned on (`device-bridge-fort` in the same directory; at first
-`default`). Opening another fort changes nothing about that: turn sharing off and
+`default`), or the one that the window for shells named. Opening another fort changes nothing about that: turn sharing off and
 on there to move it, which cuts every connection to the earlier fort first, and
-moves the other kinds too. While nothing is shared, turning on a browser chooses the
+moves the other kinds too; shells go off. While nothing is shared, turning on a browser chooses the
 fort that is shown as well. Removing the fort turns off every switch, those of the devices
 too, and the fort is `default` again.
 
 Commands: `get_device_bridge_status`, `set_device_kind_enabled` (`kind`: `adb`,
-`serial`, `browser` or `shell`), `set_device_sharing_enabled` (`localId`), `check_shell_account`, `set_shell_account` (`account`), `set_device_bridge_enabled`
-(phones and serial ports); event: `workfort://device-bridge-status`.
+`serial`, `browser` or `shell`), `set_device_sharing_enabled` (`localId`), `check_shell_account`, `set_device_bridge_enabled`
+(phones and serial ports); `open_shell_account` and `open_shell_access` (`localId`) show the window for
+shells. `set_device_kind_enabled` and `set_device_sharing_enabled` only turn shells off. Event: `workfort://device-bridge-status`.
 
 ## When a phone can't be used
 

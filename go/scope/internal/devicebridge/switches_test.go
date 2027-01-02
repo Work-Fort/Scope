@@ -52,7 +52,7 @@ func runKinds(t *testing.T, dir string, change func(*Options), phones, ports, ta
 			change(&o)
 		}
 		made := New(o)
-		b.shared, b.transport, b.browsers, b.shells, b.shellsOnly, b.dir, b.listen = made.shared, made.transport, made.browsers, made.shells, made.shellsOnly, made.dir, made.listen
+		b.shared, b.transport, b.browsers, b.shells, b.shellsOnly, b.dir, b.listen, b.fortID = made.shared, made.transport, made.browsers, made.shells, made.shellsOnly, made.dir, made.listen, made.fortID
 		*made = Bridge{shared: made.shared} // its closures only need this
 	})
 	return k
@@ -338,7 +338,7 @@ func TestShareBrowser(t *testing.T) {
 	k.quiet() // they aren't there yet
 	k.tabs.set(func() { k.tabs.devices = []LocalDevice{tab("made"), tab("old"), tab("tab")} })
 	k.connect(offered(tab("made"), tab("tab"))...)
-	want := switches{browsers: true, enabled: map[string]bool{"browser:made": true}}
+	want := switches{browsers: true, enabled: map[string]bool{"browser:made": true}, shellUsers: map[string][]Recipient{}}
 	if w := readSwitches(dir); !reflect.DeepEqual(w, want) {
 		t.Errorf("saved %+v", w)
 	}
@@ -385,7 +385,7 @@ func TestStopSharingTurnsOffWhatIsThere(t *testing.T) {
 	if s := k.bridge.Status(); s.Connection != Disabled || s.Enabled || k.device("browser:B").Enabled || k.device("browser:tab").Enabled || k.bridge.Shares() {
 		t.Fatalf("%+v", s)
 	}
-	if w := readSwitches(dir); !reflect.DeepEqual(w, switches{enabled: map[string]bool{}}) {
+	if w := readSwitches(dir); !reflect.DeepEqual(w, switches{enabled: map[string]bool{}, shellUsers: map[string][]Recipient{}}) {
 		t.Errorf("saved %+v", w)
 	}
 }
@@ -512,15 +512,17 @@ func TestMoveCutsFirst(t *testing.T) {
 func TestSwitchesFile(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "new")
 	// A port without an ID of its own is only on for this session.
-	if err := writeSwitches(dir, switches{false, true, true, true, ShellOwnUnlessApprover, map[string]bool{"usb:B": true, "usb:A": true, "serial:session:1": false}}); err != nil {
+	if err := writeSwitches(dir, switches{false, true, true, true, ShellOwnUnlessApprover, home, map[string][]Recipient{"shell:posix": {{"team", "tm_1"}}}, map[string]bool{"usb:B": true, "usb:A": true, "serial:session:1": false}}); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := readSwitches(dir), (switches{false, true, true, true, ShellOwnUnlessApprover, map[string]bool{"usb:A": true, "usb:B": true}}); !reflect.DeepEqual(got, want) {
+	if got, want := readSwitches(dir), (switches{false, true, true, true, ShellOwnUnlessApprover, home, map[string][]Recipient{"shell:posix": {{"team", "tm_1"}}}, map[string]bool{"usb:A": true, "usb:B": true}}); !reflect.DeepEqual(got, want) {
 		t.Errorf("got %+v, want %+v", got, want)
 	}
 	// "enabled" is off for versions that know no other switch.
 	want := "{\n  \"version\": 2,\n  \"enabled\": false,\n  \"phones_enabled\": false,\n  \"serial_enabled\": true,\n  \"browsers_enabled\": true,\n" +
 		"  \"shells_enabled\": true,\n  \"shell_account\": \"own_unless_approver\",\n" +
+		"  \"shell_fort\": \"home https://home.example\",\n" +
+		"  \"shell_recipients\": {\n    \"shell:posix\": [\n      {\n        \"kind\": \"team\",\n        \"id\": \"tm_1\"\n      }\n    ]\n  },\n" +
 		"  \"enabled_devices\": [\n    \"usb:A\",\n    \"usb:B\"\n  ]\n}"
 	if got, _ := os.ReadFile(filepath.Join(dir, prefsFile)); string(got) != want {
 		t.Errorf("got %s", got)

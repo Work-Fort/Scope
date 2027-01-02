@@ -110,13 +110,7 @@ func (noPhones) HeldByOther(string) (by devicebridge.Holder, held, known bool) {
 // newFort runs a device bridge with these browsers, which the user turned on, and a Nexus.
 // The bridge connects while there is a browser.
 func newFort(t *testing.T, b *browsers) *fort {
-	f := &fort{t: t, agent: "Ada", conns: make(chan *websocket.Conn, 1), frames: make(chan map[string]any, 100), streams: map[uint32]*agentConn{}}
-	f.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if ws, err := new(websocket.Upgrader).Upgrade(w, r, nil); err == nil {
-			f.conns <- ws
-		}
-	}))
-	t.Cleanup(f.server.Close)
+	f := newNexus(t)
 	f.bridge = devicebridge.New(devicebridge.Options{Nexus: f, Transport: noPhones{}, Browsers: b, ConfigDir: t.TempDir()})
 	share := func(localID string) {
 		if err := f.bridge.ShareBrowser(localID, false); err != nil {
@@ -132,6 +126,24 @@ func newFort(t *testing.T, b *browsers) *fort {
 	for _, d := range devices {
 		share(d.LocalID)
 	}
+	f.run()
+	return f
+}
+
+// newNexus has no bridge yet.
+func newNexus(t *testing.T) *fort {
+	f := &fort{t: t, agent: "Ada", conns: make(chan *websocket.Conn, 1), frames: make(chan map[string]any, 100), streams: map[uint32]*agentConn{}}
+	f.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if ws, err := new(websocket.Upgrader).Upgrade(w, r, nil); err == nil {
+			f.conns <- ws
+		}
+	}))
+	t.Cleanup(f.server.Close)
+	return f
+}
+
+func (f *fort) run() {
+	t := f.t
 	ctx, stop := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { defer close(done); f.bridge.Run(ctx) }()
@@ -149,13 +161,21 @@ func newFort(t *testing.T, b *browsers) *fort {
 			}
 		}
 	}()
-	return f
 }
 
 func (f *fort) read(ws *websocket.Conn) {
 	for {
 		kind, data, err := ws.ReadMessage()
 		if err != nil {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			for _, s := range f.streams {
+				select {
+				case s.closed <- "disconnected":
+				default: // it ended before
+				}
+				s.w.Close()
+			}
 			return
 		}
 		if kind == websocket.BinaryMessage {

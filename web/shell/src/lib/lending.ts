@@ -46,14 +46,21 @@ export class LendingError extends Error {
   get denied(): boolean { return this.status === 401 || this.status === 403; }
 }
 
+/** What asks the fort in the app's own windows, which have no way to it but the app's commands. */
+let instead: ((url: string, init: RequestInit) => Promise<Response>) | undefined;
+export function askThrough(other: NonNullable<typeof instead>): void {
+  instead = other;
+}
+
 export async function request(method: string, url: string, body?: unknown, signal?: AbortSignal): Promise<Response> {
+  const init: RequestInit = {
+    method,
+    signal,
+    headers: { accept: 'application/json', ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  };
   try {
-    return await fetch(url, {
-      method,
-      signal,
-      headers: { accept: 'application/json', ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
-      body: body === undefined ? undefined : JSON.stringify(body),
-    });
+    return await (instead ? instead(url, init) : fetch(url, init));
   } catch (e) {
     if (signal?.aborted) throw e;
     throw new LendingError(0, 'Could not reach the Fort.');

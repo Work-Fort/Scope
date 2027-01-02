@@ -73,6 +73,8 @@ type DeviceStatus struct {
 	LastError *string `json:"last_error"`
 	// Busy: another program on this computer has the phone.
 	Busy bool `json:"busy"`
+	// Recipients are those that the user confirmed for a shell. Kept by shared.
+	Recipients []Recipient `json:"recipients,omitempty"`
 	// tunneled: a stream of the tunnel has the phone.
 	tunneled bool
 }
@@ -279,6 +281,7 @@ func (s *shared) settle() {
 		d := &st.Devices[i]
 		attached[d.LocalID] = true
 		d.Enabled = s.switches.device(d.LocalID) && (kindOf(d.LocalID) != BrowserKind || s.switches.browsers)
+		d.Recipients = s.switches.shellUsers[d.LocalID]
 		sharing := s.switches.shares(d.LocalID)
 		if !tunnel || !sharing {
 			d.DeviceID, d.Lease, d.tunneled = nil, nil, false

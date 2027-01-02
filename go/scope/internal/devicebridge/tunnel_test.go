@@ -27,6 +27,7 @@ import (
 // mockNexus is Nexus and the host's port to it: each tunnel comes out of tunnels,
 // each lease call goes to lease.
 type mockNexus struct {
+	teams   atomic.Pointer[string] // Hive's directory; nil: no answer
 	server  *httptest.Server
 	tunnels chan *websocket.Conn
 	lease   func(method, path, body string) (int, string)
@@ -62,6 +63,9 @@ func (n *mockNexus) Dial(ctx context.Context, service, path string) (*websocket.
 }
 
 func (n *mockNexus) Call(_ context.Context, service, method, path string, body []byte) (int, []byte, error) {
+	if teams := n.teams.Load(); service == "hive" && method == "GET" && path == "/v1/directory/teams" && teams != nil {
+		return 200, []byte(*teams), nil
+	}
 	if n.down.Load() || service != "nexus" {
 		return 0, nil, errors.New("connection refused")
 	}

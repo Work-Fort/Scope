@@ -27,6 +27,9 @@ type Options struct {
 	Nexus Nexus
 	// Fort is the fort of Nexus, and what the user calls it. Optional.
 	Fort func() (fort, name string)
+	// FortID tells the fort from every other one, also from a later one with its name.
+	// Optional: without it that is Fort's.
+	FortID func() string
 	// Ready returns NoSession or NoNexus while there is nothing to connect to,
 	// and anything else to connect. Optional: without it the status says Offline.
 	Ready func(ctx context.Context) ConnectionState
@@ -59,6 +62,7 @@ type Options struct {
 type Bridge struct {
 	nexus      Nexus
 	fort       func() (fort, name string)
+	fortID     func() string
 	ready      func(context.Context) ConnectionState
 	refresh    func(context.Context)
 	dir        string
@@ -110,6 +114,9 @@ func New(o Options) *Bridge {
 		o.Fort = func() (string, string) { return "", "" }
 	}
 	b.nexus, b.fort, b.ready, b.refresh, b.dir = o.Nexus, o.Fort, o.Ready, o.RefreshServices, o.ConfigDir
+	if b.fortID = o.FortID; b.fortID == nil {
+		b.fortID = func() string { fort, _ := o.Fort(); return fort }
+	}
 	b.listen, b.log, b.transport = strings.TrimSpace(o.Listen), o.Log, newExclusive(o.Transport)
 	b.timing, b.minBackoff = defaultTiming, minBackoff
 	b.cuts, b.rescan = make(chan cutRequest), make(chan struct{}, 1)
@@ -120,6 +127,9 @@ func New(o Options) *Bridge {
 	if o.Shells == nil {
 		on.shells = false
 	} else {
+		if on.shellFort != b.fortID() {
+			on.forgetShells()
+		}
 		o.Shells.SetAccount(on.account)
 	}
 	b.shared = newShared(on, func(s Status) {
@@ -190,7 +200,7 @@ func (b *Bridge) cut(ctx context.Context, c cutRequest) {
 	}
 }
 
-// Commands are what the page may call.
+// Commands are what the page may call. None of them shares a shell: see shells.go.
 var Commands = []string{
 	"get_device_bridge_status",
 	"set_device_bridge_enabled",
@@ -202,7 +212,6 @@ var Commands = []string{
 	"lend_device_locally",
 	"take_back_local_device",
 	"check_shell_account",
-	"set_shell_account",
 }
 
 func (b *Bridge) Invoke(ctx context.Context, command string, args json.RawMessage) (any, error) {
@@ -214,7 +223,6 @@ func (b *Bridge) Invoke(ctx context.Context, command string, args json.RawMessag
 		LeaseID  string `json:"leaseId"`
 		VMID     string `json:"vmId"`
 		JobID    string `json:"jobId"`
-		Account  string `json:"account"`
 		// How long: one of the two.
 		Seconds      uint64 `json:"seconds"`
 		UntilRevoked bool   `json:"untilRevoked"`
@@ -236,7 +244,7 @@ func (b *Bridge) Invoke(ctx context.Context, command string, args json.RawMessag
 		var err error
 		switch command {
 		case "set_device_kind_enabled":
-			s, err = b.SetKindEnabled(ctx, a.Kind, *a.Enabled)
+			s, err = b.SetKindEnabled(a.Kind, *a.Enabled)
 		case "set_device_sharing_enabled":
 			s, err = b.SetDeviceEnabled(a.LocalID, *a.Enabled)
 		default:
@@ -260,8 +268,6 @@ func (b *Bridge) Invoke(ctx context.Context, command string, args json.RawMessag
 		return nil, b.LendLocally(a.LocalID, d)
 	case "check_shell_account":
 		return b.CheckShells(ctx)
-	case "set_shell_account":
-		return b.SetShellAccount(ctx, a.Account)
 	case "take_back_local_device":
 		b.TakeBackLocally(a.LocalID)
 		return nil, nil

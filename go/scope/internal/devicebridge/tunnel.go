@@ -27,6 +27,7 @@ import (
 //     has one active stream.
 const (
 	nexus           = "nexus"
+	hive            = "hive"
 	connectPath     = "/v1/remote-devices/connect"
 	maxFramePayload = 256 << 10
 	// maxMessage is far above what Nexus sends.
@@ -460,7 +461,13 @@ func (s *session) openStream(f wire.DeviceFrame) {
 		if previous != nil {
 			<-previous // a cancelled claim frees the phone only when it ends
 		}
-		link, err := openDevice(ctx, s.b.transport, local, s.timing.open)
+		var link Link
+		err, limit := errRecipient, time.Now().Add(s.timing.open)
+		asking, done := context.WithDeadline(ctx, limit)
+		if kindOf(local) != ShellKind || s.b.mayUseShell(asking, local, f.Recipient) {
+			link, err = openDevice(ctx, s.b.transport, local, time.Until(limit))
+		}
+		done()
 		if ctx.Err() != nil {
 			// Closed while claiming: nobody waits for the answer.
 			if link != nil {
@@ -502,6 +509,11 @@ func (s *session) drop(id uint32, st *stream, why CloseReason) {
 }
 
 func (s *session) onOpened(e opened) {
+	if errors.Is(e.err, errRecipient) {
+		s.b.log.Warn("device bridge: the shell is leased to somebody that the user didn't allow", "device", e.stream.localID, "stream", e.id)
+		s.drop(e.id, e.stream, StaleBinding)
+		return
+	}
 	if e.err != nil {
 		s.b.log.Warn("device bridge: cannot open", "device", e.stream.localID, "stream", e.id, "error", e.err)
 		s.b.shared.setOpenError(e.stream.localID, e.err)

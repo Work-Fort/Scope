@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createSignal, flush } from 'solid-js';
 import { render } from '@solidjs/web';
 import { crowdedLines, plainWordButtons } from '../lib/settings-rules.fixture';
-import type { DeviceBridgeDevice, DeviceBridgeRequest, DeviceBridgeStatus, OpenDeviceAccess, ShellAccount, ShellState } from '../lib/mobile';
+import type { DeviceBridgeDevice, DeviceBridgeRequest, DeviceBridgeStatus, OpenDeviceAccess, ShellState } from '../lib/mobile';
 
 const desktop = vi.hoisted(() => ({
   isDesktop: true,
@@ -14,7 +14,8 @@ const desktop = vi.hoisted(() => ({
   getDeviceBridgeStatus: vi.fn(),
   setDeviceKindEnabled: vi.fn(),
   checkShellAccount: vi.fn(),
-  setShellAccount: vi.fn(),
+  openShellAccount: vi.fn(),
+  openShellAccess: vi.fn(),
   setDeviceSharingEnabled: vi.fn(),
   takeBackDevice: vi.fn(),
   takeBackLocalDevice: vi.fn(),
@@ -32,7 +33,8 @@ vi.mock('../lib/mobile', async (importOriginal) => ({
   getDeviceBridgeStatus: desktop.getDeviceBridgeStatus,
   setDeviceKindEnabled: desktop.setDeviceKindEnabled,
   checkShellAccount: desktop.checkShellAccount,
-  setShellAccount: desktop.setShellAccount,
+  openShellAccount: desktop.openShellAccount,
+  openShellAccess: desktop.openShellAccess,
   setDeviceSharingEnabled: desktop.setDeviceSharingEnabled,
   takeBackDevice: desktop.takeBackDevice,
   takeBackLocalDevice: desktop.takeBackLocalDevice,
@@ -179,7 +181,7 @@ describe('SharingSettings', () => {
     desktop.hasBrowsers = true;
     desktop.listeners = [];
     desktop.requests = [];
-    for (const f of [desktop.openNewBrowser, desktop.removeBrowser, desktop.takeBackDevice, desktop.takeBackLocalDevice, desktop.shareDeviceLocally]) {
+    for (const f of [desktop.openNewBrowser, desktop.removeBrowser, desktop.takeBackDevice, desktop.takeBackLocalDevice, desktop.shareDeviceLocally, desktop.openShellAccount, desktop.openShellAccess]) {
       f.mockReset().mockResolvedValue(undefined);
     }
     desktop.status = base();
@@ -191,10 +193,6 @@ describe('SharingSettings', () => {
       return desktop.status;
     });
     desktop.checkShellAccount.mockReset().mockImplementation(async () => desktop.status);
-    desktop.setShellAccount.mockReset().mockImplementation(async (account: ShellAccount) => {
-      desktop.status = { ...desktop.status!, shells: { ...desktop.status!.shells!, account } };
-      return desktop.status;
-    });
     desktop.setDeviceSharingEnabled.mockReset().mockImplementation(async (id: string, on: boolean) => {
       const devices = desktop.status!.devices.map((d) => (d.local_id === id ? { ...d, enabled: on, lease: null, device_id: on ? 'rdev_new' : null } : d));
       desktop.status = { ...desktop.status!, devices };
@@ -564,12 +562,6 @@ describe('SharingSettings', () => {
     });
     const shellsOn = (shells: Partial<ShellState> = {}, ...devices: DeviceBridgeDevice[]) =>
       base({ shells_enabled: true, shells: state(shells), devices: devices.length ? devices : [sh('posix')] });
-    const pick = async (value: string) => {
-      document.querySelector('void-radio-group')!.dispatchEvent(new CustomEvent('void-change', { bubbles: true, detail: { value } }));
-      await settle();
-    };
-    const here = (account: string) => document.querySelector(`[data-shell-choice="${account}"] [data-shell-here]`)!.textContent;
-    const disabled = (name: string) => (button(name) as HTMLElement & { disabled: boolean }).disabled;
     const note = () => document.querySelector('[data-shell-note]')?.getAttribute('data-shell-note');
 
     it('are absent where the app has none, and alone where it has nothing else', async () => {
@@ -580,86 +572,80 @@ describe('SharingSettings', () => {
       expect(toggle(SHELLS)!.checked).toBe(false);
     });
 
-    it('go on only after the app has checked the account', async () => {
-      desktop.status = base({ shells_enabled: false, shells: state({ account: '' }), devices: [sh('posix')] });
+    it('go on in the window of the app only, and off here', async () => {
+      desktop.status = base({ shells_enabled: false, shells: state(), devices: [sh('posix')] });
       await mount();
       await showKind('shell');
       expect(document.querySelector('.sharing__main')!.textContent).toBe('Share shells with the FortAgents can run commands on this computer.');
       await flip(true, SHELLS);
-      expect(desktop.checkShellAccount).toHaveBeenCalledOnce();
-      expect(desktop.setDeviceKindEnabled).toHaveBeenCalledExactlyOnceWith('shell', true);
+      expect(desktop.openShellAccount).toHaveBeenCalledOnce();
+      // The user hasn't saved yet.
+      expect(toggle(SHELLS)!.checked).toBe(false);
+      expect(desktop.setDeviceKindEnabled).not.toHaveBeenCalled();
+      await status({ shells_enabled: true, shells: state(), devices: [sh('posix', off)] });
+      expect(toggle(SHELLS)!.checked).toBe(true);
+
+      const ONE = 'Share posix with the Fort';
+      await flip(true, ONE);
+      expect(desktop.openShellAccess).toHaveBeenCalledExactlyOnceWith('shell:posix');
+      expect(toggle(ONE)!.checked).toBe(false);
+      expect(desktop.setDeviceSharingEnabled).not.toHaveBeenCalled();
+
+      await status(shellsOn());
+      await flip(false, ONE);
+      expect(desktop.setDeviceSharingEnabled).toHaveBeenCalledExactlyOnceWith('shell:posix', false);
       await flip(false, SHELLS);
-      expect(desktop.setDeviceKindEnabled).toHaveBeenLastCalledWith('shell', false);
-      expect(desktop.checkShellAccount).toHaveBeenCalledOnce();
+      expect(desktop.setDeviceKindEnabled).toHaveBeenCalledExactlyOnceWith('shell', false);
+      expect(desktop.openShellAccount).toHaveBeenCalledOnce();
     });
 
-    it('stay off when the check fails', async () => {
+    it('stay off when the window does not open, and say why', async () => {
       desktop.status = base({ shells_enabled: false, shells: state(), devices: [sh('posix')] });
-      desktop.checkShellAccount.mockRejectedValue('no');
+      desktop.openShellAccount.mockRejectedValue('Sign in to a Fort to share shells.');
       await mount();
       await showKind('shell');
       await flip(true, SHELLS);
       expect(toggle(SHELLS)!.checked).toBe(false);
-      expect(desktop.setDeviceKindEnabled).not.toHaveBeenCalled();
-      expect(said('Could not change the device bridge')).toBe(true);
+      expect(said('Sign in to a Fort to share shells.')).toBe(true);
     });
 
-    it('never replace a chosen account that is blocked now: the user chooses', async () => {
-      desktop.status = base({ shells_enabled: false, shells: state({ separate: 'not_answering', default: 'own_unless_approver', allowed: ['own_unless_approver', 'own'], approver: 'no' }) });
-      await mount();
-      await showKind('shell');
-      await flip(true, SHELLS);
-      expect(toggle(SHELLS)!.checked).toBe(false);
-      expect(disabled('Save')).toBe(true);
-      expect(here('separate')).toBe('The separate account does not answer.');
-      await pick('own_unless_approver');
-      // Until it is saved, nothing has changed.
-      expect([desktop.setShellAccount.mock.calls, desktop.setDeviceKindEnabled.mock.calls]).toEqual([[], []]);
-      await press('Save');
-      expect(desktop.setShellAccount).toHaveBeenCalledExactlyOnceWith('own_unless_approver');
-      expect(desktop.setDeviceKindEnabled).toHaveBeenCalledExactlyOnceWith('shell', true);
-      expect(document.querySelector('[data-dialog="shell-account"]')).toBeNull();
-    });
-
-    it('keep the window open and stay off when the account is refused', async () => {
-      desktop.status = base({ shells_enabled: false, shells: state({ account: '', default: '', separate: 'not_set_up', allowed: ['own'] }) });
-      desktop.setShellAccount.mockRejectedValue('no');
-      await mount();
-      await showKind('shell');
-      await flip(true, SHELLS);
-      await pick('own');
-      await press('Save');
-      expect(document.querySelector('[data-dialog="shell-account"]')).not.toBeNull();
-      expect(desktop.setDeviceKindEnabled).not.toHaveBeenCalled();
-    });
-
-    it('say why an account is blocked, and save only a change', async () => {
+    it('open the window to edit the account or who can use one, and when something else asks for that', async () => {
       desktop.status = shellsOn();
       await mount();
       await showKind('shell');
       await press('Change…');
-      expect(here('own_unless_approver')).toBe('Blocked here: you can approve sudo on this computer');
-      expect([disabled('Save'), note()]).toEqual([true, undefined]);
-      await pick('own');
-      expect([disabled('Save'), note()]).toEqual([false, 'approver']);
-      await status({ shells_enabled: true, shells: state({ approver: 'unknown', allowed: ['separate'] }) });
-      expect(here('own_unless_approver')).toBe('Blocked here: Scope cannot check if you can approve sudo');
-      // What was picked isn't allowed anymore.
-      expect(disabled('Save')).toBe(true);
+      expect(desktop.openShellAccount).toHaveBeenCalledOnce();
+      await press('Edit who can use posix');
+      expect(desktop.openShellAccess).toHaveBeenCalledExactlyOnceWith('shell:posix');
+      setRequest({ device: 'shell:posix' });
+      await settle();
+      expect(desktop.openShellAccess).toHaveBeenCalledTimes(2);
+      expect(dialog()).toBeNull();
     });
 
-    it('say why the separate account is still not ready, and which kind of shell Windows needs', async () => {
-      desktop.status = shellsOn({ account: 'own', separate: 'not_set_up', allowed: ['own'], windows: true });
+    it('show only those who the user allowed in the window, and ask again once that has changed', async () => {
+      const agent = (id: string) => ({ kind: 'agent', id });
+      grants.posix = [agent('intruder'), agent('scope-dev'), agent('web-dev')];
+      desktop.status = shellsOn({}, sh('posix', { recipients: [agent('scope-dev'), agent('gone')] }));
       await mount();
       await showKind('shell');
-      await press('Change…');
-      await press('Show steps…');
-      expect(document.querySelector('[data-dialog="shell-steps"]')!.textContent).toContain('1. Run this command in PowerShell as administrator.');
-      await press('Check now');
-      expect(document.querySelector('[data-shell-note="not-ready"]')!.textContent).toBe('Not found yet. Run the command, then check again.');
-      desktop.status = shellsOn({ account: 'own', separate: 'unsafe', allowed: ['own'] });
-      await press('Check now');
-      expect(document.querySelector('[data-shell-note="not-ready"]')!.textContent).toBe('The separate account has other rights than it should.');
+      expect(part('shell:posix', 'who')).toBe('scope-dev');
+      await status(shellsOn({}, sh('posix', { recipients: [agent('scope-dev'), agent('web-dev')] })));
+      expect(asked).toEqual(['posix', 'posix']);
+      expect(part('shell:posix', 'who')).toBe('scope-dev, +1');
+      await status(shellsOn({}, sh('posix')));
+      expect(part('shell:posix', 'who')).toBe('Only you');
+    });
+
+    it('say that the separate account does not answer, and check it again', async () => {
+      desktop.status = shellsOn({ separate: 'not_answering', allowed: ['own'] });
+      await mount();
+      await showKind('shell');
+      expect(note()).toBe('no-answer');
+      desktop.status = shellsOn();
+      await press('Check again');
+      expect(desktop.checkShellAccount).toHaveBeenCalledOnce();
+      expect(note()).toBeUndefined();
     });
 
     it('show their state, and what the user can do', async () => {
@@ -680,23 +666,19 @@ describe('SharingSettings', () => {
       expect(document.querySelector('[data-device-list="shell"] void-input')).toBeNull();
     });
 
-    it('have a page for the account in a narrow window', async () => {
+    it('have a row for the account in a narrow window', async () => {
       narrow.is = true;
-      desktop.status = shellsOn();
+      desktop.status = shellsOn({ account: 'own' });
       await mount();
       await showKind('shell');
-      const go = async () => { (document.querySelector('[data-shell-account] button') as HTMLElement).click(); await settle(); };
-      await go();
-      expect(page!.title).toBe('Account for agents');
-      expect(buttons()).toEqual(['Save']);
-      page!.back();
+      const account = () => document.querySelector('[data-shell-account]')!;
+      expect([account().textContent, note()]).toEqual(['Account for agentsYour account', 'approver']);
+      account().querySelector('button')!.click();
       await settle();
+      expect(desktop.openShellAccount).toHaveBeenCalledOnce();
       expect(page!.title).toBe('Shells');
-      await go();
-      await pick('own');
-      await press('Save');
-      expect([page!.title, note()]).toEqual(['Shells', 'approver']);
-      expect(desktop.setShellAccount).toHaveBeenCalledExactlyOnceWith('own');
+      await status(shellsOn());
+      expect(account().textContent).toBe('Account for agentsSeparate account');
     });
   });
 });

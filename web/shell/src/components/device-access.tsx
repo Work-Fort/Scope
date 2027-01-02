@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
-/** Who can use a shared device: the agents and teams that may, and those to add. One dialog for every kind of device. */
+/**
+ * Who can use a shared device: the agents and teams that may, and those to add. One dialog for every
+ * kind of device but shells, which have the same in a window of the app's own (`src/shells`).
+ */
 import { For, Show, createEffect, createMemo, createSignal, onCleanup, type Component } from 'solid-js';
 import { Portal } from '@solidjs/web';
 import { Banner, Button, Search } from '../access/parts';
@@ -24,7 +27,7 @@ const number = (n: number) => n.toLocaleString('en');
 export const reason = (e: unknown): string => (typeof e === 'string' ? e : e instanceof Error ? e.message : 'Something went wrong.');
 
 /** How long those who are allowed may use the device. */
-export function accessTerm(d: DeviceBridgeDevice): string {
+export function accessTerm(d: Pick<DeviceBridgeDevice, 'kind' | 'session_only'>): string {
   const noun = nounOf(d);
   if (isShell(d)) return 'They can use this shell whenever you share it, until you remove them.';
   if (d.session_only) return `They can use the ${noun} until you stop sharing it.`;
@@ -32,9 +35,20 @@ export function accessTerm(d: DeviceBridgeDevice): string {
   return `They can use the ${noun} whenever you ${when}, until you remove them.`;
 }
 
-export const DeviceAccessDialog: Component<{
-  device: DeviceBridgeDevice; onLoaded: (grantees: Grantee[]) => void; onClose: () => void;
-}> = (props) => {
+export interface AccessTo {
+  readonly device: Pick<DeviceBridgeDevice, 'kind' | 'label' | 'session_only'>;
+  load: (signal: AbortSignal) => Promise<Grantee[]>;
+  /** Resolves to the whole list as it is then. */
+  change: (how: 'add' | 'remove', some: Grantee[], shown: Grantee[], bulk: boolean) => Promise<Grantee[]>;
+  onLoaded?: (grantees: Grantee[]) => void;
+  /** The device is off: adding turns it on, also for nobody new. */
+  turnOn?: boolean;
+  /** It was turned on for those who were allowed already. */
+  onTurnedOn?: () => void;
+}
+
+/** The lists, and what is done with the ticked ones, for a dialog or a window around them. */
+export function createAccess(props: AccessTo) {
   const stop = new AbortController();
   onCleanup(() => stop.abort());
 
@@ -48,14 +62,17 @@ export const DeviceAccessDialog: Component<{
   const bulk = new Set<string>();
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal('');
+  const [off, setOff] = createSignal(!!props.turnOn);
 
   function loadAllowed() {
     setAllowed({ state: 'loading' });
-    loadGrants(props.device, stop.signal).then(
+    props.load(stop.signal).then(
       (value) => {
         if (stop.signal.aborted) return;
         setAllowed({ state: 'ready', value });
-        props.onLoaded(value);
+        props.onLoaded?.(value);
+        // Nobody to turn it on for yet.
+        if (off() && !value.length) setTab('agent');
       },
       (e) => { if (!stop.signal.aborted) setAllowed({ state: 'failed', message: reason(e) }); },
     );
@@ -112,17 +129,21 @@ export const DeviceAccessDialog: Component<{
   async function save() {
     const from = tab();
     const some = chosen(from).map(({ kind, id }) => ({ kind, id }));
-    if (!some.length || busy()) return;
+    const same = turnsOn();
+    if ((!some.length && !same) || busy()) return;
     const { device } = props;
     setBusy(true);
     setError('');
     try {
-      const now = await changeGrants(device, from === 'allowed' ? 'remove' : 'add', some, allowedNow(), { bulk: some.some((g) => bulk.has(granteeKey(g))) });
+      const how = from === 'allowed' && !same ? 'remove' : 'add';
+      const now = await props.change(how, some, allowedNow(), some.some((g) => bulk.has(granteeKey(g))));
       if (stop.signal.aborted) return;
       setAllowed({ state: 'ready', value: now });
       setTicks((old) => ({ ...old, [from]: new Set<string>() }));
       for (const g of some) bulk.delete(granteeKey(g));
-      props.onLoaded(now);
+      if (how === 'add') setOff(false);
+      props.onLoaded?.(now);
+      if (same) props.onTurnedOn?.();
     } catch (e) {
       if (stop.signal.aborted) return void addToast('error', `Could not save who can use ${nameOf(device)}. ${reason(e)}`);
       setError(reason(e));
@@ -203,8 +224,66 @@ export const DeviceAccessDialog: Component<{
   };
 
   const count = () => chosen(tab()).length;
-  const action = () => `${tab() === 'allowed' ? 'Remove' : 'Add'}${count() ? ` ${number(count())}` : ''}`;
+  /** With nobody ticked, the button is for everybody who is allowed. */
+  const turnsOn = () => off() && tab() === 'allowed' && !count() && allowedNow().length > 0;
+  const action = () => (turnsOn() ? `Turn on for ${number(allowedNow().length)}` : `${tab() === 'allowed' ? 'Remove' : 'Add'}${count() ? ` ${number(count())}` : ''}`);
 
+  const Lists: Component = () => (
+    <>
+      <void-tabs
+        class="who-dialog__tabs" prop:value={tab()}
+        ref={voidOn('void-tabs', 'void-change', (e) => {
+          // The ticks fire void-change too, and it bubbles.
+          if (e.target !== e.currentTarget) return;
+          setError('');
+          setTab(e.detail.value as Tab);
+        })}
+      >
+        <void-tabs-list>
+          <void-tabs-trigger value="allowed">
+            Allowed <Show when={allowed().state === 'ready'}><span class="tab-count" data-access-count>{number(allowedNow().length)}</span></Show>
+          </void-tabs-trigger>
+          <void-tabs-trigger value="agent">Add agents</void-tabs-trigger>
+          <void-tabs-trigger value="team">Add teams</void-tabs-trigger>
+        </void-tabs-list>
+        <For each={TABS}>{(t) => <void-tabs-content value={t}><Pane tab={t} /></void-tabs-content>}</For>
+      </void-tabs>
+      <Show when={error()}><div role="alert" data-access-error><Banner color="error">Could not save. {error()}</Banner></div></Show>
+    </>
+  );
+  const Actions: Component = () => (
+    <>
+      <void-checkbox
+        data-access-all prop:checked={allFound()} prop:indeterminate={tickedFound() > 0 && !allFound()}
+        prop:disabled={busy() || !found[tab()]().length}
+        ref={voidOn('void-checkbox', 'void-change', tickAll)}
+      >
+        Select all {number(found[tab()]().length)}
+      </void-checkbox>
+      {/* The dark scheme's caution is yellow with dark text. That of the light one is brown, and isn't wanted here (#scope#6294). */}
+      <void-button
+        data-theme={count() && tab() === 'allowed' ? 'dark' : undefined} data-access-save
+        variant={count() || turnsOn() ? 'filled' : 'outline'} color={count() && tab() === 'allowed' ? 'caution' : 'default'}
+        prop:disabled={!(count() || turnsOn()) || busy()}
+        ref={voidOn('void-button', 'void-click', () => void save())}
+      >
+        {action()}
+      </void-button>
+    </>
+  );
+
+  return { Lists, Actions };
+}
+
+export const DeviceAccessDialog: Component<{
+  device: DeviceBridgeDevice; onLoaded: (grantees: Grantee[]) => void; onClose: () => void;
+}> = (props) => {
+  const { Lists, Actions } = createAccess({
+    get device() { return props.device; },
+    load: (signal) => loadGrants(props.device, signal),
+    change: (how, some, shown, bulk) => changeGrants(props.device, how, some, shown, { bulk }),
+    onLoaded: (grantees) => props.onLoaded(grantees),
+  });
   return (
     // In a portal, so that its events don't reach the Settings dialog.
     <Portal>
@@ -214,44 +293,11 @@ export const DeviceAccessDialog: Component<{
       >
         <void-dialog-title>Who can use {nameOf(props.device)}</void-dialog-title>
         <void-dialog-body class="who-dialog__body">
-          <void-tabs
-            class="who-dialog__tabs" prop:value={tab()}
-            ref={voidOn('void-tabs', 'void-change', (e) => {
-              // The ticks fire void-change too, and it bubbles.
-              if (e.target !== e.currentTarget) return;
-              setError('');
-              setTab(e.detail.value as Tab);
-            })}
-          >
-            <void-tabs-list>
-              <void-tabs-trigger value="allowed">
-                Allowed <Show when={allowed().state === 'ready'}><span class="tab-count" data-access-count>{number(allowedNow().length)}</span></Show>
-              </void-tabs-trigger>
-              <void-tabs-trigger value="agent">Add agents</void-tabs-trigger>
-              <void-tabs-trigger value="team">Add teams</void-tabs-trigger>
-            </void-tabs-list>
-            <For each={TABS}>{(t) => <void-tabs-content value={t}><Pane tab={t} /></void-tabs-content>}</For>
-          </void-tabs>
-          <Show when={error()}><div role="alert" data-access-error><Banner color="error">Could not save. {error()}</Banner></div></Show>
+          <Lists />
           <void-divider />
         </void-dialog-body>
         <void-dialog-actions class="who-dialog__actions">
-          <void-checkbox
-            data-access-all prop:checked={allFound()} prop:indeterminate={tickedFound() > 0 && !allFound()}
-            prop:disabled={busy() || !found[tab()]().length}
-            ref={voidOn('void-checkbox', 'void-change', tickAll)}
-          >
-            Select all {number(found[tab()]().length)}
-          </void-checkbox>
-          {/* The dark scheme's caution is yellow with dark text. That of the light one is brown, and isn't wanted here (#scope#6294). */}
-          <void-button
-            data-theme={count() && tab() === 'allowed' ? 'dark' : undefined} data-access-save
-            variant={count() ? 'filled' : 'outline'} color={count() && tab() === 'allowed' ? 'caution' : 'default'}
-            prop:disabled={!count() || busy()}
-            ref={voidOn('void-button', 'void-click', () => void save())}
-          >
-            {action()}
-          </void-button>
+          <Actions />
         </void-dialog-actions>
       </void-dialog>
     </Portal>

@@ -669,17 +669,6 @@ void-nav-bar {
   color: var(--void-color-success);
 }
 
-.shell-page__save {
-  display: grid;
-}
-
-/* A page of its own scrolls as a whole. */
-.sharing--narrow > .shell-page {
-  flex: 1 1 0;
-  min-block-size: 0;
-  overflow-y: auto;
-}
-
 .shell-note {
   display: flex;
   align-items: center;
