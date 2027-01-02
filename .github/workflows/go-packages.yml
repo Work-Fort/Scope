@@ -39,7 +39,7 @@ env:
 jobs:
   mfe-verifier:
     name: Microfrontend verifier
-    runs-on: ${{ inputs.use_blacksmith && 'blacksmith-4vcpu-ubuntu-2404' || 'ubuntu-latest' }}
+    runs-on: ${{ inputs.use_blacksmith && 'blacksmith-2vcpu-ubuntu-2404' || 'ubuntu-latest' }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
