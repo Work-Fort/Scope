@@ -12,7 +12,7 @@
       <h1>WorkFort Browser Co-Pilot</h1>
     </header>
     <div id="state">
-      <span id="dot" hidden></span>
+      <span id="dot" class="dot" hidden></span>
       <svg id="warning" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden>
         <path d="M8.6 3.3 1.9 14.8A1.6 1.6 0 0 0 3.3 17.2H16.7A1.6 1.6 0 0 0 18.1 14.8L11.4 3.3A1.6 1.6 0 0 0 8.6 3.3ZM10 7.8V11M10 13.9V13.91" />
       </svg>
@@ -24,5 +24,21 @@
     <void-button id="access" variant="filled" hidden></void-button>
     <void-button id="files" variant="outline" hidden></void-button>
     <void-button id="button" hidden></void-button>
+    <section id="others" aria-labelledby="others-title" hidden>
+      <div id="others-head">
+        <h2 id="others-title"></h2>
+        <void-button id="stop-others" variant="outline" color="error" hidden></void-button>
+      </div>
+      <ul id="tabs"></ul>
+    </section>
+    <template id="row">
+      <li>
+        <button class="go" type="button">
+          <span class="dot"></span>
+          <span class="text"><span class="title"></span><span class="by"></span></span>
+        </button>
+        <void-button variant="outline" color="error"></void-button>
+      </li>
+    </template>
   </body>
 </html>

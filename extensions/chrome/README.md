@@ -1,7 +1,7 @@
 # Chrome co-pilot extension
 
-Lets an agent work in one tab of the user's own browser, once the user shares that
-tab in the popup. It works in Chrome, Chromium, Brave and Edge, version 125 or
+Lets agents work in tabs of the user's own browser, once the user shares them in the
+popup, one by one. It works in Chrome, Chromium, Brave and Edge, version 125 or
 later. It talks only to the WorkFort desktop app, over Native Messaging:
 [`PROTOCOL.md`](PROTOCOL.md). The app's side is described in
 [`device-bridge.md`](../../docs/desktop/device-bridge.md#browsers).
@@ -20,12 +20,13 @@ unpacked** and select `extensions/chrome/dist`.
 | File | What it does |
 | --- | --- |
 | `src/protocol.ts` | the messages, and the strict reader for those of the desktop app |
-| `src/copilot.ts` | the one shared tab, the connection and the popup |
+| `src/copilot.ts` | the shared tabs, and the popup |
+| `src/connection.ts` | one connection to the desktop app, with its one shared tab |
 | `src/session.ts` | the requests of one session: order, cancel, timeout, stale generations |
 | `src/tab.ts` | the actions, the gates for navigation and popups, and when the debugger comes and goes |
 | `src/debuggee.ts` | the only place that sends debugger commands, from a fixed list |
 | `src/popup.ts`, `src/popup.css` | the popup, made of stock Voidable with the Aurora theme; its texts are approved, so change none on your own |
-| `src/toolbar.ts` | the dot in the toolbar icon: blue while a shared tab waits for an agent, green while one is connected |
+| `src/toolbar.ts` | the dot in the toolbar icon: blue while the tab in front waits for an agent, green while one is connected. In front of a tab that isn't shared it is for all others: green if an agent is connected to any of them |
 | `src/page.ts` | functions that run in the page, in an isolated world |
 | `public/` | manifest, icons and the popup's markup |
 
