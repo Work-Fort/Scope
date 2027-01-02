@@ -5,7 +5,9 @@ import SettingsDialog from './settings-dialog';
 import { crowdedLines, plainWordButtons } from '../lib/settings-rules.fixture';
 import { clockPreference, setClockPreference } from '../lib/hour-cycle';
 import { isShellBusyForReload } from '../lib/updates';
-import { applyHandedness, applyTextScale, applyTheme, handedness, textScale, theme } from '../stores/theme';
+import {
+  applyHandedness, applyTextScale, applyTheme, applyTouchInterface, handedness, textScale, theme, touchInterface,
+} from '../stores/theme';
 
 type Control = HTMLElement & { value: unknown };
 
@@ -34,6 +36,7 @@ describe('SettingsDialog', () => {
     applyHandedness('right');
     applyTextScale(1);
     setClockPreference('system');
+    applyTouchInterface(false);
   });
 
   afterEach(() => {
@@ -41,6 +44,7 @@ describe('SettingsDialog', () => {
     dispose = undefined;
     document.body.innerHTML = '';
     delete window.WorkFortAndroid;
+    vi.unstubAllGlobals();
   });
 
   it('shows the stored values', () => {
@@ -85,6 +89,61 @@ describe('SettingsDialog', () => {
     change(textSize(), 100);
     expect(textScale()).toBe(1);
     expect(localStorage.getItem('wf-text-scale')).toBeNull();
+  });
+
+  describe('Touch interface', () => {
+    const toggle = () => document.querySelector<HTMLElement & { checked: boolean }>('void-switch[aria-label="Touch interface"]');
+    const flip = (checked: boolean) => {
+      toggle()!.checked = checked;
+      toggle()!.dispatchEvent(new CustomEvent('void-change', { bubbles: true, detail: { checked } }));
+      flush();
+    };
+    const attribute = () => document.documentElement.getAttribute('data-void-touch');
+
+    it('is off by default, between Text zoom and Menu side, with the approved words', () => {
+      mount();
+      expect(toggle()!.checked).toBe(false);
+      expect(attribute()).toBeNull();
+      const rows = [...document.querySelectorAll('void-tabs-content[value="general"] void-row-text')]
+        .map((row) => [...row.children].map((el) => el.textContent!.trim()));
+      const at = rows.findIndex(([title]) => title === 'Touch interface');
+      expect(rows.slice(at - 1, at + 2)).toEqual([
+        ['Text zoom'],
+        ['Touch interface', 'Makes buttons, lists and menus bigger, so they are easy to hit with a finger.'],
+        ['Menu side'],
+      ]);
+    });
+
+    it('switches <html> at once, and keeps nothing in the browser', () => {
+      mount();
+      flip(true);
+      expect(touchInterface()).toBe(true);
+      expect(attribute()).toBe('on');
+      expect([localStorage.getItem('wf-touch'), sessionStorage.getItem('wf-touch')]).toEqual([null, null]);
+      flip(false);
+      expect(touchInterface()).toBe(false);
+      expect(attribute()).toBeNull();
+    });
+
+    it('is hidden where the main pointer is a finger, and follows a change of it', () => {
+      let coarse = true;
+      const listeners = new Set<(e: { matches: boolean }) => void>();
+      vi.stubGlobal('matchMedia', (query: string) => ({
+        get matches() { return query === '(pointer: coarse)' && coarse; },
+        addEventListener: (_: string, fn: (e: { matches: boolean }) => void) => query === '(pointer: coarse)' && listeners.add(fn),
+        removeEventListener: (_: string, fn: (e: { matches: boolean }) => void) => listeners.delete(fn),
+      }));
+      mount();
+      expect(toggle()).toBeNull();
+      expect(segmented('Menu side')).toBeTruthy();
+      coarse = false;
+      for (const fn of listeners) fn({ matches: false });
+      flush();
+      expect(toggle()).not.toBeNull();
+      dispose!();
+      dispose = undefined;
+      expect(listeners.size).toBe(0);
+    });
   });
 
   it('shows the live text size after an off-step or cleared entry', () => {
