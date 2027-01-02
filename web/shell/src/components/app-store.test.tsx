@@ -108,17 +108,17 @@ describe('App Store', () => {
   const current = () => [...document.querySelectorAll('void-sidebar a[aria-current="page"]')].map((a) => a.getAttribute('data-view-link'));
   const shownViews = () => [...document.querySelectorAll<HTMLElement>('[data-view]')].filter((v) => !v.hidden).map((v) => v.dataset.view);
 
-  it('switches between Catalog, Installed and Hosted services in the sidebar, without tabs', async () => {
+  it('switches between Apps, Workflows, Installed and Hosted services in the sidebar, without tabs', async () => {
     await mount();
     expect($('void-tabs')).toBeNull();
     expect($('void-shell[nav="side"] > void-sidebar > void-nav-links')).not.toBeNull();
     expect($('void-sidebar')!.getAttribute('aria-label')).toBe('Apps');
     expect($('h1')!.textContent).toBe('Apps');
     const links = [...document.querySelectorAll('void-nav-links a')];
-    expect(links.map((a) => a.textContent)).toEqual(['Catalog', 'Installed1', 'Hosted services']);
+    expect(links.map((a) => a.textContent)).toEqual(['Apps', 'Workflows', 'Installed1', 'Hosted services']);
     expect(links.every((a) => a.querySelector('svg[aria-hidden="true"]'))).toBe(true);
     expect([current(), shownViews()]).toEqual([['catalog'], ['catalog']]);
-    for (const [view, path] of [['installed', '?installed='], ['hosted', '?hosted='], ['catalog', '']] as const) {
+    for (const [view, path] of [['workflows', '?workflows='], ['installed', '?installed='], ['hosted', '?hosted='], ['catalog', '']] as const) {
       $(`[data-view-link="${view}"]`)!.click();
       await settle();
       expect(history.get()).toBe(`/forts/home/apps${path}`);
@@ -1133,7 +1133,7 @@ describe('App Store sources', () => {
     for (const role of ['super_admin', 'admin', 'user']) {
       routes['GET /forts/home/api/session'] = () => json({ authenticated: true, role });
       await open('/forts/home/apps?sources=');
-      expect([...document.querySelectorAll('[data-view-link]')].map((a) => a.getAttribute('data-view-link')), role).toEqual(['catalog', 'installed', 'hosted', 'sources']);
+      expect([...document.querySelectorAll('[data-view-link]')].map((a) => a.getAttribute('data-view-link')), role).toEqual(['catalog', 'workflows', 'installed', 'hosted', 'sources']);
       expect(text('h1'), role).toBe('Sources');
       expect(text('void-page-head p')).toBe('Where this Fort gets its apps. Only Fort admins can change this.');
       expect($('[data-action="add-custom"]')).toBeNull();

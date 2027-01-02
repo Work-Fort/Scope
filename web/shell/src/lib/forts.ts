@@ -13,6 +13,7 @@ import { createSyncSignal } from './sync-signal';
 import { fetchForts, fetchServices, type FortInfo } from './api';
 import { hostHas, invokeHost } from './host';
 import { clearCatalogInstalls } from './catalog-installs';
+import { clearAddedWorkflows } from './workflow-adds';
 import { clearFortLocation } from './last-location';
 import { hasPendingWork } from './updates';
 
@@ -210,6 +211,7 @@ export async function removeFort(fort: string): Promise<string> {
   const { fort: shown } = await invokeHost<{ fort: string }>('remove_fort', { fort });
   clearFortLocation(fort);
   clearCatalogInstalls(fort);
+  clearAddedWorkflows(fort);
   return shown;
 }
 

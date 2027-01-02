@@ -30,18 +30,22 @@ import {
 import { catalogInstalls, forgetCatalogInstall, recordCatalogInstall } from '../lib/catalog-installs';
 import { SCOPE_VERSION, SHELL_LIBRARIES } from '../lib/version';
 import { refreshServices, services } from '../stores/services';
+import { addedWorkflows } from '../lib/workflow-adds';
+import { templateIds, type Listed } from '../lib/workflow-import';
 import { hostedServices } from '../lib/hosted-services';
 import { addToast } from '../stores/toasts';
 import { voidOn } from '../lib/void-events';
 import { MenuAction, MoreActions } from '../access/parts';
-import AppIcon, { GenericAppIcon } from './app-icon';
-import AppDetailPage, { AllAppsLink } from './app-detail-page';
+import { GenericAppIcon } from './app-icon';
+import AppDetailPage, { AllAppsLink, BackLink } from './app-detail-page';
 import AppInstallDialog from './app-install-dialog';
 import HostedServices from './hosted-services';
 import AppSources, { SourceDialog } from './app-sources';
+import StoreCard from './store-card';
+import WorkflowPage, { isSubpage, type WorkflowSubpage } from './workflow-page';
 import CustomAppDialog, { type CustomAppInitial } from './custom-app-dialog';
 
-type View = 'catalog' | 'installed' | 'hosted' | 'sources';
+type View = 'catalog' | 'workflows' | 'installed' | 'hosted' | 'sources';
 
 const currentVersions = () => ({ scope: SCOPE_VERSION, voidableUi: SHELL_LIBRARIES['@voidable/ui'] });
 
@@ -63,40 +67,10 @@ interface PendingUninstall {
   record?: ServiceRecord;
 }
 
-/** How many tags a catalog card shows before the rest go behind its `⋯`. */
-const CARD_TAGS = 2;
-
-/** A card's first tags, and at the card's right edge a `⋯` with all of them when there are more. */
-const CardTags: Component<{ label: string; tags: string[] }> = (props) => {
-  const Tag: Component<{ tag: string }> = (p) => <void-badge size="sm" variant="outline" data-app-tag>{p.tag}</void-badge>;
-  return (
-    <div class="app-store__tags" data-app-tags>
-      <For each={props.tags.slice(0, CARD_TAGS)}>{(tag) => <Tag tag={tag} />}</For>
-      <Show when={props.tags.length > CARD_TAGS}>
-        <void-popover side="bottom" align="end" class="app-store__more">
-          <void-popover-trigger>
-            <void-button size="sm" variant="outline" class="app-store__more-tags" aria-label={`All tags for ${props.label}`} data-action="all-tags">
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                <circle cx="5" cy="12" r="2" />
-                <circle cx="12" cy="12" r="2" />
-                <circle cx="19" cy="12" r="2" />
-              </svg>
-            </void-button>
-          </void-popover-trigger>
-          <void-popover-content class="app-store__tags-popover" data-all-tags>
-            <div class="app-store__all-tags">
-              <For each={props.tags}>{(tag) => <Tag tag={tag} />}</For>
-            </div>
-          </void-popover-content>
-        </void-popover>
-      </Show>
-    </div>
-  );
-};
-
 /**
  * The App Store (`/forts/:fort/apps`): the `catalog.json` v1 browser with a
- * page for each app (`/forts/:fort/apps/:app`, by its catalog ID), the fort's
+ * page for each app (`/forts/:fort/apps/:app`, by its catalog ID) and for each
+ * workflow (`?workflow=<id>`, which Flow imports as a template), the fort's
  * registered apps (Pylon `/api/admin/services`) and the custom app form.
  * A non-operator (403) gets the catalog read-only.
  */
@@ -105,7 +79,7 @@ const AppStore: Component = () => {
   const location = useLocation();
   const navigate = useNavigate();
 
-  // --- Views: `?installed`, `?sources` and `?hosted=[query]` ("See all" in the 9-dot menu), else the catalog ---
+  // --- Views: `?workflows`, `?installed`, `?sources` and `?hosted=[query]` ("See all" in the 9-dot menu), else the catalog ---
   const search = createMemo(() => new URLSearchParams(location.search));
   const hostedParam = () => search().get('hosted');
   const searchParam = (key: string) => search().get(key)?.trim() ?? '';
@@ -117,11 +91,14 @@ const AppStore: Component = () => {
   const view = (): View => {
     if (params.app) return 'catalog';
     if (hostedParam() !== null) return 'hosted';
+    if (search().has('workflows') || search().has('workflow')) return 'workflows';
     if (search().has('installed')) return 'installed';
     return search().has('sources') && managed() && mayChange() !== false ? 'sources' : 'catalog';
   };
   const viewPath = (v: View) => `/forts/${params.fort}/apps${v === 'catalog' ? '' : `?${v}=`}`;
-  const show = (v: View) => { if (view() !== v || params.app) navigate(viewPath(v)); };
+  /** The workflow whose page is open. */
+  const workflowId = () => (view() === 'workflows' ? searchParam('workflow') : '');
+  const show = (v: View) => { if (view() !== v || params.app || workflowId()) navigate(viewPath(v)); };
 
   // --- Catalog ---
   /** The fort's sources with their catalogs; null until the fort has listed them. */
@@ -256,9 +233,8 @@ const AppStore: Component = () => {
   const apps = createMemo(() => listed().map((l) => l.app));
   const failed = createMemo(() => (catalogs() ?? []).filter((c) => c.error !== undefined));
   const catalogsLoading = () => !sourcesError() && (catalogs() ?? [null]).some((c) => !c?.catalog && c?.error === undefined);
-  const warnings = createMemo(() =>
-    (catalogs() ?? []).flatMap((c) => (c.catalog?.warnings ?? []).map((w) => (catalogs()!.length > 1 ? `${c.source.name}: ${w}` : w))),
-  );
+  const warningsOf = (kind: 'warnings' | 'workflowWarnings') =>
+    (catalogs() ?? []).flatMap((c) => (c.catalog?.[kind] ?? []).map((w) => (catalogs()!.length > 1 ? `${c.source.name}: ${w}` : w)));
   const categories = createMemo(() => [...new Set(apps().map((a) => a.category))].sort());
   const popularity = createMemo(() => tagPopularity(apps()));
   const filtered = createMemo(() => {
@@ -316,17 +292,72 @@ const AppStore: Component = () => {
   /** The app being set up: it stays the same one, of the same source, when the catalogs change. */
   const [setup, setSetup] = createSignal<ListedApp | null>(null);
 
-  let main: HTMLDivElement | undefined;
-  /** How far the catalog was scrolled when an app was opened from it. */
-  let catalogScroll = 0;
+  // --- Workflows ---
+  const workflows = createMemo<Listed[]>(() =>
+    (catalogs() ?? []).flatMap(({ source, catalog }) => (catalog?.catalog.workflows ?? []).map((workflow) => ({ workflow, source }))));
+  const [workflowQuery, setWorkflowQuery] = createSignal('');
+  const [workflowCategory, setWorkflowCategory] = createSignal('');
+  const workflowCategories = createMemo(() => [...new Set(workflows().map((l) => l.workflow.category))].sort());
+  const workflowPopularity = createMemo(() => tagPopularity(workflows().map((l) => l.workflow)));
+  const filteredWorkflows = createMemo(() => {
+    const q = workflowQuery().trim().toLowerCase();
+    const cat = workflowCategory();
+    return workflows().filter(
+      ({ workflow: w }) =>
+        (!cat || w.category === cat) &&
+        (!q || [w.label, w.name, w.tagline, w.description, w.author.name].some((s) => s.toLowerCase().includes(q))),
+    );
+  });
+  const workflowPath = ({ workflow, source }: Listed, subpage?: WorkflowSubpage) =>
+    `/forts/${params.fort}/apps?${new URLSearchParams({ workflow: workflow.id, source: source.id, ...(subpage && { page: subpage }) })}`;
+  const workflowDetail = createMemo(() => {
+    const from = searchParam('source');
+    return workflows().find((l) => l.workflow.id === workflowId() && (!from || l.source.id === from));
+  });
+  const workflowSubpage = () => { const page = searchParam('page'); return isSubpage(page) ? page : undefined; };
+  const hasFlow = () => services().some((s) => s.name === 'flow');
+  /** The Workflows app, where this person can add it from one of the fort's sources. */
+  const flowApp = () => (canManage() ? listed().find((l) => l.app.name === 'flow' && !compatibilityIssues(l.app, currentVersions()).length) : undefined);
+  /** The Workflows app is being added from a workflow's page, which then adds the workflow too. */
+  const [addNext, setAddNext] = createSignal(false);
+
+  /** The templates that came from a workflow of the list, as far as this device knows. */
+  const [addedEntries, setAddedEntries] = createSignal<ReadonlySet<string>>(new Set());
+  const entryKey = (source: string, digest: string) => `${source} ${digest}`;
   createEffect(
-    () => params.app && `${params.app}?${searchParam('source')}`,
-    (app, before) => {
-      if (app === before) return;
+    () => (view() === 'workflows' && !workflowId() && hasFlow() ? params.fort : ''),
+    (fort) => {
+      const known = fort ? addedWorkflows(fort) : [];
+      setAddedEntries(new Set<string>());
+      if (known.length === 0) return;
+      let current = true;
+      templateIds(fort).then(
+        (ids) => {
+          const there = new Set(ids?.values());
+          if (current) setAddedEntries(new Set(known.filter((a) => there.has(a.template)).map((a) => entryKey(a.source, a.entry_digest))));
+        },
+        () => {}, // Unknown: no card says that it was added.
+      );
+      return () => { current = false; };
+    },
+  );
+
+  let main: HTMLDivElement | undefined;
+  /** How far each list was scrolled when something was opened from it. */
+  const scrolled: Partial<Record<View, number>> = {};
+  const keepScroll = () => { scrolled[untrack(view)] = main?.scrollTop ?? 0; };
+  createEffect(
+    () => {
+      const page = params.app ?? workflowId();
+      return { page: page && `${page}?${searchParam('source')}&${searchParam('page')}`, list: view() };
+    },
+    ({ page, list }, before) => {
+      if (page === (before?.page ?? '')) return;
       // Back and Forward leave the windows of the page they were opened on.
       setSetup(null);
       setCustomApp(null);
-      if (main) main.scrollTop = app ? 0 : catalogScroll;
+      setAddNext(false);
+      if (main) main.scrollTop = page ? 0 : (scrolled[list] ?? 0);
     },
   );
 
@@ -372,7 +403,7 @@ const AppStore: Component = () => {
     addToast('success', `${app.label} installed on Local WorkFort`);
     setSetup(null);
     await afterChange();
-    show('installed');
+    if (!untrack(addNext)) show('installed');
   }
 
   async function addFromCatalog(app: CatalogApp, url: string) {
@@ -382,7 +413,7 @@ const AppStore: Component = () => {
     addToast('success', `${app.label} added to WorkFort`);
     setSetup(null);
     await afterChange();
-    show('installed');
+    if (!untrack(addNext)) show('installed');
   }
 
   async function lifecycle(name: string, action: 'start' | 'stop') {
@@ -533,6 +564,35 @@ const AppStore: Component = () => {
     </>
   );
 
+  /** Entries that break the contract. */
+  const Skipped: Component<{ warnings: string[] }> = (p) => (
+    <Show when={p.warnings.length > 0}>
+      <void-alert color="caution" class="app-store__banner" data-catalog-warnings>
+        <void-alert-title>Some catalog entries were skipped</void-alert-title>
+        <void-alert-description>
+          <ul class="app-store__warnings">
+            <For each={p.warnings}>{(w) => <li>{w}</li>}</For>
+          </ul>
+        </void-alert-description>
+      </void-alert>
+    </Show>
+  );
+
+  /** The fort has no source at all. */
+  const NoSources: Component = () => (
+    <Show when={catalogs()?.length === 0}>
+      <void-empty bordered data-no-sources>
+        <h3>No app sources</h3>
+        <p>{canChangeSources() ? 'Add a source to get apps for this Fort.' : 'Ask a Fort admin to add a source.'}</p>
+        <Show when={canChangeSources()}>
+          <void-actions>
+            <void-button variant="outline" ref={voidOn('void-button', 'void-click', () => show('sources'))} data-action="open-sources">Sources</void-button>
+          </void-actions>
+        </Show>
+      </void-empty>
+    </Show>
+  );
+
   /** An installed app's name, with the badge of a delisted one. */
   const RowLabel: Component<{ label: string; delisted: boolean }> = (p) => (
     <span class="app-store__row-label">
@@ -581,7 +641,8 @@ const AppStore: Component = () => {
     <void-shell nav="side" class="app-store">
       <void-sidebar aria-label="Apps">
         <void-nav-links ref={(el: HTMLElement) => { sections = el; }}>
-          <ViewLink view="catalog" label="Catalog" icon={<><rect x="3" y="3" width="7" height="7" rx="1.5" /><rect x="14" y="3" width="7" height="7" rx="1.5" /><rect x="3" y="14" width="7" height="7" rx="1.5" /><rect x="14" y="14" width="7" height="7" rx="1.5" /></>} />
+          <ViewLink view="catalog" label="Apps" icon={<><rect x="3" y="3" width="7" height="7" rx="1.5" /><rect x="14" y="3" width="7" height="7" rx="1.5" /><rect x="3" y="14" width="7" height="7" rx="1.5" /><rect x="14" y="14" width="7" height="7" rx="1.5" /></>} />
+          <ViewLink view="workflows" label="Workflows" icon={<><rect x="3" y="3" width="7" height="7" rx="1.5" /><rect x="14" y="14" width="7" height="7" rx="1.5" /><path d="M6.5 10v5a2.5 2.5 0 0 0 2.5 2.5h5" /></>} />
           <ViewLink view="installed" label="Installed" count={canManage() ? installedCount() : 0} icon={<><circle cx="12" cy="12" r="9" /><path d="m8.5 12.2 2.4 2.4 4.6-5" /></>} />
           <ViewLink view="hosted" label="Hosted services" count={hostedServices().length} icon={<><rect x="3" y="4" width="18" height="7" rx="1.5" /><rect x="3" y="13" width="18" height="7" rx="1.5" /><path d="M7 7.5h.01M7 16.5h.01" /></>} />
           <Show when={canChangeSources()}>
@@ -592,7 +653,13 @@ const AppStore: Component = () => {
       {/* Not <main>: the shell's own <main> is around the App Store. */}
       <div class="app-store__main" ref={(el) => { main = el; }}>
         <void-page width="full">
-          <Show when={!params.app}>
+          <Show when={view() === 'workflows' && !workflowId()}>
+            <void-page-head flush>
+              <h1>Workflows</h1>
+              <p>Ready-made workflows from WorkFort and other people</p>
+            </void-page-head>
+          </Show>
+          <Show when={!params.app && view() !== 'workflows'}>
             <void-page-head flush>
               <h1>{view() === 'sources' ? 'Sources' : 'Apps'}</h1>
               <p data-void-hide="narrow">
@@ -645,32 +712,13 @@ const AppStore: Component = () => {
               </void-select>
             </div>
 
-            <Show when={warnings().length > 0}>
-              <void-alert color="caution" class="app-store__banner" data-catalog-warnings>
-                <void-alert-title>Some catalog entries were skipped</void-alert-title>
-                <void-alert-description>
-                  <ul class="app-store__warnings">
-                    <For each={warnings()}>{(w) => <li>{w}</li>}</For>
-                  </ul>
-                </void-alert-description>
-              </void-alert>
-            </Show>
+            <Skipped warnings={warningsOf('warnings')} />
 
             <Show when={catalogsLoading() && listed().length === 0}>
               <div class="app-store__loading"><void-spinner label="Loading the catalog" /></div>
             </Show>
 
-            <Show when={catalogs()?.length === 0}>
-              <void-empty bordered data-no-sources>
-                <h3>No app sources</h3>
-                <p>{canChangeSources() ? 'Add a source to get apps for this Fort.' : 'Ask a Fort admin to add a source.'}</p>
-                <Show when={canChangeSources()}>
-                  <void-actions>
-                    <void-button variant="outline" ref={voidOn('void-button', 'void-click', () => show('sources'))} data-action="open-sources">Sources</void-button>
-                  </void-actions>
-                </Show>
-              </void-empty>
-            </Show>
+            <NoSources />
 
             <Show when={listed().length > 0 || (catalogs()?.length && !catalogsLoading() && failed().length === 0)}>
               <Show
@@ -707,33 +755,25 @@ const AppStore: Component = () => {
                         const { app, source } = entry;
                         const issues = () => compatibilityIssues(app, currentVersions());
                         return (
-                          <void-card variant="bordered" data-catalog-app={app.name} data-catalog-source={source.id}>
-                            <void-card-header>
-                              <void-card-title>
-                                <span class="app-store__card-head">
-                                  <AppIcon name={app.name} label={app.label} src={app.icon_url} size={52} />
-                                  <span class="app-store__card-name">
-                                    <a link href={appPath(entry)} onClick={() => { catalogScroll = main?.scrollTop ?? 0; }}>{app.label}</a>
-                                  </span>
-                                  <span class="app-store__card-tagline">{app.tagline}</span>
-                                </span>
-                              </void-card-title>
-                            </void-card-header>
-                            <void-card-body>
-                              <div class="app-store__card-body">
-                                <div class="app-store__meta">
-                                  <span class="app-store__version" data-app-meta>v{app.version.replace(/^v/, '')} by {app.author.name}</span>
-                                  <Show when={isInstalled(entry)}>
-                                    <void-state color="success" data-app-installed>Installed</void-state>
-                                  </Show>
-                                  <Show when={issues().length > 0}>
-                                    <void-state color="warning" data-compat>Upgrade required</void-state>
-                                  </Show>
-                                </div>
-                                <CardTags label={app.label} tags={appTags(app, popularity())} />
-                              </div>
-                            </void-card-body>
-                          </void-card>
+                          <StoreCard
+                            app={app.name}
+                            source={source.id}
+                            label={app.label}
+                            icon={app.icon_url}
+                            tagline={app.tagline}
+                            version={app.version}
+                            author={app.author.name}
+                            tags={appTags(app, popularity())}
+                            href={appPath(entry)}
+                            onOpen={keepScroll}
+                          >
+                            <Show when={isInstalled(entry)}>
+                              <void-state color="success" data-app-installed>Installed</void-state>
+                            </Show>
+                            <Show when={issues().length > 0}>
+                              <void-state color="warning" data-compat>Upgrade required</void-state>
+                            </Show>
+                          </StoreCard>
                         );
                       }}
                     </For>
@@ -772,6 +812,118 @@ const AppStore: Component = () => {
                     installed={isInstalled(entry())}
                     ready={recordsLoaded()}
                     onInstall={() => setSetup(entry())}
+                  />
+                )}
+              </Show>
+            </void-stack>
+          </Show>
+
+          <Show when={view() === 'workflows' && !workflowId()}>
+            <section aria-label="Workflows" data-view="workflows">
+              <CatalogError />
+
+              <div class="app-store__toolbar">
+                <void-input
+                  type="search"
+                  class="app-store__search"
+                  placeholder="Search workflows"
+                  aria-label="Search workflows"
+                  prop:value={workflowQuery()}
+                  ref={voidOn('void-input', 'void-input', (e) => setWorkflowQuery(e.detail.value))}
+                  data-workflow-search
+                />
+                <void-select class="app-store__category">
+                  <select aria-label="Category" onChange={(e) => setWorkflowCategory(e.currentTarget.value)} data-workflow-category>
+                    <option value="">All categories</option>
+                    <For each={workflowCategories()}>{(c) => <option value={c} selected={workflowCategory() === c}>{c}</option>}</For>
+                  </select>
+                </void-select>
+              </div>
+
+              <Skipped warnings={warningsOf('workflowWarnings')} />
+
+              <Show when={catalogsLoading() && workflows().length === 0}>
+                <div class="app-store__loading"><void-spinner label="Loading the workflows" /></div>
+              </Show>
+
+              <NoSources />
+
+              <Show when={workflows().length > 0 || (catalogs()?.length && !catalogsLoading() && failed().length === 0)}>
+                <Show
+                  when={filteredWorkflows().length > 0}
+                  fallback={
+                    <Show when={workflows().length > 0} fallback={<void-empty bordered data-workflows-empty><h3>No workflows yet</h3></void-empty>}>
+                      <void-empty size="sm">
+                        <h3>No workflows match</h3>
+                        <p>Try another search or category.</p>
+                      </void-empty>
+                    </Show>
+                  }
+                >
+                  <void-card-grid class="app-store__grid">
+                    <For each={filteredWorkflows()}>
+                      {(entry) => {
+                        const { workflow, source } = entry;
+                        return (
+                          <StoreCard
+                            workflow={workflow.name}
+                            source={source.id}
+                            label={workflow.label}
+                            icon={workflow.icon_url}
+                            tagline={workflow.tagline}
+                            version={workflow.version}
+                            author={workflow.author.name}
+                            tags={appTags(workflow, workflowPopularity())}
+                            href={workflowPath(entry)}
+                            onOpen={keepScroll}
+                          >
+                            <Show when={addedEntries().has(entryKey(source.id, workflow.entry_digest))}>
+                              <void-state color="success" data-workflow-added>Added</void-state>
+                            </Show>
+                          </StoreCard>
+                        );
+                      }}
+                    </For>
+                  </void-card-grid>
+                </Show>
+              </Show>
+            </section>
+          </Show>
+
+          <Show when={workflowId()}>
+            <void-stack gap="group" class="app-page" data-view="workflow">
+              <Show
+                when={workflowDetail()}
+                fallback={
+                  <>
+                    <BackLink href={viewPath('workflows')} action="all-workflows">All workflows</BackLink>
+                    <CatalogError />
+                    <Show when={catalogsLoading()}>
+                      <div class="app-store__loading"><void-spinner label="Loading the workflow" /></div>
+                    </Show>
+                    <Show when={catalogs() && !catalogsLoading() && failed().length === 0}>
+                      <void-empty bordered data-workflow-unknown>
+                        <h3>Workflow not found</h3>
+                        <p>This workflow is not in the store.</p>
+                      </void-empty>
+                    </Show>
+                  </>
+                }
+              >
+                {(entry) => (
+                  <WorkflowPage
+                    fort={params.fort}
+                    listed={entry()}
+                    tags={appTags(entry().workflow, workflowPopularity())}
+                    subpage={workflowSubpage()}
+                    path={(subpage) => workflowPath(entry(), subpage)}
+                    listPath={viewPath('workflows')}
+                    hasFlow={hasFlow()}
+                    onAddFlow={flowApp() && (() => { setAddNext(true); setSetup(flowApp()!); })}
+                    addNext={addNext()}
+                    onAddNextDone={() => setAddNext(false)}
+                    onReload={() => { setAddNext(false); readAgain([entry().source]); }}
+                    onNavigate={navigate}
                   />
                 )}
               </Show>
@@ -918,7 +1070,7 @@ const AppStore: Component = () => {
             open
             installed={isInstalled(entry()) || localByName().has(entry().app.name)}
             canManage={canManage()}
-            onClose={() => setSetup(null)}
+            onClose={() => { setSetup(null); setAddNext(false); }}
             onAdd={addFromCatalog}
             onLocalInstalled={installedLocally}
           />

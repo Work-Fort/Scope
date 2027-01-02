@@ -1,0 +1,1604 @@
+{
+  "version": 1,
+  "description": "Contract vectors for Catalog.workflows. See CatalogWorkflow in proto/workfort/armory/v1/catalog.proto. `manifest_keys` are the members that are in entry_digest, and `armory_keys` those that only Armory writes, which never are. In `entries`, `published` is the workflow as Armory writes it, `canonical` the exact text that is hashed as UTF-8, and `same` whether the digest is that of the entry `same_as`. An empty list is never in `canonical`. `catalogs` are bodies of GET /catalog.json; `before-workflows` is from an Armory older than the field. The apps in them are those of armory_catalog_entry_v1.json, with the same digests. `responses` are bodies of the public API. The bundles are those of flow_template_import_v1.json. Pictures are examples.",
+  "manifest_keys": {
+    "workflow": [
+      "id",
+      "name",
+      "label",
+      "version",
+      "tagline",
+      "description",
+      "category",
+      "author",
+      "license",
+      "repo_url",
+      "docs_url",
+      "tags",
+      "min_flow_version",
+      "bundle_digest",
+      "bundle_size_bytes",
+      "preview_assets"
+    ],
+    "author": [
+      "name",
+      "url"
+    ],
+    "preview_asset": [
+      "digest",
+      "media_type",
+      "alt"
+    ]
+  },
+  "armory_keys": {
+    "workflow": [
+      "icon_url",
+      "bundle_url",
+      "preview_summary",
+      "entry_digest",
+      "security_scan"
+    ],
+    "preview_asset": [
+      "url"
+    ]
+  },
+  "entries": [
+    {
+      "id": "base",
+      "title": "Every member",
+      "published": {
+        "id": "release-approval",
+        "name": "release-approval",
+        "label": "Release approval",
+        "version": "1.2.0",
+        "tagline": "Plan, review and release with one approval",
+        "description": "Plan a change, review it and release it.\nA person approves every release — Größe 😀.",
+        "category": "productivity",
+        "author": {
+          "name": "Example Org",
+          "url": "https://example.org"
+        },
+        "license": "Apache-2.0",
+        "repo_url": "https://github.com/example-org/release-approval",
+        "docs_url": "https://example.org/docs",
+        "icon_url": "https://apps.workfort.dev/icons/release-approval.png",
+        "tags": [
+          "release",
+          "approval"
+        ],
+        "min_flow_version": "0.210.0",
+        "bundle_digest": "sha256:fad62edd42c013085b99b4850db720c47736a68cd1761df4af517bfd7f5cf6e8",
+        "bundle_size_bytes": 4492,
+        "bundle_url": "/workflows/sha256/fad62edd42c013085b99b4850db720c47736a68cd1761df4af517bfd7f5cf6e8.json",
+        "preview_assets": [
+          {
+            "digest": "sha256:7827ba8d8841c57932d98e4f7ea4f360c7a09ee3f79b14c1ec087043c8536cdd",
+            "media_type": "image/png",
+            "alt": "The board with four steps",
+            "url": "/workflows/sha256/7827ba8d8841c57932d98e4f7ea4f360c7a09ee3f79b14c1ec087043c8536cdd.png"
+          },
+          {
+            "digest": "sha256:5cfa7a0f7ee016aa112a313ac5d4f467f0c1bdbc042b48e8dc657c3f1900e3d0",
+            "media_type": "image/webp",
+            "alt": "One item at the approval",
+            "url": "/workflows/sha256/5cfa7a0f7ee016aa112a313ac5d4f467f0c1bdbc042b48e8dc657c3f1900e3d0.webp"
+          }
+        ],
+        "preview_summary": {
+          "step_count": 4,
+          "gate_count": 1,
+          "transition_count": 4,
+          "hook_count": 5,
+          "starter_rule_count": 2,
+          "slot_count": 4,
+          "effects": [
+            "gate_card",
+            "merge_pr",
+            "post_message",
+            "submit_job",
+            "wake_agent"
+          ]
+        },
+        "entry_digest": "sha256:c554a4536c1b32d7cd8749361996f38fe3716fd7feb40e512e9a61db641cd1e6"
+      },
+      "canonical": "{\"author\":{\"name\":\"Example Org\",\"url\":\"https://example.org\"},\"bundle_digest\":\"sha256:fad62edd42c013085b99b4850db720c47736a68cd1761df4af517bfd7f5cf6e8\",\"bundle_size_bytes\":4492,\"category\":\"productivity\",\"description\":\"Plan a change, review it and release it.\\nA person approves every release — Größe 😀.\",\"docs_url\":\"https://example.org/docs\",\"id\":\"release-approval\",\"label\":\"Release approval\",\"license\":\"Apache-2.0\",\"min_flow_version\":\"0.210.0\",\"name\":\"release-approval\",\"preview_assets\":[{\"alt\":\"The board with four steps\",\"digest\":\"sha256:7827ba8d8841c57932d98e4f7ea4f360c7a09ee3f79b14c1ec087043c8536cdd\",\"media_type\":\"image/png\"},{\"alt\":\"One item at the approval\",\"digest\":\"sha256:5cfa7a0f7ee016aa112a313ac5d4f467f0c1bdbc042b48e8dc657c3f1900e3d0\",\"media_type\":\"image/webp\"}],\"repo_url\":\"https://github.com/example-org/release-approval\",\"tagline\":\"Plan, review and release with one approval\",\"tags\":[\"release\",\"approval\"],\"version\":\"1.2.0\"}",
+      "entry_digest": "sha256:c554a4536c1b32d7cd8749361996f38fe3716fd7feb40e512e9a61db641cd1e6"
+    },
+    {
+      "id": "minimal",
+      "title": "Only required members, and empty lists as [] in catalog.json",
+      "published": {
+        "id": "todo",
+        "name": "todo",
+        "label": "To do",
+        "version": "0.1.0",
+        "tagline": "Open and done",
+        "description": "The smallest workflow.",
+        "category": "productivity",
+        "author": {
+          "name": "Example Org"
+        },
+        "license": "MIT",
+        "tags": [],
+        "bundle_digest": "sha256:4e3dcfbe40c5a23915048c97bf049c582309ce94dd50cd21211c787df399d625",
+        "bundle_size_bytes": 229,
+        "bundle_url": "/workflows/sha256/4e3dcfbe40c5a23915048c97bf049c582309ce94dd50cd21211c787df399d625.json",
+        "preview_assets": [],
+        "preview_summary": {
+          "step_count": 2,
+          "gate_count": 0,
+          "transition_count": 1,
+          "hook_count": 0,
+          "starter_rule_count": 0,
+          "slot_count": 0,
+          "effects": []
+        },
+        "entry_digest": "sha256:aef343f373a534856dad9aa802ea7e154f8ea014e88f6111d1a9ba439bb4f4cc"
+      },
+      "canonical": "{\"author\":{\"name\":\"Example Org\"},\"bundle_digest\":\"sha256:4e3dcfbe40c5a23915048c97bf049c582309ce94dd50cd21211c787df399d625\",\"bundle_size_bytes\":229,\"category\":\"productivity\",\"description\":\"The smallest workflow.\",\"id\":\"todo\",\"label\":\"To do\",\"license\":\"MIT\",\"name\":\"todo\",\"tagline\":\"Open and done\",\"version\":\"0.1.0\"}",
+      "entry_digest": "sha256:aef343f373a534856dad9aa802ea7e154f8ea014e88f6111d1a9ba439bb4f4cc"
+    },
+    {
+      "id": "minimal-lists-absent",
+      "title": "Empty lists that the writer left out",
+      "same_as": "minimal",
+      "same": true,
+      "published": {
+        "id": "todo",
+        "name": "todo",
+        "label": "To do",
+        "version": "0.1.0",
+        "tagline": "Open and done",
+        "description": "The smallest workflow.",
+        "category": "productivity",
+        "author": {
+          "name": "Example Org"
+        },
+        "license": "MIT",
+        "bundle_digest": "sha256:4e3dcfbe40c5a23915048c97bf049c582309ce94dd50cd21211c787df399d625",
+        "bundle_size_bytes": 229,
+        "bundle_url": "/workflows/sha256/4e3dcfbe40c5a23915048c97bf049c582309ce94dd50cd21211c787df399d625.json",
+        "preview_summary": {
+          "step_count": 2,
+          "gate_count": 0,
+          "transition_count": 1,
+          "hook_count": 0,
+          "starter_rule_count": 0,
+          "slot_count": 0,
+          "effects": []
+        },
+        "entry_digest": "sha256:aef343f373a534856dad9aa802ea7e154f8ea014e88f6111d1a9ba439bb4f4cc"
+      },
+      "canonical": "{\"author\":{\"name\":\"Example Org\"},\"bundle_digest\":\"sha256:4e3dcfbe40c5a23915048c97bf049c582309ce94dd50cd21211c787df399d625\",\"bundle_size_bytes\":229,\"category\":\"productivity\",\"description\":\"The smallest workflow.\",\"id\":\"todo\",\"label\":\"To do\",\"license\":\"MIT\",\"name\":\"todo\",\"tagline\":\"Open and done\",\"version\":\"0.1.0\"}",
+      "entry_digest": "sha256:aef343f373a534856dad9aa802ea7e154f8ea014e88f6111d1a9ba439bb4f4cc"
+    },
+    {
+      "id": "moved",
+      "title": "Every address changed",
+      "same_as": "base",
+      "same": true,
+      "published": {
+        "id": "release-approval",
+        "name": "release-approval",
+        "label": "Release approval",
+        "version": "1.2.0",
+        "tagline": "Plan, review and release with one approval",
+        "description": "Plan a change, review it and release it.\nA person approves every release — Größe 😀.",
+        "category": "productivity",
+        "author": {
+          "name": "Example Org",
+          "url": "https://example.org"
+        },
+        "license": "Apache-2.0",
+        "repo_url": "https://github.com/example-org/release-approval",
+        "docs_url": "https://example.org/docs",
+        "icon_url": "https://files.example.org/icon.png",
+        "tags": [
+          "release",
+          "approval"
+        ],
+        "min_flow_version": "0.210.0",
+        "bundle_digest": "sha256:fad62edd42c013085b99b4850db720c47736a68cd1761df4af517bfd7f5cf6e8",
+        "bundle_size_bytes": 4492,
+        "bundle_url": "https://files.example.org/workflows/sha256/fad62edd42c013085b99b4850db720c47736a68cd1761df4af517bfd7f5cf6e8.json",
+        "preview_assets": [
+          {
+            "digest": "sha256:7827ba8d8841c57932d98e4f7ea4f360c7a09ee3f79b14c1ec087043c8536cdd",
+            "media_type": "image/png",
+            "alt": "The board with four steps",
+            "url": "https://files.example.org/workflows/sha256/7827ba8d8841c57932d98e4f7ea4f360c7a09ee3f79b14c1ec087043c8536cdd.png"
+          },
+          {
+            "digest": "sha256:5cfa7a0f7ee016aa112a313ac5d4f467f0c1bdbc042b48e8dc657c3f1900e3d0",
+            "media_type": "image/webp",
+            "alt": "One item at the approval",
+            "url": "https://files.example.org/workflows/sha256/5cfa7a0f7ee016aa112a313ac5d4f467f0c1bdbc042b48e8dc657c3f1900e3d0.webp"
+          }
+        ],
+        "preview_summary": {
+          "step_count": 4,
+          "gate_count": 1,
+          "transition_count": 4,
+          "hook_count": 5,
+          "starter_rule_count": 2,
+          "slot_count": 4,
+          "effects": [
+            "gate_card",
+            "merge_pr",
+            "post_message",
+            "submit_job",
+            "wake_agent"
+          ]
+        },
+        "entry_digest": "sha256:c554a4536c1b32d7cd8749361996f38fe3716fd7feb40e512e9a61db641cd1e6"
+      },
+      "canonical": "{\"author\":{\"name\":\"Example Org\",\"url\":\"https://example.org\"},\"bundle_digest\":\"sha256:fad62edd42c013085b99b4850db720c47736a68cd1761df4af517bfd7f5cf6e8\",\"bundle_size_bytes\":4492,\"category\":\"productivity\",\"description\":\"Plan a change, review it and release it.\\nA person approves every release — Größe 😀.\",\"docs_url\":\"https://example.org/docs\",\"id\":\"release-approval\",\"label\":\"Release approval\",\"license\":\"Apache-2.0\",\"min_flow_version\":\"0.210.0\",\"name\":\"release-approval\",\"preview_assets\":[{\"alt\":\"The board with four steps\",\"digest\":\"sha256:7827ba8d8841c57932d98e4f7ea4f360c7a09ee3f79b14c1ec087043c8536cdd\",\"media_type\":\"image/png\"},{\"alt\":\"One item at the approval\",\"digest\":\"sha256:5cfa7a0f7ee016aa112a313ac5d4f467f0c1bdbc042b48e8dc657c3f1900e3d0\",\"media_type\":\"image/webp\"}],\"repo_url\":\"https://github.com/example-org/release-approval\",\"tagline\":\"Plan, review and release with one approval\",\"tags\":[\"release\",\"approval\"],\"version\":\"1.2.0\"}",
+      "entry_digest": "sha256:c554a4536c1b32d7cd8749361996f38fe3716fd7feb40e512e9a61db641cd1e6"
+    },
+    {
+      "id": "no-summary-or-icon",
+      "title": "What Armory adds is gone",
+      "same_as": "base",
+      "same": true,
+      "published": {
+        "id": "release-approval",
+        "name": "release-approval",
+        "label": "Release approval",
+        "version": "1.2.0",
+        "tagline": "Plan, review and release with one approval",
+        "description": "Plan a change, review it and release it.\nA person approves every release — Größe 😀.",
+        "category": "productivity",
+        "author": {
+          "name": "Example Org",
+          "url": "https://example.org"
+        },
+        "license": "Apache-2.0",
+        "repo_url": "https://github.com/example-org/release-approval",
+        "docs_url": "https://example.org/docs",
+        "tags": [
+          "release",
+          "approval"
+        ],
+        "min_flow_version": "0.210.0",
+        "bundle_digest": "sha256:fad62edd42c013085b99b4850db720c47736a68cd1761df4af517bfd7f5cf6e8",
+        "bundle_size_bytes": 4492,
+        "bundle_url": "/workflows/sha256/fad62edd42c013085b99b4850db720c47736a68cd1761df4af517bfd7f5cf6e8.json",
+        "preview_assets": [
+          {
+            "digest": "sha256:7827ba8d8841c57932d98e4f7ea4f360c7a09ee3f79b14c1ec087043c8536cdd",
+            "media_type": "image/png",
+            "alt": "The board with four steps",
+            "url": "/workflows/sha256/7827ba8d8841c57932d98e4f7ea4f360c7a09ee3f79b14c1ec087043c8536cdd.png"
+          },
+          {
+            "digest": "sha256:5cfa7a0f7ee016aa112a313ac5d4f467f0c1bdbc042b48e8dc657c3f1900e3d0",
+            "media_type": "image/webp",
+            "alt": "One item at the approval",
+            "url": "/workflows/sha256/5cfa7a0f7ee016aa112a313ac5d4f467f0c1bdbc042b48e8dc657c3f1900e3d0.webp"
+          }
+        ],
+        "entry_digest": "sha256:c554a4536c1b32d7cd8749361996f38fe3716fd7feb40e512e9a61db641cd1e6"
+      },
+      "canonical": "{\"author\":{\"name\":\"Example Org\",\"url\":\"https://example.org\"},\"bundle_digest\":\"sha256:fad62edd42c013085b99b4850db720c47736a68cd1761df4af517bfd7f5cf6e8\",\"bundle_size_bytes\":4492,\"category\":\"productivity\",\"description\":\"Plan a change, review it and release it.\\nA person approves every release — Größe 😀.\",\"docs_url\":\"https://example.org/docs\",\"id\":\"release-approval\",\"label\":\"Release approval\",\"license\":\"Apache-2.0\",\"min_flow_version\":\"0.210.0\",\"name\":\"release-approval\",\"preview_assets\":[{\"alt\":\"The board with four steps\",\"digest\":\"sha256:7827ba8d8841c57932d98e4f7ea4f360c7a09ee3f79b14c1ec087043c8536cdd\",\"media_type\":\"image/png\"},{\"alt\":\"One item at the approval\",\"digest\":\"sha256:5cfa7a0f7ee016aa112a313ac5d4f467f0c1bdbc042b48e8dc657c3f1900e3d0\",\"media_type\":\"image/webp\"}],\"repo_url\":\"https://github.com/example-org/release-approval\",\"tagline\":\"Plan, review and release with one approval\",\"tags\":[\"release\",\"approval\"],\"version\":\"1.2.0\"}",
+      "entry_digest": "sha256:c554a4536c1b32d7cd8749361996f38fe3716fd7feb40e512e9a61db641cd1e6"
+    },
+    {
+      "id": "summary-changed",
+      "title": "Armory counts something else",
+      "same_as": "base",
+      "same": true,
+      "published": {
+        "id": "release-approval",
+        "name": "release-approval",
+        "label": "Release approval",
+        "version": "1.2.0",
+        "tagline": "Plan, review and release with one approval",
+        "description": "Plan a change, review it and release it.\nA person approves every release — Größe 😀.",
+        "category": "productivity",
+        "author": {
+          "name": "Example Org",
+          "url": "https://example.org"
+        },
+        "license": "Apache-2.0",
+        "repo_url": "https://github.com/example-org/release-approval",
+        "docs_url": "https://example.org/docs",
+        "icon_url": "https://apps.workfort.dev/icons/release-approval.png",
+        "tags": [
+          "release",
+          "approval"
+        ],
+        "min_flow_version": "0.210.0",
+        "bundle_digest": "sha256:fad62edd42c013085b99b4850db720c47736a68cd1761df4af517bfd7f5cf6e8",
+        "bundle_size_bytes": 4492,
+        "bundle_url": "/workflows/sha256/fad62edd42c013085b99b4850db720c47736a68cd1761df4af517bfd7f5cf6e8.json",
+        "preview_assets": [
+          {
+            "digest": "sha256:7827ba8d8841c57932d98e4f7ea4f360c7a09ee3f79b14c1ec087043c8536cdd",
+            "media_type": "image/png",
+            "alt": "The board with four steps",
+            "url": "/workflows/sha256/7827ba8d8841c57932d98e4f7ea4f360c7a09ee3f79b14c1ec087043c8536cdd.png"
+          },
+          {
+            "digest": "sha256:5cfa7a0f7ee016aa112a313ac5d4f467f0c1bdbc042b48e8dc657c3f1900e3d0",
+            "media_type": "image/webp",
+            "alt": "One item at the approval",
+            "url": "/workflows/sha256/5cfa7a0f7ee016aa112a313ac5d4f467f0c1bdbc042b48e8dc657c3f1900e3d0.webp"
+          }
+        ],
+        "preview_summary": {
+          "step_count": 4,
+          "gate_count": 1,
+          "transition_count": 4,
+          "hook_count": 9,
+          "starter_rule_count": 2,
+          "slot_count": 4,
+          "effects": [
+            "something_new"
+          ]
+        },
+        "entry_digest": "sha256:c554a4536c1b32d7cd8749361996f38fe3716fd7feb40e512e9a61db641cd1e6"
+      },
+      "canonical": "{\"author\":{\"name\":\"Example Org\",\"url\":\"https://example.org\"},\"bundle_digest\":\"sha256:fad62edd42c013085b99b4850db720c47736a68cd1761df4af517bfd7f5cf6e8\",\"bundle_size_bytes\":4492,\"category\":\"productivity\",\"description\":\"Plan a change, review it and release it.\\nA person approves every release — Größe 😀.\",\"docs_url\":\"https://example.org/docs\",\"id\":\"release-approval\",\"label\":\"Release approval\",\"license\":\"Apache-2.0\",\"min_flow_version\":\"0.210.0\",\"name\":\"release-approval\",\"preview_assets\":[{\"alt\":\"The board with four steps\",\"digest\":\"sha256:7827ba8d8841c57932d98e4f7ea4f360c7a09ee3f79b14c1ec087043c8536cdd\",\"media_type\":\"image/png\"},{\"alt\":\"One item at the approval\",\"digest\":\"sha256:5cfa7a0f7ee016aa112a313ac5d4f467f0c1bdbc042b48e8dc657c3f1900e3d0\",\"media_type\":\"image/webp\"}],\"repo_url\":\"https://github.com/example-org/release-approval\",\"tagline\":\"Plan, review and release with one approval\",\"tags\":[\"release\",\"approval\"],\"version\":\"1.2.0\"}",
+      "entry_digest": "sha256:c554a4536c1b32d7cd8749361996f38fe3716fd7feb40e512e9a61db641cd1e6"
+    },
+    {
+      "id": "bundle-changed",
+      "title": "Other bytes",
+      "same_as": "base",
+      "same": false,
+      "published": {
+        "id": "release-approval",
+        "name": "release-approval",
+        "label": "Release approval",
+        "version": "1.2.0",
+        "tagline": "Plan, review and release with one approval",
+        "description": "Plan a change, review it and release it.\nA person approves every release — Größe 😀.",
+        "category": "productivity",
+        "author": {
+          "name": "Example Org",
+          "url": "https://example.org"
+        },
+        "license": "Apache-2.0",
+        "repo_url": "https://github.com/example-org/release-approval",
+        "docs_url": "https://example.org/docs",
+        "icon_url": "https://apps.workfort.dev/icons/release-approval.png",
+        "tags": [
+          "release",
+          "approval"
+        ],
+        "min_flow_version": "0.210.0",
+        "bundle_digest": "sha256:4e3dcfbe40c5a23915048c97bf049c582309ce94dd50cd21211c787df399d625",
+        "bundle_size_bytes": 4492,
+        "bundle_url": "/workflows/sha256/fad62edd42c013085b99b4850db720c47736a68cd1761df4af517bfd7f5cf6e8.json",
+        "preview_assets": [
+          {
+            "digest": "sha256:7827ba8d8841c57932d98e4f7ea4f360c7a09ee3f79b14c1ec087043c8536cdd",
+            "media_type": "image/png",
+            "alt": "The board with four steps",
+            "url": "/workflows/sha256/7827ba8d8841c57932d98e4f7ea4f360c7a09ee3f79b14c1ec087043c8536cdd.png"
+          },
+          {
+            "digest": "sha256:5cfa7a0f7ee016aa112a313ac5d4f467f0c1bdbc042b48e8dc657c3f1900e3d0",
+            "media_type": "image/webp",
+            "alt": "One item at the approval",
+            "url": "/workflows/sha256/5cfa7a0f7ee016aa112a313ac5d4f467f0c1bdbc042b48e8dc657c3f1900e3d0.webp"
+          }
+        ],
+        "preview_summary": {
+          "step_count": 4,
+          "gate_count": 1,
+          "transition_count": 4,
+          "hook_count": 5,
+          "starter_rule_count": 2,
+          "slot_count": 4,
+          "effects": [
+            "gate_card",
+            "merge_pr",
+            "post_message",
+            "submit_job",
+            "wake_agent"
+          ]
+        },
+        "entry_digest": "sha256:eaa1a682ea7746a7f856cf951bcd1bde3aa520107db3ff9d629cc9e7dbc042cc"
+      },
+      "canonical": "{\"author\":{\"name\":\"Example Org\",\"url\":\"https://example.org\"},\"bundle_digest\":\"sha256:4e3dcfbe40c5a23915048c97bf049c582309ce94dd50cd21211c787df399d625\",\"bundle_size_bytes\":4492,\"category\":\"productivity\",\"description\":\"Plan a change, review it and release it.\\nA person approves every release — Größe 😀.\",\"docs_url\":\"https://example.org/docs\",\"id\":\"release-approval\",\"label\":\"Release approval\",\"license\":\"Apache-2.0\",\"min_flow_version\":\"0.210.0\",\"name\":\"release-approval\",\"preview_assets\":[{\"alt\":\"The board with four steps\",\"digest\":\"sha256:7827ba8d8841c57932d98e4f7ea4f360c7a09ee3f79b14c1ec087043c8536cdd\",\"media_type\":\"image/png\"},{\"alt\":\"One item at the approval\",\"digest\":\"sha256:5cfa7a0f7ee016aa112a313ac5d4f467f0c1bdbc042b48e8dc657c3f1900e3d0\",\"media_type\":\"image/webp\"}],\"repo_url\":\"https://github.com/example-org/release-approval\",\"tagline\":\"Plan, review and release with one approval\",\"tags\":[\"release\",\"approval\"],\"version\":\"1.2.0\"}",
+      "entry_digest": "sha256:eaa1a682ea7746a7f856cf951bcd1bde3aa520107db3ff9d629cc9e7dbc042cc"
+    },
+    {
+      "id": "size-changed",
+      "title": "Another size",
+      "same_as": "base",
+      "same": false,
+      "published": {
+        "id": "release-approval",
+        "name": "release-approval",
+        "label": "Release approval",
+        "version": "1.2.0",
+        "tagline": "Plan, review and release with one approval",
+        "description": "Plan a change, review it and release it.\nA person approves every release — Größe 😀.",
+        "category": "productivity",
+        "author": {
+          "name": "Example Org",
+          "url": "https://example.org"
+        },
+        "license": "Apache-2.0",
+        "repo_url": "https://github.com/example-org/release-approval",
+        "docs_url": "https://example.org/docs",
+        "icon_url": "https://apps.workfort.dev/icons/release-approval.png",
+        "tags": [
+          "release",
+          "approval"
+        ],
+        "min_flow_version": "0.210.0",
+        "bundle_digest": "sha256:fad62edd42c013085b99b4850db720c47736a68cd1761df4af517bfd7f5cf6e8",
+        "bundle_size_bytes": 4493,
+        "bundle_url": "/workflows/sha256/fad62edd42c013085b99b4850db720c47736a68cd1761df4af517bfd7f5cf6e8.json",
+        "preview_assets": [
+          {
+            "digest": "sha256:7827ba8d8841c57932d98e4f7ea4f360c7a09ee3f79b14c1ec087043c8536cdd",
+            "media_type": "image/png",
+            "alt": "The board with four steps",
+            "url": "/workflows/sha256/7827ba8d8841c57932d98e4f7ea4f360c7a09ee3f79b14c1ec087043c8536cdd.png"
+          },
+          {
+            "digest": "sha256:5cfa7a0f7ee016aa112a313ac5d4f467f0c1bdbc042b48e8dc657c3f1900e3d0",
+            "media_type": "image/webp",
+            "alt": "One item at the approval",
+            "url": "/workflows/sha256/5cfa7a0f7ee016aa112a313ac5d4f467f0c1bdbc042b48e8dc657c3f1900e3d0.webp"
+          }
+        ],
+        "preview_summary": {
+          "step_count": 4,
+          "gate_count": 1,
+          "transition_count": 4,
+          "hook_count": 5,
+          "starter_rule_count": 2,
+          "slot_count": 4,
+          "effects": [
+            "gate_card",
+            "merge_pr",
+            "post_message",
+            "submit_job",
+            "wake_agent"
+          ]
+        },
+        "entry_digest": "sha256:372e4c733593f25b6b71dee902cabba1323abe08a3dc12dc4a7a2c86d1ad56cf"
+      },
+      "canonical": "{\"author\":{\"name\":\"Example Org\",\"url\":\"https://example.org\"},\"bundle_digest\":\"sha256:fad62edd42c013085b99b4850db720c47736a68cd1761df4af517bfd7f5cf6e8\",\"bundle_size_bytes\":4493,\"category\":\"productivity\",\"description\":\"Plan a change, review it and release it.\\nA person approves every release — Größe 😀.\",\"docs_url\":\"https://example.org/docs\",\"id\":\"release-approval\",\"label\":\"Release approval\",\"license\":\"Apache-2.0\",\"min_flow_version\":\"0.210.0\",\"name\":\"release-approval\",\"preview_assets\":[{\"alt\":\"The board with four steps\",\"digest\":\"sha256:7827ba8d8841c57932d98e4f7ea4f360c7a09ee3f79b14c1ec087043c8536cdd\",\"media_type\":\"image/png\"},{\"alt\":\"One item at the approval\",\"digest\":\"sha256:5cfa7a0f7ee016aa112a313ac5d4f467f0c1bdbc042b48e8dc657c3f1900e3d0\",\"media_type\":\"image/webp\"}],\"repo_url\":\"https://github.com/example-org/release-approval\",\"tagline\":\"Plan, review and release with one approval\",\"tags\":[\"release\",\"approval\"],\"version\":\"1.2.0\"}",
+      "entry_digest": "sha256:372e4c733593f25b6b71dee902cabba1323abe08a3dc12dc4a7a2c86d1ad56cf"
+    },
+    {
+      "id": "version-changed",
+      "title": "Another version of the same bundle",
+      "same_as": "base",
+      "same": false,
+      "published": {
+        "id": "release-approval",
+        "name": "release-approval",
+        "label": "Release approval",
+        "version": "1.2.1",
+        "tagline": "Plan, review and release with one approval",
+        "description": "Plan a change, review it and release it.\nA person approves every release — Größe 😀.",
+        "category": "productivity",
+        "author": {
+          "name": "Example Org",
+          "url": "https://example.org"
+        },
+        "license": "Apache-2.0",
+        "repo_url": "https://github.com/example-org/release-approval",
+        "docs_url": "https://example.org/docs",
+        "icon_url": "https://apps.workfort.dev/icons/release-approval.png",
+        "tags": [
+          "release",
+          "approval"
+        ],
+        "min_flow_version": "0.210.0",
+        "bundle_digest": "sha256:fad62edd42c013085b99b4850db720c47736a68cd1761df4af517bfd7f5cf6e8",
+        "bundle_size_bytes": 4492,
+        "bundle_url": "/workflows/sha256/fad62edd42c013085b99b4850db720c47736a68cd1761df4af517bfd7f5cf6e8.json",
+        "preview_assets": [
+          {
+            "digest": "sha256:7827ba8d8841c57932d98e4f7ea4f360c7a09ee3f79b14c1ec087043c8536cdd",
+            "media_type": "image/png",
+            "alt": "The board with four steps",
+            "url": "/workflows/sha256/7827ba8d8841c57932d98e4f7ea4f360c7a09ee3f79b14c1ec087043c8536cdd.png"
+          },
+          {
+            "digest": "sha256:5cfa7a0f7ee016aa112a313ac5d4f467f0c1bdbc042b48e8dc657c3f1900e3d0",
+            "media_type": "image/webp",
+            "alt": "One item at the approval",
+            "url": "/workflows/sha256/5cfa7a0f7ee016aa112a313ac5d4f467f0c1bdbc042b48e8dc657c3f1900e3d0.webp"
+          }
+        ],
+        "preview_summary": {
+          "step_count": 4,
+          "gate_count": 1,
+          "transition_count": 4,
+          "hook_count": 5,
+          "starter_rule_count": 2,
+          "slot_count": 4,
+          "effects": [
+            "gate_card",
+            "merge_pr",
+            "post_message",
+            "submit_job",
+            "wake_agent"
+          ]
+        },
+        "entry_digest": "sha256:8b59d74519032478f25af8e3b4f4c0a3df847ce48b75fdbea4cbc6fa11b040ae"
+      },
+      "canonical": "{\"author\":{\"name\":\"Example Org\",\"url\":\"https://example.org\"},\"bundle_digest\":\"sha256:fad62edd42c013085b99b4850db720c47736a68cd1761df4af517bfd7f5cf6e8\",\"bundle_size_bytes\":4492,\"category\":\"productivity\",\"description\":\"Plan a change, review it and release it.\\nA person approves every release — Größe 😀.\",\"docs_url\":\"https://example.org/docs\",\"id\":\"release-approval\",\"label\":\"Release approval\",\"license\":\"Apache-2.0\",\"min_flow_version\":\"0.210.0\",\"name\":\"release-approval\",\"preview_assets\":[{\"alt\":\"The board with four steps\",\"digest\":\"sha256:7827ba8d8841c57932d98e4f7ea4f360c7a09ee3f79b14c1ec087043c8536cdd\",\"media_type\":\"image/png\"},{\"alt\":\"One item at the approval\",\"digest\":\"sha256:5cfa7a0f7ee016aa112a313ac5d4f467f0c1bdbc042b48e8dc657c3f1900e3d0\",\"media_type\":\"image/webp\"}],\"repo_url\":\"https://github.com/example-org/release-approval\",\"tagline\":\"Plan, review and release with one approval\",\"tags\":[\"release\",\"approval\"],\"version\":\"1.2.1\"}",
+      "entry_digest": "sha256:8b59d74519032478f25af8e3b4f4c0a3df847ce48b75fdbea4cbc6fa11b040ae"
+    },
+    {
+      "id": "needs-newer-flow",
+      "title": "Another lowest version",
+      "same_as": "base",
+      "same": false,
+      "published": {
+        "id": "release-approval",
+        "name": "release-approval",
+        "label": "Release approval",
+        "version": "1.2.0",
+        "tagline": "Plan, review and release with one approval",
+        "description": "Plan a change, review it and release it.\nA person approves every release — Größe 😀.",
+        "category": "productivity",
+        "author": {
+          "name": "Example Org",
+          "url": "https://example.org"
+        },
+        "license": "Apache-2.0",
+        "repo_url": "https://github.com/example-org/release-approval",
+        "docs_url": "https://example.org/docs",
+        "icon_url": "https://apps.workfort.dev/icons/release-approval.png",
+        "tags": [
+          "release",
+          "approval"
+        ],
+        "min_flow_version": "0.211.0",
+        "bundle_digest": "sha256:fad62edd42c013085b99b4850db720c47736a68cd1761df4af517bfd7f5cf6e8",
+        "bundle_size_bytes": 4492,
+        "bundle_url": "/workflows/sha256/fad62edd42c013085b99b4850db720c47736a68cd1761df4af517bfd7f5cf6e8.json",
+        "preview_assets": [
+          {
+            "digest": "sha256:7827ba8d8841c57932d98e4f7ea4f360c7a09ee3f79b14c1ec087043c8536cdd",
+            "media_type": "image/png",
+            "alt": "The board with four steps",
+            "url": "/workflows/sha256/7827ba8d8841c57932d98e4f7ea4f360c7a09ee3f79b14c1ec087043c8536cdd.png"
+          },
+          {
+            "digest": "sha256:5cfa7a0f7ee016aa112a313ac5d4f467f0c1bdbc042b48e8dc657c3f1900e3d0",
+            "media_type": "image/webp",
+            "alt": "One item at the approval",
+            "url": "/workflows/sha256/5cfa7a0f7ee016aa112a313ac5d4f467f0c1bdbc042b48e8dc657c3f1900e3d0.webp"
+          }
+        ],
+        "preview_summary": {
+          "step_count": 4,
+          "gate_count": 1,
+          "transition_count": 4,
+          "hook_count": 5,
+          "starter_rule_count": 2,
+          "slot_count": 4,
+          "effects": [
+            "gate_card",
+            "merge_pr",
+            "post_message",
+            "submit_job",
+            "wake_agent"
+          ]
+        },
+        "entry_digest": "sha256:ff3cffe819e8d5d32936a7b0f2494ec0d444ae25205e55b1a44562bb97bab824"
+      },
+      "canonical": "{\"author\":{\"name\":\"Example Org\",\"url\":\"https://example.org\"},\"bundle_digest\":\"sha256:fad62edd42c013085b99b4850db720c47736a68cd1761df4af517bfd7f5cf6e8\",\"bundle_size_bytes\":4492,\"category\":\"productivity\",\"description\":\"Plan a change, review it and release it.\\nA person approves every release — Größe 😀.\",\"docs_url\":\"https://example.org/docs\",\"id\":\"release-approval\",\"label\":\"Release approval\",\"license\":\"Apache-2.0\",\"min_flow_version\":\"0.211.0\",\"name\":\"release-approval\",\"preview_assets\":[{\"alt\":\"The board with four steps\",\"digest\":\"sha256:7827ba8d8841c57932d98e4f7ea4f360c7a09ee3f79b14c1ec087043c8536cdd\",\"media_type\":\"image/png\"},{\"alt\":\"One item at the approval\",\"digest\":\"sha256:5cfa7a0f7ee016aa112a313ac5d4f467f0c1bdbc042b48e8dc657c3f1900e3d0\",\"media_type\":\"image/webp\"}],\"repo_url\":\"https://github.com/example-org/release-approval\",\"tagline\":\"Plan, review and release with one approval\",\"tags\":[\"release\",\"approval\"],\"version\":\"1.2.0\"}",
+      "entry_digest": "sha256:ff3cffe819e8d5d32936a7b0f2494ec0d444ae25205e55b1a44562bb97bab824"
+    },
+    {
+      "id": "picture-changed",
+      "title": "Another picture",
+      "same_as": "base",
+      "same": false,
+      "published": {
+        "id": "release-approval",
+        "name": "release-approval",
+        "label": "Release approval",
+        "version": "1.2.0",
+        "tagline": "Plan, review and release with one approval",
+        "description": "Plan a change, review it and release it.\nA person approves every release — Größe 😀.",
+        "category": "productivity",
+        "author": {
+          "name": "Example Org",
+          "url": "https://example.org"
+        },
+        "license": "Apache-2.0",
+        "repo_url": "https://github.com/example-org/release-approval",
+        "docs_url": "https://example.org/docs",
+        "icon_url": "https://apps.workfort.dev/icons/release-approval.png",
+        "tags": [
+          "release",
+          "approval"
+        ],
+        "min_flow_version": "0.210.0",
+        "bundle_digest": "sha256:fad62edd42c013085b99b4850db720c47736a68cd1761df4af517bfd7f5cf6e8",
+        "bundle_size_bytes": 4492,
+        "bundle_url": "/workflows/sha256/fad62edd42c013085b99b4850db720c47736a68cd1761df4af517bfd7f5cf6e8.json",
+        "preview_assets": [
+          {
+            "digest": "sha256:505682640f9e9074d89260b47c94965bb4c613808ef3cf63ee3efdd35c530a1e",
+            "media_type": "image/png",
+            "alt": "The board with four steps",
+            "url": "/workflows/sha256/7827ba8d8841c57932d98e4f7ea4f360c7a09ee3f79b14c1ec087043c8536cdd.png"
+          },
+          {
+            "digest": "sha256:5cfa7a0f7ee016aa112a313ac5d4f467f0c1bdbc042b48e8dc657c3f1900e3d0",
+            "media_type": "image/webp",
+            "alt": "One item at the approval",
+            "url": "/workflows/sha256/5cfa7a0f7ee016aa112a313ac5d4f467f0c1bdbc042b48e8dc657c3f1900e3d0.webp"
+          }
+        ],
+        "preview_summary": {
+          "step_count": 4,
+          "gate_count": 1,
+          "transition_count": 4,
+          "hook_count": 5,
+          "starter_rule_count": 2,
+          "slot_count": 4,
+          "effects": [
+            "gate_card",
+            "merge_pr",
+            "post_message",
+            "submit_job",
+            "wake_agent"
+          ]
+        },
+        "entry_digest": "sha256:8cf1dfc8621173f4cfeec9e017556e6d1442b5e7f3b9244cb73483a84f8fec49"
+      },
+      "canonical": "{\"author\":{\"name\":\"Example Org\",\"url\":\"https://example.org\"},\"bundle_digest\":\"sha256:fad62edd42c013085b99b4850db720c47736a68cd1761df4af517bfd7f5cf6e8\",\"bundle_size_bytes\":4492,\"category\":\"productivity\",\"description\":\"Plan a change, review it and release it.\\nA person approves every release — Größe 😀.\",\"docs_url\":\"https://example.org/docs\",\"id\":\"release-approval\",\"label\":\"Release approval\",\"license\":\"Apache-2.0\",\"min_flow_version\":\"0.210.0\",\"name\":\"release-approval\",\"preview_assets\":[{\"alt\":\"The board with four steps\",\"digest\":\"sha256:505682640f9e9074d89260b47c94965bb4c613808ef3cf63ee3efdd35c530a1e\",\"media_type\":\"image/png\"},{\"alt\":\"One item at the approval\",\"digest\":\"sha256:5cfa7a0f7ee016aa112a313ac5d4f467f0c1bdbc042b48e8dc657c3f1900e3d0\",\"media_type\":\"image/webp\"}],\"repo_url\":\"https://github.com/example-org/release-approval\",\"tagline\":\"Plan, review and release with one approval\",\"tags\":[\"release\",\"approval\"],\"version\":\"1.2.0\"}",
+      "entry_digest": "sha256:8cf1dfc8621173f4cfeec9e017556e6d1442b5e7f3b9244cb73483a84f8fec49"
+    },
+    {
+      "id": "picture-text-changed",
+      "title": "Another description of a picture",
+      "same_as": "base",
+      "same": false,
+      "published": {
+        "id": "release-approval",
+        "name": "release-approval",
+        "label": "Release approval",
+        "version": "1.2.0",
+        "tagline": "Plan, review and release with one approval",
+        "description": "Plan a change, review it and release it.\nA person approves every release — Größe 😀.",
+        "category": "productivity",
+        "author": {
+          "name": "Example Org",
+          "url": "https://example.org"
+        },
+        "license": "Apache-2.0",
+        "repo_url": "https://github.com/example-org/release-approval",
+        "docs_url": "https://example.org/docs",
+        "icon_url": "https://apps.workfort.dev/icons/release-approval.png",
+        "tags": [
+          "release",
+          "approval"
+        ],
+        "min_flow_version": "0.210.0",
+        "bundle_digest": "sha256:fad62edd42c013085b99b4850db720c47736a68cd1761df4af517bfd7f5cf6e8",
+        "bundle_size_bytes": 4492,
+        "bundle_url": "/workflows/sha256/fad62edd42c013085b99b4850db720c47736a68cd1761df4af517bfd7f5cf6e8.json",
+        "preview_assets": [
+          {
+            "digest": "sha256:7827ba8d8841c57932d98e4f7ea4f360c7a09ee3f79b14c1ec087043c8536cdd",
+            "media_type": "image/png",
+            "alt": "The board",
+            "url": "/workflows/sha256/7827ba8d8841c57932d98e4f7ea4f360c7a09ee3f79b14c1ec087043c8536cdd.png"
+          },
+          {
+            "digest": "sha256:5cfa7a0f7ee016aa112a313ac5d4f467f0c1bdbc042b48e8dc657c3f1900e3d0",
+            "media_type": "image/webp",
+            "alt": "One item at the approval",
+            "url": "/workflows/sha256/5cfa7a0f7ee016aa112a313ac5d4f467f0c1bdbc042b48e8dc657c3f1900e3d0.webp"
+          }
+        ],
+        "preview_summary": {
+          "step_count": 4,
+          "gate_count": 1,
+          "transition_count": 4,
+          "hook_count": 5,
+          "starter_rule_count": 2,
+          "slot_count": 4,
+          "effects": [
+            "gate_card",
+            "merge_pr",
+            "post_message",
+            "submit_job",
+            "wake_agent"
+          ]
+        },
+        "entry_digest": "sha256:5484d234a9dfd0f7d17c98ba2540a102575b6d0ad45fb0a3d5383b489fa2d4e0"
+      },
+      "canonical": "{\"author\":{\"name\":\"Example Org\",\"url\":\"https://example.org\"},\"bundle_digest\":\"sha256:fad62edd42c013085b99b4850db720c47736a68cd1761df4af517bfd7f5cf6e8\",\"bundle_size_bytes\":4492,\"category\":\"productivity\",\"description\":\"Plan a change, review it and release it.\\nA person approves every release — Größe 😀.\",\"docs_url\":\"https://example.org/docs\",\"id\":\"release-approval\",\"label\":\"Release approval\",\"license\":\"Apache-2.0\",\"min_flow_version\":\"0.210.0\",\"name\":\"release-approval\",\"preview_assets\":[{\"alt\":\"The board\",\"digest\":\"sha256:7827ba8d8841c57932d98e4f7ea4f360c7a09ee3f79b14c1ec087043c8536cdd\",\"media_type\":\"image/png\"},{\"alt\":\"One item at the approval\",\"digest\":\"sha256:5cfa7a0f7ee016aa112a313ac5d4f467f0c1bdbc042b48e8dc657c3f1900e3d0\",\"media_type\":\"image/webp\"}],\"repo_url\":\"https://github.com/example-org/release-approval\",\"tagline\":\"Plan, review and release with one approval\",\"tags\":[\"release\",\"approval\"],\"version\":\"1.2.0\"}",
+      "entry_digest": "sha256:5484d234a9dfd0f7d17c98ba2540a102575b6d0ad45fb0a3d5383b489fa2d4e0"
+    },
+    {
+      "id": "pictures-reordered",
+      "title": "The order counts",
+      "same_as": "base",
+      "same": false,
+      "published": {
+        "id": "release-approval",
+        "name": "release-approval",
+        "label": "Release approval",
+        "version": "1.2.0",
+        "tagline": "Plan, review and release with one approval",
+        "description": "Plan a change, review it and release it.\nA person approves every release — Größe 😀.",
+        "category": "productivity",
+        "author": {
+          "name": "Example Org",
+          "url": "https://example.org"
+        },
+        "license": "Apache-2.0",
+        "repo_url": "https://github.com/example-org/release-approval",
+        "docs_url": "https://example.org/docs",
+        "icon_url": "https://apps.workfort.dev/icons/release-approval.png",
+        "tags": [
+          "release",
+          "approval"
+        ],
+        "min_flow_version": "0.210.0",
+        "bundle_digest": "sha256:fad62edd42c013085b99b4850db720c47736a68cd1761df4af517bfd7f5cf6e8",
+        "bundle_size_bytes": 4492,
+        "bundle_url": "/workflows/sha256/fad62edd42c013085b99b4850db720c47736a68cd1761df4af517bfd7f5cf6e8.json",
+        "preview_assets": [
+          {
+            "digest": "sha256:5cfa7a0f7ee016aa112a313ac5d4f467f0c1bdbc042b48e8dc657c3f1900e3d0",
+            "media_type": "image/webp",
+            "alt": "One item at the approval",
+            "url": "/workflows/sha256/5cfa7a0f7ee016aa112a313ac5d4f467f0c1bdbc042b48e8dc657c3f1900e3d0.webp"
+          },
+          {
+            "digest": "sha256:7827ba8d8841c57932d98e4f7ea4f360c7a09ee3f79b14c1ec087043c8536cdd",
+            "media_type": "image/png",
+            "alt": "The board with four steps",
+            "url": "/workflows/sha256/7827ba8d8841c57932d98e4f7ea4f360c7a09ee3f79b14c1ec087043c8536cdd.png"
+          }
+        ],
+        "preview_summary": {
+          "step_count": 4,
+          "gate_count": 1,
+          "transition_count": 4,
+          "hook_count": 5,
+          "starter_rule_count": 2,
+          "slot_count": 4,
+          "effects": [
+            "gate_card",
+            "merge_pr",
+            "post_message",
+            "submit_job",
+            "wake_agent"
+          ]
+        },
+        "entry_digest": "sha256:ce78f9dd5a751fe5cc9c4d124ab588f79648e07ddecaaebbaf93d2eeb5cbbb2e"
+      },
+      "canonical": "{\"author\":{\"name\":\"Example Org\",\"url\":\"https://example.org\"},\"bundle_digest\":\"sha256:fad62edd42c013085b99b4850db720c47736a68cd1761df4af517bfd7f5cf6e8\",\"bundle_size_bytes\":4492,\"category\":\"productivity\",\"description\":\"Plan a change, review it and release it.\\nA person approves every release — Größe 😀.\",\"docs_url\":\"https://example.org/docs\",\"id\":\"release-approval\",\"label\":\"Release approval\",\"license\":\"Apache-2.0\",\"min_flow_version\":\"0.210.0\",\"name\":\"release-approval\",\"preview_assets\":[{\"alt\":\"One item at the approval\",\"digest\":\"sha256:5cfa7a0f7ee016aa112a313ac5d4f467f0c1bdbc042b48e8dc657c3f1900e3d0\",\"media_type\":\"image/webp\"},{\"alt\":\"The board with four steps\",\"digest\":\"sha256:7827ba8d8841c57932d98e4f7ea4f360c7a09ee3f79b14c1ec087043c8536cdd\",\"media_type\":\"image/png\"}],\"repo_url\":\"https://github.com/example-org/release-approval\",\"tagline\":\"Plan, review and release with one approval\",\"tags\":[\"release\",\"approval\"],\"version\":\"1.2.0\"}",
+      "entry_digest": "sha256:ce78f9dd5a751fe5cc9c4d124ab588f79648e07ddecaaebbaf93d2eeb5cbbb2e"
+    },
+    {
+      "id": "tags-reordered",
+      "title": "The order counts",
+      "same_as": "base",
+      "same": false,
+      "published": {
+        "id": "release-approval",
+        "name": "release-approval",
+        "label": "Release approval",
+        "version": "1.2.0",
+        "tagline": "Plan, review and release with one approval",
+        "description": "Plan a change, review it and release it.\nA person approves every release — Größe 😀.",
+        "category": "productivity",
+        "author": {
+          "name": "Example Org",
+          "url": "https://example.org"
+        },
+        "license": "Apache-2.0",
+        "repo_url": "https://github.com/example-org/release-approval",
+        "docs_url": "https://example.org/docs",
+        "icon_url": "https://apps.workfort.dev/icons/release-approval.png",
+        "tags": [
+          "approval",
+          "release"
+        ],
+        "min_flow_version": "0.210.0",
+        "bundle_digest": "sha256:fad62edd42c013085b99b4850db720c47736a68cd1761df4af517bfd7f5cf6e8",
+        "bundle_size_bytes": 4492,
+        "bundle_url": "/workflows/sha256/fad62edd42c013085b99b4850db720c47736a68cd1761df4af517bfd7f5cf6e8.json",
+        "preview_assets": [
+          {
+            "digest": "sha256:7827ba8d8841c57932d98e4f7ea4f360c7a09ee3f79b14c1ec087043c8536cdd",
+            "media_type": "image/png",
+            "alt": "The board with four steps",
+            "url": "/workflows/sha256/7827ba8d8841c57932d98e4f7ea4f360c7a09ee3f79b14c1ec087043c8536cdd.png"
+          },
+          {
+            "digest": "sha256:5cfa7a0f7ee016aa112a313ac5d4f467f0c1bdbc042b48e8dc657c3f1900e3d0",
+            "media_type": "image/webp",
+            "alt": "One item at the approval",
+            "url": "/workflows/sha256/5cfa7a0f7ee016aa112a313ac5d4f467f0c1bdbc042b48e8dc657c3f1900e3d0.webp"
+          }
+        ],
+        "preview_summary": {
+          "step_count": 4,
+          "gate_count": 1,
+          "transition_count": 4,
+          "hook_count": 5,
+          "starter_rule_count": 2,
+          "slot_count": 4,
+          "effects": [
+            "gate_card",
+            "merge_pr",
+            "post_message",
+            "submit_job",
+            "wake_agent"
+          ]
+        },
+        "entry_digest": "sha256:dade469362337f7753a813f07ea0b05accb12c91c169424604486b04a4f8bf72"
+      },
+      "canonical": "{\"author\":{\"name\":\"Example Org\",\"url\":\"https://example.org\"},\"bundle_digest\":\"sha256:fad62edd42c013085b99b4850db720c47736a68cd1761df4af517bfd7f5cf6e8\",\"bundle_size_bytes\":4492,\"category\":\"productivity\",\"description\":\"Plan a change, review it and release it.\\nA person approves every release — Größe 😀.\",\"docs_url\":\"https://example.org/docs\",\"id\":\"release-approval\",\"label\":\"Release approval\",\"license\":\"Apache-2.0\",\"min_flow_version\":\"0.210.0\",\"name\":\"release-approval\",\"preview_assets\":[{\"alt\":\"The board with four steps\",\"digest\":\"sha256:7827ba8d8841c57932d98e4f7ea4f360c7a09ee3f79b14c1ec087043c8536cdd\",\"media_type\":\"image/png\"},{\"alt\":\"One item at the approval\",\"digest\":\"sha256:5cfa7a0f7ee016aa112a313ac5d4f467f0c1bdbc042b48e8dc657c3f1900e3d0\",\"media_type\":\"image/webp\"}],\"repo_url\":\"https://github.com/example-org/release-approval\",\"tagline\":\"Plan, review and release with one approval\",\"tags\":[\"approval\",\"release\"],\"version\":\"1.2.0\"}",
+      "entry_digest": "sha256:dade469362337f7753a813f07ea0b05accb12c91c169424604486b04a4f8bf72"
+    },
+    {
+      "id": "tags-removed",
+      "title": "No tags",
+      "same_as": "base",
+      "same": false,
+      "published": {
+        "id": "release-approval",
+        "name": "release-approval",
+        "label": "Release approval",
+        "version": "1.2.0",
+        "tagline": "Plan, review and release with one approval",
+        "description": "Plan a change, review it and release it.\nA person approves every release — Größe 😀.",
+        "category": "productivity",
+        "author": {
+          "name": "Example Org",
+          "url": "https://example.org"
+        },
+        "license": "Apache-2.0",
+        "repo_url": "https://github.com/example-org/release-approval",
+        "docs_url": "https://example.org/docs",
+        "icon_url": "https://apps.workfort.dev/icons/release-approval.png",
+        "tags": [],
+        "min_flow_version": "0.210.0",
+        "bundle_digest": "sha256:fad62edd42c013085b99b4850db720c47736a68cd1761df4af517bfd7f5cf6e8",
+        "bundle_size_bytes": 4492,
+        "bundle_url": "/workflows/sha256/fad62edd42c013085b99b4850db720c47736a68cd1761df4af517bfd7f5cf6e8.json",
+        "preview_assets": [
+          {
+            "digest": "sha256:7827ba8d8841c57932d98e4f7ea4f360c7a09ee3f79b14c1ec087043c8536cdd",
+            "media_type": "image/png",
+            "alt": "The board with four steps",
+            "url": "/workflows/sha256/7827ba8d8841c57932d98e4f7ea4f360c7a09ee3f79b14c1ec087043c8536cdd.png"
+          },
+          {
+            "digest": "sha256:5cfa7a0f7ee016aa112a313ac5d4f467f0c1bdbc042b48e8dc657c3f1900e3d0",
+            "media_type": "image/webp",
+            "alt": "One item at the approval",
+            "url": "/workflows/sha256/5cfa7a0f7ee016aa112a313ac5d4f467f0c1bdbc042b48e8dc657c3f1900e3d0.webp"
+          }
+        ],
+        "preview_summary": {
+          "step_count": 4,
+          "gate_count": 1,
+          "transition_count": 4,
+          "hook_count": 5,
+          "starter_rule_count": 2,
+          "slot_count": 4,
+          "effects": [
+            "gate_card",
+            "merge_pr",
+            "post_message",
+            "submit_job",
+            "wake_agent"
+          ]
+        },
+        "entry_digest": "sha256:e9da3b211beb922d5e09f416e4178ab19c659fe8b17e1c503a8461ed8112c598"
+      },
+      "canonical": "{\"author\":{\"name\":\"Example Org\",\"url\":\"https://example.org\"},\"bundle_digest\":\"sha256:fad62edd42c013085b99b4850db720c47736a68cd1761df4af517bfd7f5cf6e8\",\"bundle_size_bytes\":4492,\"category\":\"productivity\",\"description\":\"Plan a change, review it and release it.\\nA person approves every release — Größe 😀.\",\"docs_url\":\"https://example.org/docs\",\"id\":\"release-approval\",\"label\":\"Release approval\",\"license\":\"Apache-2.0\",\"min_flow_version\":\"0.210.0\",\"name\":\"release-approval\",\"preview_assets\":[{\"alt\":\"The board with four steps\",\"digest\":\"sha256:7827ba8d8841c57932d98e4f7ea4f360c7a09ee3f79b14c1ec087043c8536cdd\",\"media_type\":\"image/png\"},{\"alt\":\"One item at the approval\",\"digest\":\"sha256:5cfa7a0f7ee016aa112a313ac5d4f467f0c1bdbc042b48e8dc657c3f1900e3d0\",\"media_type\":\"image/webp\"}],\"repo_url\":\"https://github.com/example-org/release-approval\",\"tagline\":\"Plan, review and release with one approval\",\"version\":\"1.2.0\"}",
+      "entry_digest": "sha256:e9da3b211beb922d5e09f416e4178ab19c659fe8b17e1c503a8461ed8112c598"
+    }
+  ],
+  "catalogs": [
+    {
+      "id": "both",
+      "body": {
+        "schema_version": 1,
+        "updated_at": "2027-01-02T00:00:00Z",
+        "apps": [
+          {
+            "id": "example-app",
+            "name": "example-app",
+            "label": "Example App",
+            "version": "0.1.0",
+            "tagline": "Sample third-party WorkFort MFE app",
+            "description": "Demonstrates pinned OCI images, data + bind mounts, OIDC placeholders, and generated secrets.",
+            "category": "productivity",
+            "author": {
+              "name": "Example Org",
+              "url": "https://example.org"
+            },
+            "license": "Apache-2.0",
+            "repo_url": "https://github.com/example-org/example-app",
+            "docs_url": "https://example.org/docs",
+            "min_voidable_ui": "0.37.0",
+            "min_scope_version": "0.37.0",
+            "commands": [
+              {
+                "name": "example",
+                "description": "Create an example",
+                "usage": "<title>"
+              },
+              {
+                "name": "example-list",
+                "description": "List your examples"
+              }
+            ],
+            "tags": [],
+            "container": {
+              "image": "ghcr.io/example-org/example-app:0.1.0@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+              "platforms": [
+                "linux/amd64",
+                "linux/arm64"
+              ],
+              "port": 8080,
+              "health_path": "/ui/health",
+              "volumes": [
+                {
+                  "name": "data",
+                  "mount_path": "/data",
+                  "kind": "data",
+                  "read_only": false,
+                  "description": "Persistent application state",
+                  "required": true
+                },
+                {
+                  "name": "library",
+                  "mount_path": "/library",
+                  "kind": "bind",
+                  "read_only": true,
+                  "required": true,
+                  "description": "Host directory containing read-only source files"
+                },
+                {
+                  "name": "extras",
+                  "mount_path": "/extras",
+                  "kind": "bind",
+                  "read_only": true,
+                  "required": false,
+                  "description": "Optional host directory"
+                }
+              ],
+              "env": [
+                {
+                  "name": "OIDC_ISSUER",
+                  "required": true,
+                  "default": "${WORKFORT_OIDC_ISSUER}",
+                  "description": "Fort OIDC issuer URL"
+                },
+                {
+                  "name": "MEDIA_SIGNING_KEY",
+                  "required": true,
+                  "secret": true,
+                  "generate": "random32",
+                  "description": "HMAC key for short-lived signed media URLs"
+                }
+              ]
+            },
+            "icon_url": "https://apps.workfort.dev/icons/89abcdef0123456789abcdef0123456789abcdef0123456789abcdef01234567.png",
+            "entry_digest": "sha256:ad42a3358a79ca721788ab9a793c95d88222b65ac5d0d258309b8a0f805b02dc"
+          },
+          {
+            "id": "minimal-app",
+            "name": "minimal-app",
+            "label": "Example App",
+            "version": "0.1.0",
+            "tagline": "Sample third-party WorkFort MFE app",
+            "description": "Demonstrates pinned OCI images, data + bind mounts, OIDC placeholders, and generated secrets.",
+            "category": "productivity",
+            "author": {
+              "name": "Example Org"
+            },
+            "license": "Apache-2.0",
+            "commands": [],
+            "tags": [],
+            "container": {
+              "image": "ghcr.io/example-org/example-app:0.1.0@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+              "platforms": [
+                "linux/amd64"
+              ],
+              "port": 8080,
+              "health_path": "/ui/health",
+              "volumes": [],
+              "env": []
+            },
+            "entry_digest": "sha256:72b134075785c0da41790f163b622d0bba243078ab55bc793562ab4f925b3c34"
+          }
+        ],
+        "workflows": [
+          {
+            "id": "release-approval",
+            "name": "release-approval",
+            "label": "Release approval",
+            "version": "1.2.0",
+            "tagline": "Plan, review and release with one approval",
+            "description": "Plan a change, review it and release it.\nA person approves every release — Größe 😀.",
+            "category": "productivity",
+            "author": {
+              "name": "Example Org",
+              "url": "https://example.org"
+            },
+            "license": "Apache-2.0",
+            "repo_url": "https://github.com/example-org/release-approval",
+            "docs_url": "https://example.org/docs",
+            "icon_url": "https://apps.workfort.dev/icons/release-approval.png",
+            "tags": [
+              "release",
+              "approval"
+            ],
+            "min_flow_version": "0.210.0",
+            "bundle_digest": "sha256:fad62edd42c013085b99b4850db720c47736a68cd1761df4af517bfd7f5cf6e8",
+            "bundle_size_bytes": 4492,
+            "bundle_url": "/workflows/sha256/fad62edd42c013085b99b4850db720c47736a68cd1761df4af517bfd7f5cf6e8.json",
+            "preview_assets": [
+              {
+                "digest": "sha256:7827ba8d8841c57932d98e4f7ea4f360c7a09ee3f79b14c1ec087043c8536cdd",
+                "media_type": "image/png",
+                "alt": "The board with four steps",
+                "url": "/workflows/sha256/7827ba8d8841c57932d98e4f7ea4f360c7a09ee3f79b14c1ec087043c8536cdd.png"
+              },
+              {
+                "digest": "sha256:5cfa7a0f7ee016aa112a313ac5d4f467f0c1bdbc042b48e8dc657c3f1900e3d0",
+                "media_type": "image/webp",
+                "alt": "One item at the approval",
+                "url": "/workflows/sha256/5cfa7a0f7ee016aa112a313ac5d4f467f0c1bdbc042b48e8dc657c3f1900e3d0.webp"
+              }
+            ],
+            "preview_summary": {
+              "step_count": 4,
+              "gate_count": 1,
+              "transition_count": 4,
+              "hook_count": 5,
+              "starter_rule_count": 2,
+              "slot_count": 4,
+              "effects": [
+                "gate_card",
+                "merge_pr",
+                "post_message",
+                "submit_job",
+                "wake_agent"
+              ]
+            },
+            "entry_digest": "sha256:c554a4536c1b32d7cd8749361996f38fe3716fd7feb40e512e9a61db641cd1e6"
+          },
+          {
+            "id": "todo",
+            "name": "todo",
+            "label": "To do",
+            "version": "0.1.0",
+            "tagline": "Open and done",
+            "description": "The smallest workflow.",
+            "category": "productivity",
+            "author": {
+              "name": "Example Org"
+            },
+            "license": "MIT",
+            "tags": [],
+            "bundle_digest": "sha256:4e3dcfbe40c5a23915048c97bf049c582309ce94dd50cd21211c787df399d625",
+            "bundle_size_bytes": 229,
+            "bundle_url": "/workflows/sha256/4e3dcfbe40c5a23915048c97bf049c582309ce94dd50cd21211c787df399d625.json",
+            "preview_assets": [],
+            "preview_summary": {
+              "step_count": 2,
+              "gate_count": 0,
+              "transition_count": 1,
+              "hook_count": 0,
+              "starter_rule_count": 0,
+              "slot_count": 0,
+              "effects": []
+            },
+            "entry_digest": "sha256:aef343f373a534856dad9aa802ea7e154f8ea014e88f6111d1a9ba439bb4f4cc"
+          }
+        ]
+      }
+    },
+    {
+      "id": "workflows-only",
+      "body": {
+        "schema_version": 1,
+        "updated_at": "2027-01-02T00:00:00Z",
+        "apps": [],
+        "workflows": [
+          {
+            "id": "release-approval",
+            "name": "release-approval",
+            "label": "Release approval",
+            "version": "1.2.0",
+            "tagline": "Plan, review and release with one approval",
+            "description": "Plan a change, review it and release it.\nA person approves every release — Größe 😀.",
+            "category": "productivity",
+            "author": {
+              "name": "Example Org",
+              "url": "https://example.org"
+            },
+            "license": "Apache-2.0",
+            "repo_url": "https://github.com/example-org/release-approval",
+            "docs_url": "https://example.org/docs",
+            "icon_url": "https://apps.workfort.dev/icons/release-approval.png",
+            "tags": [
+              "release",
+              "approval"
+            ],
+            "min_flow_version": "0.210.0",
+            "bundle_digest": "sha256:fad62edd42c013085b99b4850db720c47736a68cd1761df4af517bfd7f5cf6e8",
+            "bundle_size_bytes": 4492,
+            "bundle_url": "/workflows/sha256/fad62edd42c013085b99b4850db720c47736a68cd1761df4af517bfd7f5cf6e8.json",
+            "preview_assets": [
+              {
+                "digest": "sha256:7827ba8d8841c57932d98e4f7ea4f360c7a09ee3f79b14c1ec087043c8536cdd",
+                "media_type": "image/png",
+                "alt": "The board with four steps",
+                "url": "/workflows/sha256/7827ba8d8841c57932d98e4f7ea4f360c7a09ee3f79b14c1ec087043c8536cdd.png"
+              },
+              {
+                "digest": "sha256:5cfa7a0f7ee016aa112a313ac5d4f467f0c1bdbc042b48e8dc657c3f1900e3d0",
+                "media_type": "image/webp",
+                "alt": "One item at the approval",
+                "url": "/workflows/sha256/5cfa7a0f7ee016aa112a313ac5d4f467f0c1bdbc042b48e8dc657c3f1900e3d0.webp"
+              }
+            ],
+            "preview_summary": {
+              "step_count": 4,
+              "gate_count": 1,
+              "transition_count": 4,
+              "hook_count": 5,
+              "starter_rule_count": 2,
+              "slot_count": 4,
+              "effects": [
+                "gate_card",
+                "merge_pr",
+                "post_message",
+                "submit_job",
+                "wake_agent"
+              ]
+            },
+            "entry_digest": "sha256:c554a4536c1b32d7cd8749361996f38fe3716fd7feb40e512e9a61db641cd1e6"
+          }
+        ]
+      }
+    },
+    {
+      "id": "apps-only",
+      "body": {
+        "schema_version": 1,
+        "updated_at": "2027-01-02T00:00:00Z",
+        "apps": [
+          {
+            "id": "example-app",
+            "name": "example-app",
+            "label": "Example App",
+            "version": "0.1.0",
+            "tagline": "Sample third-party WorkFort MFE app",
+            "description": "Demonstrates pinned OCI images, data + bind mounts, OIDC placeholders, and generated secrets.",
+            "category": "productivity",
+            "author": {
+              "name": "Example Org",
+              "url": "https://example.org"
+            },
+            "license": "Apache-2.0",
+            "repo_url": "https://github.com/example-org/example-app",
+            "docs_url": "https://example.org/docs",
+            "min_voidable_ui": "0.37.0",
+            "min_scope_version": "0.37.0",
+            "commands": [
+              {
+                "name": "example",
+                "description": "Create an example",
+                "usage": "<title>"
+              },
+              {
+                "name": "example-list",
+                "description": "List your examples"
+              }
+            ],
+            "tags": [],
+            "container": {
+              "image": "ghcr.io/example-org/example-app:0.1.0@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+              "platforms": [
+                "linux/amd64",
+                "linux/arm64"
+              ],
+              "port": 8080,
+              "health_path": "/ui/health",
+              "volumes": [
+                {
+                  "name": "data",
+                  "mount_path": "/data",
+                  "kind": "data",
+                  "read_only": false,
+                  "description": "Persistent application state",
+                  "required": true
+                },
+                {
+                  "name": "library",
+                  "mount_path": "/library",
+                  "kind": "bind",
+                  "read_only": true,
+                  "required": true,
+                  "description": "Host directory containing read-only source files"
+                },
+                {
+                  "name": "extras",
+                  "mount_path": "/extras",
+                  "kind": "bind",
+                  "read_only": true,
+                  "required": false,
+                  "description": "Optional host directory"
+                }
+              ],
+              "env": [
+                {
+                  "name": "OIDC_ISSUER",
+                  "required": true,
+                  "default": "${WORKFORT_OIDC_ISSUER}",
+                  "description": "Fort OIDC issuer URL"
+                },
+                {
+                  "name": "MEDIA_SIGNING_KEY",
+                  "required": true,
+                  "secret": true,
+                  "generate": "random32",
+                  "description": "HMAC key for short-lived signed media URLs"
+                }
+              ]
+            },
+            "icon_url": "https://apps.workfort.dev/icons/89abcdef0123456789abcdef0123456789abcdef0123456789abcdef01234567.png",
+            "entry_digest": "sha256:ad42a3358a79ca721788ab9a793c95d88222b65ac5d0d258309b8a0f805b02dc"
+          },
+          {
+            "id": "minimal-app",
+            "name": "minimal-app",
+            "label": "Example App",
+            "version": "0.1.0",
+            "tagline": "Sample third-party WorkFort MFE app",
+            "description": "Demonstrates pinned OCI images, data + bind mounts, OIDC placeholders, and generated secrets.",
+            "category": "productivity",
+            "author": {
+              "name": "Example Org"
+            },
+            "license": "Apache-2.0",
+            "commands": [],
+            "tags": [],
+            "container": {
+              "image": "ghcr.io/example-org/example-app:0.1.0@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+              "platforms": [
+                "linux/amd64"
+              ],
+              "port": 8080,
+              "health_path": "/ui/health",
+              "volumes": [],
+              "env": []
+            },
+            "entry_digest": "sha256:72b134075785c0da41790f163b622d0bba243078ab55bc793562ab4f925b3c34"
+          }
+        ],
+        "workflows": []
+      }
+    },
+    {
+      "id": "empty",
+      "body": {
+        "schema_version": 1,
+        "updated_at": "2027-01-02T00:00:00Z",
+        "apps": [],
+        "workflows": []
+      }
+    },
+    {
+      "id": "before-workflows",
+      "body": {
+        "schema_version": 1,
+        "updated_at": "2027-01-02T00:00:00Z",
+        "apps": [
+          {
+            "id": "example-app",
+            "name": "example-app",
+            "label": "Example App",
+            "version": "0.1.0",
+            "tagline": "Sample third-party WorkFort MFE app",
+            "description": "Demonstrates pinned OCI images, data + bind mounts, OIDC placeholders, and generated secrets.",
+            "category": "productivity",
+            "author": {
+              "name": "Example Org",
+              "url": "https://example.org"
+            },
+            "license": "Apache-2.0",
+            "repo_url": "https://github.com/example-org/example-app",
+            "docs_url": "https://example.org/docs",
+            "min_voidable_ui": "0.37.0",
+            "min_scope_version": "0.37.0",
+            "commands": [
+              {
+                "name": "example",
+                "description": "Create an example",
+                "usage": "<title>"
+              },
+              {
+                "name": "example-list",
+                "description": "List your examples"
+              }
+            ],
+            "tags": [],
+            "container": {
+              "image": "ghcr.io/example-org/example-app:0.1.0@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+              "platforms": [
+                "linux/amd64",
+                "linux/arm64"
+              ],
+              "port": 8080,
+              "health_path": "/ui/health",
+              "volumes": [
+                {
+                  "name": "data",
+                  "mount_path": "/data",
+                  "kind": "data",
+                  "read_only": false,
+                  "description": "Persistent application state",
+                  "required": true
+                },
+                {
+                  "name": "library",
+                  "mount_path": "/library",
+                  "kind": "bind",
+                  "read_only": true,
+                  "required": true,
+                  "description": "Host directory containing read-only source files"
+                },
+                {
+                  "name": "extras",
+                  "mount_path": "/extras",
+                  "kind": "bind",
+                  "read_only": true,
+                  "required": false,
+                  "description": "Optional host directory"
+                }
+              ],
+              "env": [
+                {
+                  "name": "OIDC_ISSUER",
+                  "required": true,
+                  "default": "${WORKFORT_OIDC_ISSUER}",
+                  "description": "Fort OIDC issuer URL"
+                },
+                {
+                  "name": "MEDIA_SIGNING_KEY",
+                  "required": true,
+                  "secret": true,
+                  "generate": "random32",
+                  "description": "HMAC key for short-lived signed media URLs"
+                }
+              ]
+            },
+            "icon_url": "https://apps.workfort.dev/icons/89abcdef0123456789abcdef0123456789abcdef0123456789abcdef01234567.png",
+            "entry_digest": "sha256:ad42a3358a79ca721788ab9a793c95d88222b65ac5d0d258309b8a0f805b02dc"
+          },
+          {
+            "id": "minimal-app",
+            "name": "minimal-app",
+            "label": "Example App",
+            "version": "0.1.0",
+            "tagline": "Sample third-party WorkFort MFE app",
+            "description": "Demonstrates pinned OCI images, data + bind mounts, OIDC placeholders, and generated secrets.",
+            "category": "productivity",
+            "author": {
+              "name": "Example Org"
+            },
+            "license": "Apache-2.0",
+            "commands": [],
+            "tags": [],
+            "container": {
+              "image": "ghcr.io/example-org/example-app:0.1.0@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+              "platforms": [
+                "linux/amd64"
+              ],
+              "port": 8080,
+              "health_path": "/ui/health",
+              "volumes": [],
+              "env": []
+            },
+            "entry_digest": "sha256:72b134075785c0da41790f163b622d0bba243078ab55bc793562ab4f925b3c34"
+          }
+        ]
+      }
+    }
+  ],
+  "responses": [
+    {
+      "id": "list-workflows",
+      "type": "workfort.armory.v1.ListCatalogWorkflowsResponse",
+      "body": {
+        "items": [
+          {
+            "workflow": {
+              "id": "release-approval",
+              "name": "release-approval",
+              "label": "Release approval",
+              "version": "1.2.0",
+              "tagline": "Plan, review and release with one approval",
+              "description": "Plan a change, review it and release it.\nA person approves every release — Größe 😀.",
+              "category": "productivity",
+              "author": {
+                "name": "Example Org",
+                "url": "https://example.org"
+              },
+              "license": "Apache-2.0",
+              "repo_url": "https://github.com/example-org/release-approval",
+              "docs_url": "https://example.org/docs",
+              "icon_url": "https://apps.workfort.dev/icons/release-approval.png",
+              "tags": [
+                "release",
+                "approval"
+              ],
+              "min_flow_version": "0.210.0",
+              "bundle_digest": "sha256:fad62edd42c013085b99b4850db720c47736a68cd1761df4af517bfd7f5cf6e8",
+              "bundle_size_bytes": 4492,
+              "bundle_url": "/workflows/sha256/fad62edd42c013085b99b4850db720c47736a68cd1761df4af517bfd7f5cf6e8.json",
+              "preview_assets": [
+                {
+                  "digest": "sha256:7827ba8d8841c57932d98e4f7ea4f360c7a09ee3f79b14c1ec087043c8536cdd",
+                  "media_type": "image/png",
+                  "alt": "The board with four steps",
+                  "url": "/workflows/sha256/7827ba8d8841c57932d98e4f7ea4f360c7a09ee3f79b14c1ec087043c8536cdd.png"
+                },
+                {
+                  "digest": "sha256:5cfa7a0f7ee016aa112a313ac5d4f467f0c1bdbc042b48e8dc657c3f1900e3d0",
+                  "media_type": "image/webp",
+                  "alt": "One item at the approval",
+                  "url": "/workflows/sha256/5cfa7a0f7ee016aa112a313ac5d4f467f0c1bdbc042b48e8dc657c3f1900e3d0.webp"
+                }
+              ],
+              "preview_summary": {
+                "step_count": 4,
+                "gate_count": 1,
+                "transition_count": 4,
+                "hook_count": 5,
+                "starter_rule_count": 2,
+                "slot_count": 4,
+                "effects": [
+                  "gate_card",
+                  "merge_pr",
+                  "post_message",
+                  "submit_job",
+                  "wake_agent"
+                ]
+              },
+              "entry_digest": "sha256:c554a4536c1b32d7cd8749361996f38fe3716fd7feb40e512e9a61db641cd1e6"
+            },
+            "owner_login": "example-org",
+            "created_at": "2027-01-01T00:00:00Z",
+            "updated_at": "2027-01-02T00:00:00Z"
+          },
+          {
+            "workflow": {
+              "id": "todo",
+              "name": "todo",
+              "label": "To do",
+              "version": "0.1.0",
+              "tagline": "Open and done",
+              "description": "The smallest workflow.",
+              "category": "productivity",
+              "author": {
+                "name": "Example Org"
+              },
+              "license": "MIT",
+              "tags": [],
+              "bundle_digest": "sha256:4e3dcfbe40c5a23915048c97bf049c582309ce94dd50cd21211c787df399d625",
+              "bundle_size_bytes": 229,
+              "bundle_url": "/workflows/sha256/4e3dcfbe40c5a23915048c97bf049c582309ce94dd50cd21211c787df399d625.json",
+              "preview_assets": [],
+              "preview_summary": {
+                "step_count": 2,
+                "gate_count": 0,
+                "transition_count": 1,
+                "hook_count": 0,
+                "starter_rule_count": 0,
+                "slot_count": 0,
+                "effects": []
+              },
+              "entry_digest": "sha256:aef343f373a534856dad9aa802ea7e154f8ea014e88f6111d1a9ba439bb4f4cc"
+            },
+            "owner_login": "example-org",
+            "created_at": "2027-01-01T00:00:00Z",
+            "updated_at": "2027-01-02T00:00:00Z"
+          }
+        ],
+        "total": 2,
+        "page": 1,
+        "limit": 20
+      }
+    },
+    {
+      "id": "list-workflows-empty",
+      "type": "workfort.armory.v1.ListCatalogWorkflowsResponse",
+      "body": {
+        "items": [],
+        "total": 0,
+        "page": 1,
+        "limit": 20
+      }
+    },
+    {
+      "id": "get-workflow",
+      "type": "workfort.armory.v1.GetCatalogWorkflowResponse",
+      "body": {
+        "workflow": {
+          "workflow": {
+            "id": "release-approval",
+            "name": "release-approval",
+            "label": "Release approval",
+            "version": "1.2.0",
+            "tagline": "Plan, review and release with one approval",
+            "description": "Plan a change, review it and release it.\nA person approves every release — Größe 😀.",
+            "category": "productivity",
+            "author": {
+              "name": "Example Org",
+              "url": "https://example.org"
+            },
+            "license": "Apache-2.0",
+            "repo_url": "https://github.com/example-org/release-approval",
+            "docs_url": "https://example.org/docs",
+            "icon_url": "https://apps.workfort.dev/icons/release-approval.png",
+            "tags": [
+              "release",
+              "approval"
+            ],
+            "min_flow_version": "0.210.0",
+            "bundle_digest": "sha256:fad62edd42c013085b99b4850db720c47736a68cd1761df4af517bfd7f5cf6e8",
+            "bundle_size_bytes": 4492,
+            "bundle_url": "/workflows/sha256/fad62edd42c013085b99b4850db720c47736a68cd1761df4af517bfd7f5cf6e8.json",
+            "preview_assets": [
+              {
+                "digest": "sha256:7827ba8d8841c57932d98e4f7ea4f360c7a09ee3f79b14c1ec087043c8536cdd",
+                "media_type": "image/png",
+                "alt": "The board with four steps",
+                "url": "/workflows/sha256/7827ba8d8841c57932d98e4f7ea4f360c7a09ee3f79b14c1ec087043c8536cdd.png"
+              },
+              {
+                "digest": "sha256:5cfa7a0f7ee016aa112a313ac5d4f467f0c1bdbc042b48e8dc657c3f1900e3d0",
+                "media_type": "image/webp",
+                "alt": "One item at the approval",
+                "url": "/workflows/sha256/5cfa7a0f7ee016aa112a313ac5d4f467f0c1bdbc042b48e8dc657c3f1900e3d0.webp"
+              }
+            ],
+            "preview_summary": {
+              "step_count": 4,
+              "gate_count": 1,
+              "transition_count": 4,
+              "hook_count": 5,
+              "starter_rule_count": 2,
+              "slot_count": 4,
+              "effects": [
+                "gate_card",
+                "merge_pr",
+                "post_message",
+                "submit_job",
+                "wake_agent"
+              ]
+            },
+            "entry_digest": "sha256:c554a4536c1b32d7cd8749361996f38fe3716fd7feb40e512e9a61db641cd1e6"
+          },
+          "owner_login": "example-org",
+          "created_at": "2027-01-01T00:00:00Z",
+          "updated_at": "2027-01-02T00:00:00Z"
+        }
+      }
+    }
+  ]
+}

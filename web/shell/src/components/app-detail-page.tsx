@@ -1,17 +1,21 @@
 import { For, Show, type Component } from 'solid-js';
+import type { JSX } from '@solidjs/web';
 import { compatibilityIssueText, type CatalogApp, type CompatibilityIssue } from '../lib/app-catalog';
 import { voidOn } from '../lib/void-events';
 import AppIcon from './app-icon';
 
-/** The way back to the catalog, above an app's page. */
-export const AllAppsLink: Component<{ href: string }> = (props) => (
-  <a link href={props.href} class="app-page__back" data-action="all-apps">
+/** The way back, above a page. */
+export const BackLink: Component<{ href: string; action: string; children: JSX.Element }> = (props) => (
+  <a link href={props.href} class="app-page__back" data-action={props.action}>
     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
       <path d="m15 18-6-6 6-6" />
     </svg>
-    All apps
+    {props.children}
   </a>
 );
+
+/** The way back to the catalog, above an app's page. */
+export const AllAppsLink: Component<{ href: string }> = (props) => <BackLink href={props.href} action="all-apps">All apps</BackLink>;
 
 interface Props {
   app: CatalogApp;
@@ -116,7 +120,7 @@ const AppDetailPage: Component<Props> = (props) => (
             <void-row data-info="tags">
               <void-row-text><span class="app-page__label">Tags</span></void-row-text>
               <span class="app-page__values app-page__values--tags">
-                <For each={props.tags}>{(tag) => <void-badge size="sm" variant="outline" data-app-tag>{tag}</void-badge>}</For>
+                <For each={props.tags}>{(tag) => <void-badge variant="outline" data-app-tag>{tag}</void-badge>}</For>
               </span>
             </void-row>
           </void-rows>

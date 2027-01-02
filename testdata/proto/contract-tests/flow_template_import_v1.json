@@ -1,0 +1,2855 @@
+{
+  "version": 1,
+  "description": "Contract vectors for portable workflows and POST /v1/templates/import. See proto/workfort/flow/v1/workflow_bundle.proto and template_import.proto. In `bundles`, `canonical` is the whole file, and the digest and size are those of its UTF-8 bytes. `refused_bytes` are files that aren't the one form of a bundle; reading them leniently would hide why. `invalid_bundles` are the bundle release-approval with `value` at `path`, or without it if there is no `value`, and the `location` of the problem; they are in the one form, so only the rules of the contract refuse them. `reserved_fields` are examples of the fields that Flow reads itself; Flow has the full list. `requests` go to a Flow whose Fort approves only the catalog cat_7f3a, which publishes the workflow release-approval of armory_workflows_v1.json, and where the key `taken` is in use; the caller has template:write. `responses` are answers about that workflow. IDs are examples.",
+  "max_bundle_bytes": 524288,
+  "reserved_fields": [
+    "combine_repo",
+    "github_repo",
+    "target_repo",
+    "upstream_branch",
+    "published_commit",
+    "notify_channel",
+    "reply_channel"
+  ],
+  "bundles": [
+    {
+      "id": "minimal",
+      "title": "The least that a bundle can have",
+      "bundle": {
+        "schema_version": 1,
+        "key": "todo",
+        "name": "To do",
+        "steps": [
+          {
+            "key": "open",
+            "name": "Open",
+            "type": "task"
+          },
+          {
+            "key": "done",
+            "name": "Done",
+            "type": "task"
+          }
+        ],
+        "transitions": [
+          {
+            "key": "finish",
+            "name": "Finish",
+            "from_step": "open",
+            "to_step": "done"
+          }
+        ]
+      },
+      "canonical": "{\"key\":\"todo\",\"name\":\"To do\",\"schema_version\":1,\"steps\":[{\"key\":\"open\",\"name\":\"Open\",\"type\":\"task\"},{\"key\":\"done\",\"name\":\"Done\",\"type\":\"task\"}],\"transitions\":[{\"from_step\":\"open\",\"key\":\"finish\",\"name\":\"Finish\",\"to_step\":\"done\"}]}",
+      "bundle_digest": "sha256:4e3dcfbe40c5a23915048c97bf049c582309ce94dd50cd21211c787df399d625",
+      "bundle_size_bytes": 229
+    },
+    {
+      "id": "release-approval",
+      "title": "Every part of a bundle",
+      "bundle": {
+        "schema_version": 1,
+        "key": "release-approval",
+        "name": "Release approval",
+        "description": "Plan a change, review it and release it.\nA person approves every release.",
+        "steps": [
+          {
+            "key": "planned",
+            "name": "Planned",
+            "type": "task",
+            "timed_wake": {
+              "at_field": "due_on",
+              "default_time_utc": "08:00",
+              "prompt": "{{item.title}} ({{work_item_id}}) is due today. Start it or say why not.",
+              "only_in_step": false
+            }
+          },
+          {
+            "key": "in_progress",
+            "name": "In progress",
+            "type": "task",
+            "timed_wake": {
+              "at_field": "remind_at",
+              "agent_slot": "reviewer",
+              "prompt": "Ask how {{item.title}} is going."
+            }
+          },
+          {
+            "key": "approval",
+            "name": "Approval",
+            "type": "gate",
+            "approval": {
+              "mode": "any",
+              "required_approvers": 1,
+              "approver_role_slot": "approvers",
+              "rejection_step": "in_progress",
+              "no_self_approval": true,
+              "human_only": true,
+              "subject_kind": "work_item_content"
+            }
+          },
+          {
+            "key": "released",
+            "name": "Released",
+            "type": "task"
+          }
+        ],
+        "transitions": [
+          {
+            "key": "start",
+            "name": "Start",
+            "from_step": "planned",
+            "to_step": "in_progress"
+          },
+          {
+            "key": "submit",
+            "name": "Submit for approval",
+            "from_step": "in_progress",
+            "to_step": "approval",
+            "guard": "item.fields.risk != \"high\" || size(item.fields.checks) > 0"
+          },
+          {
+            "key": "release",
+            "name": "Release",
+            "from_step": "approval",
+            "to_step": "released",
+            "required_role_slot": "approvers"
+          },
+          {
+            "key": "drop",
+            "name": "Close",
+            "from_step": "planned",
+            "to_step": "released"
+          }
+        ],
+        "slots": [
+          {
+            "key": "approvers",
+            "kind": "role",
+            "label": "Who approves a release"
+          },
+          {
+            "key": "reviewer",
+            "kind": "agent",
+            "label": "Agent that reviews changes"
+          },
+          {
+            "key": "news",
+            "kind": "channel",
+            "label": "Channel for updates",
+            "description": "Gets a message for every release."
+          },
+          {
+            "key": "checks",
+            "kind": "job",
+            "label": "Job that runs the checks",
+            "optional": true
+          }
+        ],
+        "hooks": [
+          {
+            "transition": "submit",
+            "adapter_type": "git-forge",
+            "action": "require_commits"
+          },
+          {
+            "transition": "submit",
+            "adapter_type": "nexus",
+            "action": "submit_job",
+            "job_slot": "checks"
+          },
+          {
+            "transition": "release",
+            "adapter_type": "git-forge",
+            "action": "merge_pr"
+          },
+          {
+            "transition": "release",
+            "adapter_type": "chat",
+            "action": "post_message",
+            "channel_slot": "news",
+            "text": "Released: {{item.title}} ({{item.fields.risk | default('no')}} risk)",
+            "mention_field": "requester"
+          },
+          {
+            "transition": "drop",
+            "adapter_type": "flow",
+            "action": "close_without_publishing"
+          }
+        ],
+        "starter_rules": [
+          {
+            "key": "nudge",
+            "on": "item.stale",
+            "when": "item.step == \"in_progress\"",
+            "actions": [
+              {
+                "wake": {
+                  "agent_slot": "reviewer",
+                  "prompt": "This item has not moved for a day. Find out why."
+                }
+              }
+            ],
+            "cooldown": "24h",
+            "after": "24h"
+          },
+          {
+            "key": "ask",
+            "on": "item.entered_step",
+            "when": "step == \"approval\"",
+            "vars": {
+              "team": "Release"
+            },
+            "actions": [
+              {
+                "gate_card": {
+                  "channel_slot": "news",
+                  "question": "{{team}}: release {{item.title}}?",
+                  "options": [
+                    {
+                      "label": "Release it",
+                      "action": "approve",
+                      "transition": "release"
+                    }
+                  ],
+                  "allow_other": true
+                }
+              },
+              {
+                "update_fields": {
+                  "fields": {
+                    "asked": "yes"
+                  }
+                },
+                "optional": true
+              }
+            ],
+            "failure_notice": "Could not ask about {{item.title}}: {{error}}"
+          }
+        ],
+        "ui_config": {
+          "default_view": "kanban",
+          "views": [
+            "kanban",
+            "list"
+          ],
+          "card_fields": [
+            "priority",
+            "risk"
+          ],
+          "table_columns": [
+            "title",
+            "step",
+            "risk"
+          ],
+          "collapsed_steps": [
+            "released"
+          ],
+          "field_hints": [
+            {
+              "key": "risk",
+              "type": "enum",
+              "label": "Risk",
+              "options": [
+                "low",
+                "high"
+              ],
+              "required": true
+            },
+            {
+              "key": "checks",
+              "type": "string_list",
+              "label": "Checks"
+            },
+            {
+              "key": "progress",
+              "type": "number",
+              "label": "Progress"
+            },
+            {
+              "key": "announce",
+              "type": "boolean",
+              "label": "Announce it"
+            },
+            {
+              "key": "notes",
+              "type": "markdown",
+              "label": "Notes"
+            }
+          ],
+          "content_blocks": [
+            {
+              "type": "facts",
+              "fields": [
+                "risk",
+                "announce"
+              ]
+            },
+            {
+              "type": "text",
+              "label": "What to do",
+              "text": "Fill in the **checks** before you submit."
+            },
+            {
+              "type": "checklist",
+              "label": "Checks",
+              "field": "checks"
+            },
+            {
+              "type": "progress",
+              "field": "progress"
+            },
+            {
+              "type": "images"
+            },
+            {
+              "type": "links",
+              "links": [
+                {
+                  "label": "Release guide",
+                  "url": "https://example.org/releases"
+                }
+              ]
+            },
+            {
+              "type": "response",
+              "label": "Notes",
+              "field": "notes"
+            }
+          ]
+        },
+        "preview_screens": [
+          {
+            "name": "All releases",
+            "kind": "board",
+            "items": [
+              {
+                "title": "Faster search — Größe 😀",
+                "step": "approval",
+                "priority": "high",
+                "tags": [
+                  "search"
+                ],
+                "fields": [
+                  {
+                    "key": "risk",
+                    "text": "low"
+                  },
+                  {
+                    "key": "checks",
+                    "text_list": {
+                      "items": [
+                        "Tests pass",
+                        "Notes written"
+                      ]
+                    }
+                  },
+                  {
+                    "key": "progress",
+                    "number": "87.5"
+                  },
+                  {
+                    "key": "announce",
+                    "boolean": false
+                  }
+                ]
+              },
+              {
+                "title": "New sign-in page",
+                "step": "planned"
+              }
+            ]
+          },
+          {
+            "name": "Waiting for approval",
+            "kind": "list",
+            "items": [
+              {
+                "title": "Shorter start page",
+                "step": "approval"
+              }
+            ]
+          },
+          {
+            "name": "One release",
+            "kind": "item",
+            "items": [
+              {
+                "title": "Export as a table",
+                "step": "in_progress",
+                "fields": [
+                  {
+                    "key": "notes",
+                    "text": "Works with **large** files.\nNeeds a guide."
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "name": "New release",
+            "kind": "form",
+            "items": [
+              {
+                "title": "Dark colors",
+                "step": "planned",
+                "fields": [
+                  {
+                    "key": "risk",
+                    "text": "high"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "canonical": "{\"description\":\"Plan a change, review it and release it.\\nA person approves every release.\",\"hooks\":[{\"action\":\"require_commits\",\"adapter_type\":\"git-forge\",\"transition\":\"submit\"},{\"action\":\"submit_job\",\"adapter_type\":\"nexus\",\"job_slot\":\"checks\",\"transition\":\"submit\"},{\"action\":\"merge_pr\",\"adapter_type\":\"git-forge\",\"transition\":\"release\"},{\"action\":\"post_message\",\"adapter_type\":\"chat\",\"channel_slot\":\"news\",\"mention_field\":\"requester\",\"text\":\"Released: {{item.title}} ({{item.fields.risk | default('no')}} risk)\",\"transition\":\"release\"},{\"action\":\"close_without_publishing\",\"adapter_type\":\"flow\",\"transition\":\"drop\"}],\"key\":\"release-approval\",\"name\":\"Release approval\",\"preview_screens\":[{\"items\":[{\"fields\":[{\"key\":\"risk\",\"text\":\"low\"},{\"key\":\"checks\",\"text_list\":{\"items\":[\"Tests pass\",\"Notes written\"]}},{\"key\":\"progress\",\"number\":\"87.5\"},{\"boolean\":false,\"key\":\"announce\"}],\"priority\":\"high\",\"step\":\"approval\",\"tags\":[\"search\"],\"title\":\"Faster search — Größe 😀\"},{\"step\":\"planned\",\"title\":\"New sign-in page\"}],\"kind\":\"board\",\"name\":\"All releases\"},{\"items\":[{\"step\":\"approval\",\"title\":\"Shorter start page\"}],\"kind\":\"list\",\"name\":\"Waiting for approval\"},{\"items\":[{\"fields\":[{\"key\":\"notes\",\"text\":\"Works with **large** files.\\nNeeds a guide.\"}],\"step\":\"in_progress\",\"title\":\"Export as a table\"}],\"kind\":\"item\",\"name\":\"One release\"},{\"items\":[{\"fields\":[{\"key\":\"risk\",\"text\":\"high\"}],\"step\":\"planned\",\"title\":\"Dark colors\"}],\"kind\":\"form\",\"name\":\"New release\"}],\"schema_version\":1,\"slots\":[{\"key\":\"approvers\",\"kind\":\"role\",\"label\":\"Who approves a release\"},{\"key\":\"reviewer\",\"kind\":\"agent\",\"label\":\"Agent that reviews changes\"},{\"description\":\"Gets a message for every release.\",\"key\":\"news\",\"kind\":\"channel\",\"label\":\"Channel for updates\"},{\"key\":\"checks\",\"kind\":\"job\",\"label\":\"Job that runs the checks\",\"optional\":true}],\"starter_rules\":[{\"actions\":[{\"wake\":{\"agent_slot\":\"reviewer\",\"prompt\":\"This item has not moved for a day. Find out why.\"}}],\"after\":\"24h\",\"cooldown\":\"24h\",\"key\":\"nudge\",\"on\":\"item.stale\",\"when\":\"item.step == \\\"in_progress\\\"\"},{\"actions\":[{\"gate_card\":{\"allow_other\":true,\"channel_slot\":\"news\",\"options\":[{\"action\":\"approve\",\"label\":\"Release it\",\"transition\":\"release\"}],\"question\":\"{{team}}: release {{item.title}}?\"}},{\"optional\":true,\"update_fields\":{\"fields\":{\"asked\":\"yes\"}}}],\"failure_notice\":\"Could not ask about {{item.title}}: {{error}}\",\"key\":\"ask\",\"on\":\"item.entered_step\",\"vars\":{\"team\":\"Release\"},\"when\":\"step == \\\"approval\\\"\"}],\"steps\":[{\"key\":\"planned\",\"name\":\"Planned\",\"timed_wake\":{\"at_field\":\"due_on\",\"default_time_utc\":\"08:00\",\"only_in_step\":false,\"prompt\":\"{{item.title}} ({{work_item_id}}) is due today. Start it or say why not.\"},\"type\":\"task\"},{\"key\":\"in_progress\",\"name\":\"In progress\",\"timed_wake\":{\"agent_slot\":\"reviewer\",\"at_field\":\"remind_at\",\"prompt\":\"Ask how {{item.title}} is going.\"},\"type\":\"task\"},{\"approval\":{\"approver_role_slot\":\"approvers\",\"human_only\":true,\"mode\":\"any\",\"no_self_approval\":true,\"rejection_step\":\"in_progress\",\"required_approvers\":1,\"subject_kind\":\"work_item_content\"},\"key\":\"approval\",\"name\":\"Approval\",\"type\":\"gate\"},{\"key\":\"released\",\"name\":\"Released\",\"type\":\"task\"}],\"transitions\":[{\"from_step\":\"planned\",\"key\":\"start\",\"name\":\"Start\",\"to_step\":\"in_progress\"},{\"from_step\":\"in_progress\",\"guard\":\"item.fields.risk != \\\"high\\\" || size(item.fields.checks) > 0\",\"key\":\"submit\",\"name\":\"Submit for approval\",\"to_step\":\"approval\"},{\"from_step\":\"approval\",\"key\":\"release\",\"name\":\"Release\",\"required_role_slot\":\"approvers\",\"to_step\":\"released\"},{\"from_step\":\"planned\",\"key\":\"drop\",\"name\":\"Close\",\"to_step\":\"released\"}],\"ui_config\":{\"card_fields\":[\"priority\",\"risk\"],\"collapsed_steps\":[\"released\"],\"content_blocks\":[{\"fields\":[\"risk\",\"announce\"],\"type\":\"facts\"},{\"label\":\"What to do\",\"text\":\"Fill in the **checks** before you submit.\",\"type\":\"text\"},{\"field\":\"checks\",\"label\":\"Checks\",\"type\":\"checklist\"},{\"field\":\"progress\",\"type\":\"progress\"},{\"type\":\"images\"},{\"links\":[{\"label\":\"Release guide\",\"url\":\"https://example.org/releases\"}],\"type\":\"links\"},{\"field\":\"notes\",\"label\":\"Notes\",\"type\":\"response\"}],\"default_view\":\"kanban\",\"field_hints\":[{\"key\":\"risk\",\"label\":\"Risk\",\"options\":[\"low\",\"high\"],\"required\":true,\"type\":\"enum\"},{\"key\":\"checks\",\"label\":\"Checks\",\"type\":\"string_list\"},{\"key\":\"progress\",\"label\":\"Progress\",\"type\":\"number\"},{\"key\":\"announce\",\"label\":\"Announce it\",\"type\":\"boolean\"},{\"key\":\"notes\",\"label\":\"Notes\",\"type\":\"markdown\"}],\"table_columns\":[\"title\",\"step\",\"risk\"],\"views\":[\"kanban\",\"list\"]}}",
+      "bundle_digest": "sha256:fad62edd42c013085b99b4850db720c47736a68cd1761df4af517bfd7f5cf6e8",
+      "bundle_size_bytes": 4492
+    }
+  ],
+  "refused_bytes": [
+    {
+      "id": "whitespace",
+      "why": "Not the one form",
+      "bytes": "{\"key\": \"todo\",\"name\":\"To do\",\"schema_version\":1,\"steps\":[{\"key\":\"open\",\"name\":\"Open\",\"type\":\"task\"},{\"key\":\"done\",\"name\":\"Done\",\"type\":\"task\"}],\"transitions\":[{\"from_step\":\"open\",\"key\":\"finish\",\"name\":\"Finish\",\"to_step\":\"done\"}]}"
+    },
+    {
+      "id": "line-feed-at-end",
+      "why": "Not the one form",
+      "bytes": "{\"key\":\"todo\",\"name\":\"To do\",\"schema_version\":1,\"steps\":[{\"key\":\"open\",\"name\":\"Open\",\"type\":\"task\"},{\"key\":\"done\",\"name\":\"Done\",\"type\":\"task\"}],\"transitions\":[{\"from_step\":\"open\",\"key\":\"finish\",\"name\":\"Finish\",\"to_step\":\"done\"}]}\n"
+    },
+    {
+      "id": "key-order",
+      "why": "Not the one form",
+      "bytes": "{\"schema_version\":1,\"key\":\"todo\",\"name\":\"To do\",\"steps\":[{\"key\":\"open\",\"name\":\"Open\",\"type\":\"task\"},{\"key\":\"done\",\"name\":\"Done\",\"type\":\"task\"}],\"transitions\":[{\"key\":\"finish\",\"name\":\"Finish\",\"from_step\":\"open\",\"to_step\":\"done\"}]}"
+    },
+    {
+      "id": "repeated-key",
+      "why": "A reader that takes the last key sees another workflow",
+      "bytes": "{\"key\":\"todo\",\"key\":\"other\",\"name\":\"To do\",\"schema_version\":1,\"steps\":[{\"key\":\"open\",\"name\":\"Open\",\"type\":\"task\"},{\"key\":\"done\",\"name\":\"Done\",\"type\":\"task\"}],\"transitions\":[{\"from_step\":\"open\",\"key\":\"finish\",\"name\":\"Finish\",\"to_step\":\"done\"}]}"
+    },
+    {
+      "id": "camel-case-key",
+      "why": "ProtoJSON reads it, but it isn't the one form",
+      "bytes": "{\"key\":\"todo\",\"name\":\"To do\",\"schema_version\":1,\"steps\":[{\"key\":\"open\",\"name\":\"Open\",\"type\":\"task\"},{\"key\":\"done\",\"name\":\"Done\",\"type\":\"task\"}],\"transitions\":[{\"fromStep\":\"open\",\"key\":\"finish\",\"name\":\"Finish\",\"to_step\":\"done\"}]}"
+    },
+    {
+      "id": "null",
+      "why": "ProtoJSON reads it as absent",
+      "bytes": "{\"key\":\"todo\",\"name\":\"To do\",\"schema_version\":1,\"steps\":[{\"key\":\"open\",\"name\":\"Open\",\"type\":\"task\"},{\"key\":\"done\",\"name\":\"Done\",\"type\":\"task\"}],\"transitions\":[{\"from_step\":\"open\",\"key\":\"finish\",\"name\":\"Finish\",\"to_step\":\"done\"}],\"ui_config\":null}"
+    },
+    {
+      "id": "written-default",
+      "why": "ProtoJSON reads it as absent",
+      "bytes": "{\"description\":\"\",\"key\":\"todo\",\"name\":\"To do\",\"schema_version\":1,\"steps\":[{\"key\":\"open\",\"name\":\"Open\",\"type\":\"task\"},{\"key\":\"done\",\"name\":\"Done\",\"type\":\"task\"}],\"transitions\":[{\"from_step\":\"open\",\"key\":\"finish\",\"name\":\"Finish\",\"to_step\":\"done\"}]}"
+    },
+    {
+      "id": "escaped-letter",
+      "why": "JCS writes the letter itself",
+      "bytes": "{\"key\":\"todo\",\"name\":\"\\u0054o do\",\"schema_version\":1,\"steps\":[{\"key\":\"open\",\"name\":\"Open\",\"type\":\"task\"},{\"key\":\"done\",\"name\":\"Done\",\"type\":\"task\"}],\"transitions\":[{\"from_step\":\"open\",\"key\":\"finish\",\"name\":\"Finish\",\"to_step\":\"done\"}]}"
+    },
+    {
+      "id": "number-as-string",
+      "why": "ProtoJSON reads it as 1",
+      "bytes": "{\"key\":\"todo\",\"name\":\"To do\",\"schema_version\":\"1\",\"steps\":[{\"key\":\"open\",\"name\":\"Open\",\"type\":\"task\"},{\"key\":\"done\",\"name\":\"Done\",\"type\":\"task\"}],\"transitions\":[{\"from_step\":\"open\",\"key\":\"finish\",\"name\":\"Finish\",\"to_step\":\"done\"}]}"
+    },
+    {
+      "id": "unknown-key",
+      "why": "Would be dropped by wire.Unmarshal",
+      "bytes": "{\"key\":\"todo\",\"name\":\"To do\",\"on_import\":\"run\",\"schema_version\":1,\"steps\":[{\"key\":\"open\",\"name\":\"Open\",\"type\":\"task\"},{\"key\":\"done\",\"name\":\"Done\",\"type\":\"task\"}],\"transitions\":[{\"from_step\":\"open\",\"key\":\"finish\",\"name\":\"Finish\",\"to_step\":\"done\"}]}"
+    },
+    {
+      "id": "fort-team-id",
+      "why": "Belongs to one Fort",
+      "bytes": "{\"key\":\"todo\",\"name\":\"To do\",\"schema_version\":1,\"steps\":[{\"key\":\"open\",\"name\":\"Open\",\"type\":\"task\"},{\"key\":\"done\",\"name\":\"Done\",\"type\":\"task\"}],\"team_id\":\"team_1\",\"transitions\":[{\"from_step\":\"open\",\"key\":\"finish\",\"name\":\"Finish\",\"to_step\":\"done\"}]}"
+    },
+    {
+      "id": "fort-project-id",
+      "why": "Belongs to one Fort",
+      "bytes": "{\"key\":\"todo\",\"name\":\"To do\",\"project_id\":\"prj_1\",\"schema_version\":1,\"steps\":[{\"key\":\"open\",\"name\":\"Open\",\"type\":\"task\"},{\"key\":\"done\",\"name\":\"Done\",\"type\":\"task\"}],\"transitions\":[{\"from_step\":\"open\",\"key\":\"finish\",\"name\":\"Finish\",\"to_step\":\"done\"}]}"
+    },
+    {
+      "id": "fort-lead",
+      "why": "Belongs to one Fort",
+      "bytes": "{\"key\":\"todo\",\"lead\":\"agt_1\",\"name\":\"To do\",\"schema_version\":1,\"steps\":[{\"key\":\"open\",\"name\":\"Open\",\"type\":\"task\"},{\"key\":\"done\",\"name\":\"Done\",\"type\":\"task\"}],\"transitions\":[{\"from_step\":\"open\",\"key\":\"finish\",\"name\":\"Finish\",\"to_step\":\"done\"}]}"
+    },
+    {
+      "id": "fort-integration-configs",
+      "why": "Belongs to one Fort",
+      "bytes": "{\"integration_configs\":[{\"adapter_type\":\"nexus\"}],\"key\":\"todo\",\"name\":\"To do\",\"schema_version\":1,\"steps\":[{\"key\":\"open\",\"name\":\"Open\",\"type\":\"task\"},{\"key\":\"done\",\"name\":\"Done\",\"type\":\"task\"}],\"transitions\":[{\"from_step\":\"open\",\"key\":\"finish\",\"name\":\"Finish\",\"to_step\":\"done\"}]}"
+    },
+    {
+      "id": "fort-accepts-items-from",
+      "why": "Belongs to one Fort",
+      "bytes": "{\"accepts_items_from\":[\"other\"],\"key\":\"todo\",\"name\":\"To do\",\"schema_version\":1,\"steps\":[{\"key\":\"open\",\"name\":\"Open\",\"type\":\"task\"},{\"key\":\"done\",\"name\":\"Done\",\"type\":\"task\"}],\"transitions\":[{\"from_step\":\"open\",\"key\":\"finish\",\"name\":\"Finish\",\"to_step\":\"done\"}]}"
+    },
+    {
+      "id": "fort-protected",
+      "why": "Belongs to one Fort",
+      "bytes": "{\"key\":\"todo\",\"name\":\"To do\",\"protected\":true,\"schema_version\":1,\"steps\":[{\"key\":\"open\",\"name\":\"Open\",\"type\":\"task\"},{\"key\":\"done\",\"name\":\"Done\",\"type\":\"task\"}],\"transitions\":[{\"from_step\":\"open\",\"key\":\"finish\",\"name\":\"Finish\",\"to_step\":\"done\"}]}"
+    },
+    {
+      "id": "fort-role-mappings",
+      "why": "Belongs to one Fort",
+      "bytes": "{\"key\":\"todo\",\"name\":\"To do\",\"role_mappings\":[{\"role_id\":\"role_1\"}],\"schema_version\":1,\"steps\":[{\"key\":\"open\",\"name\":\"Open\",\"type\":\"task\"},{\"key\":\"done\",\"name\":\"Done\",\"type\":\"task\"}],\"transitions\":[{\"from_step\":\"open\",\"key\":\"finish\",\"name\":\"Finish\",\"to_step\":\"done\"}]}"
+    },
+    {
+      "id": "allowed-approvers",
+      "why": "Names people in one Fort",
+      "bytes": "{\"key\":\"todo\",\"name\":\"To do\",\"schema_version\":1,\"steps\":[{\"key\":\"open\",\"name\":\"Open\",\"type\":\"task\"},{\"approval\":{\"allowed_approvers\":[\"someone\"],\"mode\":\"any\",\"required_approvers\":1},\"key\":\"done\",\"name\":\"Done\",\"type\":\"gate\"}],\"transitions\":[{\"from_step\":\"open\",\"key\":\"finish\",\"name\":\"Finish\",\"to_step\":\"done\"}]}"
+    },
+    {
+      "id": "approver-role-id",
+      "why": "Names a role in one Fort",
+      "bytes": "{\"key\":\"todo\",\"name\":\"To do\",\"schema_version\":1,\"steps\":[{\"key\":\"open\",\"name\":\"Open\",\"type\":\"task\"},{\"approval\":{\"approver_role_id\":\"role_1\",\"mode\":\"any\",\"required_approvers\":1},\"key\":\"done\",\"name\":\"Done\",\"type\":\"gate\"}],\"transitions\":[{\"from_step\":\"open\",\"key\":\"finish\",\"name\":\"Finish\",\"to_step\":\"done\"}]}"
+    },
+    {
+      "id": "agent-id",
+      "why": "Names an agent in one Fort",
+      "bytes": "{\"key\":\"todo\",\"name\":\"To do\",\"schema_version\":1,\"steps\":[{\"key\":\"open\",\"name\":\"Open\",\"timed_wake\":{\"agent_id\":\"agt_1\",\"at_field\":\"due_on\",\"prompt\":\"Go\"},\"type\":\"task\"},{\"key\":\"done\",\"name\":\"Done\",\"type\":\"task\"}],\"transitions\":[{\"from_step\":\"open\",\"key\":\"finish\",\"name\":\"Finish\",\"to_step\":\"done\"}]}"
+    },
+    {
+      "id": "hook-config",
+      "why": "A free object could hold anything",
+      "bytes": "{\"hooks\":[{\"action\":\"post_message\",\"adapter_type\":\"chat\",\"config\":{\"channel\":\"general\"},\"transition\":\"finish\"}],\"key\":\"todo\",\"name\":\"To do\",\"schema_version\":1,\"steps\":[{\"key\":\"open\",\"name\":\"Open\",\"type\":\"task\"},{\"key\":\"done\",\"name\":\"Done\",\"type\":\"task\"}],\"transitions\":[{\"from_step\":\"open\",\"key\":\"finish\",\"name\":\"Finish\",\"to_step\":\"done\"}]}"
+    },
+    {
+      "id": "hook-job",
+      "why": "A job definition",
+      "bytes": "{\"hooks\":[{\"action\":\"submit_job\",\"adapter_type\":\"nexus\",\"job\":{\"run\":\"id\"},\"transition\":\"finish\"}],\"key\":\"todo\",\"name\":\"To do\",\"schema_version\":1,\"steps\":[{\"key\":\"open\",\"name\":\"Open\",\"type\":\"task\"},{\"key\":\"done\",\"name\":\"Done\",\"type\":\"task\"}],\"transitions\":[{\"from_step\":\"open\",\"key\":\"finish\",\"name\":\"Finish\",\"to_step\":\"done\"}]}"
+    },
+    {
+      "id": "hook-url",
+      "why": "An address that Flow would call",
+      "bytes": "{\"hooks\":[{\"action\":\"submit_job\",\"adapter_type\":\"nexus\",\"nexus_url\":\"https://example.org\",\"transition\":\"finish\"}],\"key\":\"todo\",\"name\":\"To do\",\"schema_version\":1,\"steps\":[{\"key\":\"open\",\"name\":\"Open\",\"type\":\"task\"},{\"key\":\"done\",\"name\":\"Done\",\"type\":\"task\"}],\"transitions\":[{\"from_step\":\"open\",\"key\":\"finish\",\"name\":\"Finish\",\"to_step\":\"done\"}]}"
+    },
+    {
+      "id": "rule-other-instance",
+      "why": "Another instance in one Fort",
+      "bytes": "{\"key\":\"todo\",\"name\":\"To do\",\"schema_version\":1,\"starter_rules\":[{\"actions\":[{\"create_item\":{\"instance\":\"other\",\"title\":\"x\"}}],\"key\":\"r\",\"on\":\"item.created\"}],\"steps\":[{\"key\":\"open\",\"name\":\"Open\",\"type\":\"task\"},{\"key\":\"done\",\"name\":\"Done\",\"type\":\"task\"}],\"transitions\":[{\"from_step\":\"open\",\"key\":\"finish\",\"name\":\"Finish\",\"to_step\":\"done\"}]}"
+    },
+    {
+      "id": "rule-unknown-action",
+      "why": "An action that this contract doesn't have",
+      "bytes": "{\"key\":\"todo\",\"name\":\"To do\",\"schema_version\":1,\"starter_rules\":[{\"actions\":[{\"memory_review\":{}}],\"key\":\"r\",\"on\":\"item.created\"}],\"steps\":[{\"key\":\"open\",\"name\":\"Open\",\"type\":\"task\"},{\"key\":\"done\",\"name\":\"Done\",\"type\":\"task\"}],\"transitions\":[{\"from_step\":\"open\",\"key\":\"finish\",\"name\":\"Finish\",\"to_step\":\"done\"}]}"
+    },
+    {
+      "id": "rule-two-actions",
+      "why": "One action has one kind",
+      "bytes": "{\"key\":\"todo\",\"name\":\"To do\",\"schema_version\":1,\"starter_rules\":[{\"actions\":[{\"create_item\":{\"title\":\"x\"},\"restart_worker\":{}}],\"key\":\"r\",\"on\":\"item.created\"}],\"steps\":[{\"key\":\"open\",\"name\":\"Open\",\"type\":\"task\"},{\"key\":\"done\",\"name\":\"Done\",\"type\":\"task\"}],\"transitions\":[{\"from_step\":\"open\",\"key\":\"finish\",\"name\":\"Finish\",\"to_step\":\"done\"}]}"
+    },
+    {
+      "id": "ui-html",
+      "why": "No HTML",
+      "bytes": "{\"key\":\"todo\",\"name\":\"To do\",\"schema_version\":1,\"steps\":[{\"key\":\"open\",\"name\":\"Open\",\"type\":\"task\"},{\"key\":\"done\",\"name\":\"Done\",\"type\":\"task\"}],\"transitions\":[{\"from_step\":\"open\",\"key\":\"finish\",\"name\":\"Finish\",\"to_step\":\"done\"}],\"ui_config\":{\"html\":\"<b>x</b>\"}}"
+    }
+  ],
+  "invalid_bundles": [
+    {
+      "id": "schema-version",
+      "path": [
+        "schema_version"
+      ],
+      "value": 2,
+      "location": "schema_version"
+    },
+    {
+      "id": "key-like-an-id",
+      "path": [
+        "key"
+      ],
+      "value": "tpl_release",
+      "location": "key"
+    },
+    {
+      "id": "step-key-twice",
+      "path": [
+        "steps",
+        1,
+        "key"
+      ],
+      "value": "planned",
+      "location": "steps[1].key"
+    },
+    {
+      "id": "gate-without-approval",
+      "path": [
+        "steps",
+        2,
+        "approval"
+      ],
+      "location": "steps[2].approval"
+    },
+    {
+      "id": "task-with-approval",
+      "path": [
+        "steps",
+        3,
+        "approval"
+      ],
+      "value": {
+        "mode": "any",
+        "required_approvers": 1
+      },
+      "location": "steps[3].approval"
+    },
+    {
+      "id": "gate-without-approvers",
+      "path": [
+        "steps",
+        2,
+        "approval",
+        "required_approvers"
+      ],
+      "location": "steps[2].approval.required_approvers"
+    },
+    {
+      "id": "unknown-rejection-step",
+      "path": [
+        "steps",
+        2,
+        "approval",
+        "rejection_step"
+      ],
+      "value": "nowhere",
+      "location": "steps[2].approval.rejection_step"
+    },
+    {
+      "id": "gate-subject-of-one-fort",
+      "path": [
+        "steps",
+        2,
+        "approval",
+        "subject_kind"
+      ],
+      "value": "container-image-deploy",
+      "location": "steps[2].approval.subject_kind"
+    },
+    {
+      "id": "unknown-slot",
+      "path": [
+        "steps",
+        2,
+        "approval",
+        "approver_role_slot"
+      ],
+      "value": "admins",
+      "location": "steps[2].approval.approver_role_slot"
+    },
+    {
+      "id": "slot-of-another-kind",
+      "path": [
+        "steps",
+        2,
+        "approval",
+        "approver_role_slot"
+      ],
+      "value": "reviewer",
+      "location": "steps[2].approval.approver_role_slot"
+    },
+    {
+      "id": "unused-slot",
+      "path": [
+        "hooks",
+        1
+      ],
+      "value": {
+        "transition": "submit",
+        "adapter_type": "git-forge",
+        "action": "open_pr"
+      },
+      "location": "slots[3]"
+    },
+    {
+      "id": "optional-role",
+      "path": [
+        "slots",
+        0,
+        "optional"
+      ],
+      "value": true,
+      "location": "slots[0].optional"
+    },
+    {
+      "id": "wake-without-prompt",
+      "path": [
+        "steps",
+        0,
+        "timed_wake",
+        "prompt"
+      ],
+      "location": "steps[0].timed_wake.prompt"
+    },
+    {
+      "id": "transition-to-nowhere",
+      "path": [
+        "transitions",
+        0,
+        "to_step"
+      ],
+      "value": "nowhere",
+      "location": "transitions[0].to_step"
+    },
+    {
+      "id": "guard-names-a-person",
+      "path": [
+        "transitions",
+        1,
+        "guard"
+      ],
+      "value": "actor.agent_id == \"agt_1\"",
+      "location": "transitions[1].guard"
+    },
+    {
+      "id": "guard-names-a-milestone",
+      "path": [
+        "transitions",
+        1,
+        "guard"
+      ],
+      "value": "item.milestone_id == \"mst_1\"",
+      "location": "transitions[1].guard"
+    },
+    {
+      "id": "guard-too-long",
+      "path": [
+        "transitions",
+        1,
+        "guard"
+      ],
+      "value": "true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true && true",
+      "location": "transitions[1].guard"
+    },
+    {
+      "id": "hook-promotes-a-release",
+      "path": [
+        "hooks",
+        2,
+        "action"
+      ],
+      "value": "promote_release",
+      "location": "hooks[2].action"
+    },
+    {
+      "id": "hook-of-an-unknown-adapter",
+      "path": [
+        "hooks",
+        2,
+        "adapter_type"
+      ],
+      "value": "webhook",
+      "location": "hooks[2].action"
+    },
+    {
+      "id": "hook-with-a-field-of-another",
+      "path": [
+        "hooks",
+        2,
+        "text"
+      ],
+      "value": "x",
+      "location": "hooks[2].text"
+    },
+    {
+      "id": "hook-on-nothing",
+      "path": [
+        "hooks",
+        2,
+        "transition"
+      ],
+      "value": "nowhere",
+      "location": "hooks[2].transition"
+    },
+    {
+      "id": "go-template",
+      "path": [
+        "hooks",
+        3,
+        "text"
+      ],
+      "value": "{{if item.title}}{{printf \"%s\" item.title}}{{end}}",
+      "location": "hooks[3].text"
+    },
+    {
+      "id": "rule-trigger-of-the-fort",
+      "path": [
+        "starter_rules",
+        0,
+        "on"
+      ],
+      "value": "allot.pool_reset",
+      "location": "starter_rules[0].on"
+    },
+    {
+      "id": "rule-sets-a-target",
+      "path": [
+        "starter_rules",
+        1,
+        "actions",
+        1,
+        "update_fields",
+        "fields"
+      ],
+      "value": {
+        "combine_repo": "someone/else"
+      },
+      "location": "starter_rules[1].actions[1].update_fields.fields.combine_repo"
+    },
+    {
+      "id": "rule-without-an-action",
+      "path": [
+        "starter_rules",
+        1,
+        "actions",
+        1
+      ],
+      "value": {
+        "optional": true
+      },
+      "location": "starter_rules[1].actions[1]"
+    },
+    {
+      "id": "card-of-an-unknown-answer",
+      "path": [
+        "starter_rules",
+        1,
+        "actions",
+        0,
+        "gate_card",
+        "options",
+        0,
+        "action"
+      ],
+      "value": "publish",
+      "location": "starter_rules[1].actions[0].gate_card.options[0].action"
+    },
+    {
+      "id": "unknown-view",
+      "path": [
+        "ui_config",
+        "default_view"
+      ],
+      "value": "iframe",
+      "location": "ui_config.default_view"
+    },
+    {
+      "id": "unknown-block",
+      "path": [
+        "ui_config",
+        "content_blocks",
+        4,
+        "type"
+      ],
+      "value": "html",
+      "location": "ui_config.content_blocks[4].type"
+    },
+    {
+      "id": "link-with-http",
+      "path": [
+        "ui_config",
+        "content_blocks",
+        5,
+        "links",
+        0,
+        "url"
+      ],
+      "value": "http://example.org/releases",
+      "location": "ui_config.content_blocks[5].links[0].url"
+    },
+    {
+      "id": "link-with-a-script",
+      "path": [
+        "ui_config",
+        "content_blocks",
+        5,
+        "links",
+        0,
+        "url"
+      ],
+      "value": "javascript:alert(1)",
+      "location": "ui_config.content_blocks[5].links[0].url"
+    },
+    {
+      "id": "link-with-a-password",
+      "path": [
+        "ui_config",
+        "content_blocks",
+        5,
+        "links",
+        0,
+        "url"
+      ],
+      "value": "https://a:b@example.org/",
+      "location": "ui_config.content_blocks[5].links[0].url"
+    },
+    {
+      "id": "hidden-direction",
+      "path": [
+        "starter_rules",
+        0,
+        "actions",
+        0,
+        "wake",
+        "prompt"
+      ],
+      "value": "Find out why.‮",
+      "location": "starter_rules[0].actions[0].wake.prompt"
+    },
+    {
+      "id": "hidden-zero-width",
+      "path": [
+        "name"
+      ],
+      "value": "Release​ approval",
+      "location": "name"
+    },
+    {
+      "id": "line-feed-in-a-name",
+      "path": [
+        "name"
+      ],
+      "value": "Release\napproval",
+      "location": "name"
+    },
+    {
+      "id": "example-at-no-step",
+      "path": [
+        "preview_screens",
+        0,
+        "items",
+        1,
+        "step"
+      ],
+      "value": "nowhere",
+      "location": "preview_screens[0].items[1].step"
+    },
+    {
+      "id": "example-of-another-type",
+      "path": [
+        "preview_screens",
+        0,
+        "items",
+        0,
+        "fields",
+        2
+      ],
+      "value": {
+        "key": "progress",
+        "text": "half"
+      },
+      "location": "preview_screens[0].items[0].fields[2]"
+    },
+    {
+      "id": "example-with-an-unknown-option",
+      "path": [
+        "preview_screens",
+        0,
+        "items",
+        0,
+        "fields",
+        0,
+        "text"
+      ],
+      "value": "medium",
+      "location": "preview_screens[0].items[0].fields[0]"
+    },
+    {
+      "id": "example-with-an-unknown-field",
+      "path": [
+        "preview_screens",
+        0,
+        "items",
+        0,
+        "fields",
+        0,
+        "key"
+      ],
+      "value": "owner",
+      "location": "preview_screens[0].items[0].fields[0].key"
+    },
+    {
+      "id": "too-many-examples-on-all-screens",
+      "path": [
+        "preview_screens"
+      ],
+      "value": [
+        {
+          "name": "One",
+          "kind": "list",
+          "items": [
+            {
+              "title": "x",
+              "step": "planned"
+            },
+            {
+              "title": "x",
+              "step": "planned"
+            },
+            {
+              "title": "x",
+              "step": "planned"
+            },
+            {
+              "title": "x",
+              "step": "planned"
+            },
+            {
+              "title": "x",
+              "step": "planned"
+            },
+            {
+              "title": "x",
+              "step": "planned"
+            },
+            {
+              "title": "x",
+              "step": "planned"
+            }
+          ]
+        },
+        {
+          "name": "Two",
+          "kind": "board",
+          "items": [
+            {
+              "title": "x",
+              "step": "planned"
+            },
+            {
+              "title": "x",
+              "step": "planned"
+            },
+            {
+              "title": "x",
+              "step": "planned"
+            },
+            {
+              "title": "x",
+              "step": "planned"
+            },
+            {
+              "title": "x",
+              "step": "planned"
+            },
+            {
+              "title": "x",
+              "step": "planned"
+            }
+          ]
+        }
+      ],
+      "location": "preview_screens"
+    },
+    {
+      "id": "too-many-screens",
+      "path": [
+        "preview_screens"
+      ],
+      "value": [
+        {
+          "name": "Screen 1",
+          "kind": "list"
+        },
+        {
+          "name": "Screen 2",
+          "kind": "list"
+        },
+        {
+          "name": "Screen 3",
+          "kind": "list"
+        },
+        {
+          "name": "Screen 4",
+          "kind": "list"
+        },
+        {
+          "name": "Screen 5",
+          "kind": "list"
+        },
+        {
+          "name": "Screen 6",
+          "kind": "list"
+        },
+        {
+          "name": "Screen 7",
+          "kind": "list"
+        },
+        {
+          "name": "Screen 8",
+          "kind": "list"
+        },
+        {
+          "name": "Screen 9",
+          "kind": "list"
+        }
+      ],
+      "location": "preview_screens"
+    },
+    {
+      "id": "screen-without-a-name",
+      "path": [
+        "preview_screens",
+        0,
+        "name"
+      ],
+      "location": "preview_screens[0].name"
+    },
+    {
+      "id": "screen-with-a-blank-name",
+      "path": [
+        "preview_screens",
+        0,
+        "name"
+      ],
+      "value": " ",
+      "location": "preview_screens[0].name"
+    },
+    {
+      "id": "screen-with-a-long-name",
+      "path": [
+        "preview_screens",
+        0,
+        "name"
+      ],
+      "value": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "location": "preview_screens[0].name"
+    },
+    {
+      "id": "screen-name-used-twice",
+      "path": [
+        "preview_screens",
+        1,
+        "name"
+      ],
+      "value": "All releases",
+      "location": "preview_screens[1].name"
+    },
+    {
+      "id": "hidden-in-a-screen-name",
+      "path": [
+        "preview_screens",
+        0,
+        "name"
+      ],
+      "value": "All​ releases",
+      "location": "preview_screens[0].name"
+    },
+    {
+      "id": "line-feed-in-a-screen-name",
+      "path": [
+        "preview_screens",
+        0,
+        "name"
+      ],
+      "value": "All\nreleases",
+      "location": "preview_screens[0].name"
+    },
+    {
+      "id": "hidden-in-an-example",
+      "path": [
+        "preview_screens",
+        3,
+        "items",
+        0,
+        "title"
+      ],
+      "value": "Dark‮ colors",
+      "location": "preview_screens[3].items[0].title"
+    },
+    {
+      "id": "screen-without-a-kind",
+      "path": [
+        "preview_screens",
+        0,
+        "kind"
+      ],
+      "location": "preview_screens[0].kind"
+    },
+    {
+      "id": "screen-of-an-unknown-kind",
+      "path": [
+        "preview_screens",
+        0,
+        "kind"
+      ],
+      "value": "chart",
+      "location": "preview_screens[0].kind"
+    },
+    {
+      "id": "item-screen-with-two-items",
+      "path": [
+        "preview_screens",
+        2,
+        "items"
+      ],
+      "value": [
+        {
+          "title": "x",
+          "step": "planned"
+        },
+        {
+          "title": "x",
+          "step": "planned"
+        }
+      ],
+      "location": "preview_screens[2].items"
+    },
+    {
+      "id": "form-screen-without-an-item",
+      "path": [
+        "preview_screens",
+        3,
+        "items"
+      ],
+      "location": "preview_screens[3].items"
+    }
+  ],
+  "requests": [
+    {
+      "id": "dry-run",
+      "body": {
+        "source_id": "cat_7f3a",
+        "entry_id": "release-approval",
+        "expected_digest": "sha256:c554a4536c1b32d7cd8749361996f38fe3716fd7feb40e512e9a61db641cd1e6",
+        "dry_run": true
+      },
+      "status": 200
+    },
+    {
+      "id": "import",
+      "body": {
+        "source_id": "cat_7f3a",
+        "entry_id": "release-approval",
+        "expected_digest": "sha256:c554a4536c1b32d7cd8749361996f38fe3716fd7feb40e512e9a61db641cd1e6",
+        "expected_bundle_digest": "sha256:fad62edd42c013085b99b4850db720c47736a68cd1761df4af517bfd7f5cf6e8"
+      },
+      "status": 201
+    },
+    {
+      "id": "other-key",
+      "body": {
+        "source_id": "cat_7f3a",
+        "entry_id": "release-approval",
+        "expected_digest": "sha256:c554a4536c1b32d7cd8749361996f38fe3716fd7feb40e512e9a61db641cd1e6",
+        "key_override": "my-releases"
+      },
+      "status": 201
+    },
+    {
+      "id": "no-source",
+      "body": {
+        "entry_id": "release-approval",
+        "expected_digest": "sha256:c554a4536c1b32d7cd8749361996f38fe3716fd7feb40e512e9a61db641cd1e6"
+      },
+      "status": 422,
+      "code": "invalid_request"
+    },
+    {
+      "id": "no-entry",
+      "body": {
+        "source_id": "cat_7f3a",
+        "expected_digest": "sha256:c554a4536c1b32d7cd8749361996f38fe3716fd7feb40e512e9a61db641cd1e6"
+      },
+      "status": 422,
+      "code": "invalid_request"
+    },
+    {
+      "id": "no-digest",
+      "body": {
+        "source_id": "cat_7f3a",
+        "entry_id": "release-approval"
+      },
+      "status": 422,
+      "code": "invalid_request"
+    },
+    {
+      "id": "dry-run-without-digest",
+      "body": {
+        "source_id": "cat_7f3a",
+        "entry_id": "release-approval",
+        "dry_run": true
+      },
+      "status": 422,
+      "code": "invalid_request"
+    },
+    {
+      "id": "digest-without-algorithm",
+      "body": {
+        "source_id": "cat_7f3a",
+        "entry_id": "release-approval",
+        "expected_digest": "c554a4536c1b32d7cd8749361996f38fe3716fd7feb40e512e9a61db641cd1e6"
+      },
+      "status": 422,
+      "code": "invalid_request"
+    },
+    {
+      "id": "digest-in-capitals",
+      "body": {
+        "source_id": "cat_7f3a",
+        "entry_id": "release-approval",
+        "expected_digest": "sha256:C554A4536C1B32D7CD8749361996F38FE3716FD7FEB40E512E9A61DB641CD1E6"
+      },
+      "status": 422,
+      "code": "invalid_request"
+    },
+    {
+      "id": "empty-key",
+      "body": {
+        "source_id": "cat_7f3a",
+        "entry_id": "release-approval",
+        "expected_digest": "sha256:c554a4536c1b32d7cd8749361996f38fe3716fd7feb40e512e9a61db641cd1e6",
+        "key_override": ""
+      },
+      "status": 422,
+      "code": "invalid_request"
+    },
+    {
+      "id": "key-like-an-id",
+      "body": {
+        "source_id": "cat_7f3a",
+        "entry_id": "release-approval",
+        "expected_digest": "sha256:c554a4536c1b32d7cd8749361996f38fe3716fd7feb40e512e9a61db641cd1e6",
+        "key_override": "tpl_mine"
+      },
+      "status": 422,
+      "code": "invalid_request"
+    },
+    {
+      "id": "empty-bundle-digest",
+      "body": {
+        "source_id": "cat_7f3a",
+        "entry_id": "release-approval",
+        "expected_digest": "sha256:c554a4536c1b32d7cd8749361996f38fe3716fd7feb40e512e9a61db641cd1e6",
+        "expected_bundle_digest": ""
+      },
+      "status": 422,
+      "code": "invalid_request"
+    },
+    {
+      "id": "url",
+      "body": {
+        "source_id": "cat_7f3a",
+        "entry_id": "release-approval",
+        "expected_digest": "sha256:c554a4536c1b32d7cd8749361996f38fe3716fd7feb40e512e9a61db641cd1e6",
+        "url": "https://example.org/catalog.json"
+      },
+      "status": 422,
+      "code": "invalid_request"
+    },
+    {
+      "id": "bundle",
+      "body": {
+        "source_id": "cat_7f3a",
+        "entry_id": "release-approval",
+        "expected_digest": "sha256:c554a4536c1b32d7cd8749361996f38fe3716fd7feb40e512e9a61db641cd1e6",
+        "bundle": {
+          "schema_version": 1,
+          "key": "todo",
+          "name": "To do",
+          "steps": [
+            {
+              "key": "open",
+              "name": "Open",
+              "type": "task"
+            },
+            {
+              "key": "done",
+              "name": "Done",
+              "type": "task"
+            }
+          ],
+          "transitions": [
+            {
+              "key": "finish",
+              "name": "Finish",
+              "from_step": "open",
+              "to_step": "done"
+            }
+          ]
+        }
+      },
+      "status": 422,
+      "code": "invalid_request"
+    },
+    {
+      "id": "other-source",
+      "body": {
+        "source_id": "cat_unknown",
+        "entry_id": "release-approval",
+        "expected_digest": "sha256:c554a4536c1b32d7cd8749361996f38fe3716fd7feb40e512e9a61db641cd1e6"
+      },
+      "status": 404,
+      "code": "source_not_approved"
+    },
+    {
+      "id": "withdrawn",
+      "body": {
+        "source_id": "cat_7f3a",
+        "entry_id": "withdrawn",
+        "expected_digest": "sha256:c554a4536c1b32d7cd8749361996f38fe3716fd7feb40e512e9a61db641cd1e6"
+      },
+      "status": 404,
+      "code": "entry_not_found"
+    },
+    {
+      "id": "entry-changed",
+      "body": {
+        "source_id": "cat_7f3a",
+        "entry_id": "release-approval",
+        "expected_digest": "sha256:26bd8b9c7d1c8949f9306ab509203b3afb25007ac9ffed879c1c9e6c29d9b6a6"
+      },
+      "status": 409,
+      "code": "entry_digest_mismatch"
+    },
+    {
+      "id": "bundle-changed",
+      "body": {
+        "source_id": "cat_7f3a",
+        "entry_id": "release-approval",
+        "expected_digest": "sha256:c554a4536c1b32d7cd8749361996f38fe3716fd7feb40e512e9a61db641cd1e6",
+        "expected_bundle_digest": "sha256:4e3dcfbe40c5a23915048c97bf049c582309ce94dd50cd21211c787df399d625"
+      },
+      "status": 409,
+      "code": "bundle_digest_mismatch"
+    },
+    {
+      "id": "key-taken",
+      "body": {
+        "source_id": "cat_7f3a",
+        "entry_id": "release-approval",
+        "expected_digest": "sha256:c554a4536c1b32d7cd8749361996f38fe3716fd7feb40e512e9a61db641cd1e6",
+        "key_override": "taken"
+      },
+      "status": 409,
+      "code": "key_taken"
+    },
+    {
+      "id": "key-taken-dry-run",
+      "body": {
+        "source_id": "cat_7f3a",
+        "entry_id": "release-approval",
+        "expected_digest": "sha256:c554a4536c1b32d7cd8749361996f38fe3716fd7feb40e512e9a61db641cd1e6",
+        "key_override": "taken",
+        "dry_run": true
+      },
+      "status": 200
+    }
+  ],
+  "responses": [
+    {
+      "id": "dry-run",
+      "bundle": "release-approval",
+      "status": 200,
+      "body": {
+        "entry_digest": "sha256:c554a4536c1b32d7cd8749361996f38fe3716fd7feb40e512e9a61db641cd1e6",
+        "bundle_digest": "sha256:fad62edd42c013085b99b4850db720c47736a68cd1761df4af517bfd7f5cf6e8",
+        "provenance": {
+          "source_id": "cat_7f3a",
+          "source_name": "Armory",
+          "entry_id": "release-approval",
+          "entry_label": "Release approval",
+          "entry_version": "1.2.0",
+          "entry_digest": "sha256:c554a4536c1b32d7cd8749361996f38fe3716fd7feb40e512e9a61db641cd1e6",
+          "bundle_digest": "sha256:fad62edd42c013085b99b4850db720c47736a68cd1761df4af517bfd7f5cf6e8"
+        },
+        "summary": {
+          "name": "Release approval",
+          "description": "Plan a change, review it and release it.\nA person approves every release.",
+          "capabilities": [
+            {
+              "effect": "gate_card",
+              "used_by": [
+                "rule:ask"
+              ]
+            },
+            {
+              "effect": "merge_pr",
+              "permission": "forge:merge",
+              "used_by": [
+                "transition:release"
+              ]
+            },
+            {
+              "effect": "post_message",
+              "used_by": [
+                "transition:release"
+              ]
+            },
+            {
+              "effect": "submit_job",
+              "used_by": [
+                "transition:submit"
+              ]
+            },
+            {
+              "effect": "wake_agent",
+              "used_by": [
+                "step:planned",
+                "step:in_progress",
+                "transition:release",
+                "rule:nudge"
+              ]
+            }
+          ],
+          "gates": [
+            {
+              "step": "approval",
+              "name": "Approval",
+              "approval": {
+                "mode": "any",
+                "required_approvers": 1,
+                "approver_role_slot": "approvers",
+                "rejection_step": "in_progress",
+                "no_self_approval": true,
+                "human_only": true,
+                "subject_kind": "work_item_content"
+              }
+            }
+          ],
+          "guarded_transitions": [
+            {
+              "key": "submit",
+              "name": "Submit for approval",
+              "from_step": "in_progress",
+              "to_step": "approval",
+              "guard": "item.fields.risk != \"high\" || size(item.fields.checks) > 0"
+            },
+            {
+              "key": "release",
+              "name": "Release",
+              "from_step": "approval",
+              "to_step": "released",
+              "required_role_slot": "approvers"
+            }
+          ],
+          "hooks": [
+            {
+              "transition": "submit",
+              "adapter_type": "git-forge",
+              "action": "require_commits"
+            },
+            {
+              "transition": "submit",
+              "adapter_type": "nexus",
+              "action": "submit_job",
+              "job_slot": "checks"
+            },
+            {
+              "transition": "release",
+              "adapter_type": "git-forge",
+              "action": "merge_pr"
+            },
+            {
+              "transition": "release",
+              "adapter_type": "chat",
+              "action": "post_message",
+              "channel_slot": "news",
+              "text": "Released: {{item.title}} ({{item.fields.risk | default('no')}} risk)",
+              "mention_field": "requester"
+            },
+            {
+              "transition": "drop",
+              "adapter_type": "flow",
+              "action": "close_without_publishing"
+            }
+          ],
+          "prompts": [
+            {
+              "source": "step:planned",
+              "kind": "timed_wake",
+              "text": "{{item.title}} ({{work_item_id}}) is due today. Start it or say why not."
+            },
+            {
+              "source": "step:in_progress",
+              "kind": "timed_wake",
+              "slot": "reviewer",
+              "text": "Ask how {{item.title}} is going."
+            },
+            {
+              "source": "transition:release",
+              "kind": "message",
+              "slot": "news",
+              "text": "Released: {{item.title}} ({{item.fields.risk | default('no')}} risk)"
+            },
+            {
+              "source": "rule:nudge",
+              "kind": "wake",
+              "slot": "reviewer",
+              "text": "This item has not moved for a day. Find out why."
+            },
+            {
+              "source": "rule:ask",
+              "kind": "question",
+              "slot": "news",
+              "text": "{{team}}: release {{item.title}}?"
+            },
+            {
+              "source": "rule:ask",
+              "kind": "failure_notice",
+              "text": "Could not ask about {{item.title}}: {{error}}"
+            }
+          ],
+          "starter_rules": [
+            {
+              "key": "nudge",
+              "on": "item.stale",
+              "when": "item.step == \"in_progress\"",
+              "actions": [
+                {
+                  "wake": {
+                    "agent_slot": "reviewer",
+                    "prompt": "This item has not moved for a day. Find out why."
+                  }
+                }
+              ],
+              "cooldown": "24h",
+              "after": "24h"
+            },
+            {
+              "key": "ask",
+              "on": "item.entered_step",
+              "when": "step == \"approval\"",
+              "vars": {
+                "team": "Release"
+              },
+              "actions": [
+                {
+                  "gate_card": {
+                    "channel_slot": "news",
+                    "question": "{{team}}: release {{item.title}}?",
+                    "options": [
+                      {
+                        "label": "Release it",
+                        "action": "approve",
+                        "transition": "release"
+                      }
+                    ],
+                    "allow_other": true
+                  }
+                },
+                {
+                  "update_fields": {
+                    "fields": {
+                      "asked": "yes"
+                    }
+                  },
+                  "optional": true
+                }
+              ],
+              "failure_notice": "Could not ask about {{item.title}}: {{error}}"
+            }
+          ],
+          "slots": [
+            {
+              "key": "approvers",
+              "kind": "role",
+              "label": "Who approves a release"
+            },
+            {
+              "key": "reviewer",
+              "kind": "agent",
+              "label": "Agent that reviews changes"
+            },
+            {
+              "key": "news",
+              "kind": "channel",
+              "label": "Channel for updates",
+              "description": "Gets a message for every release."
+            },
+            {
+              "key": "checks",
+              "kind": "job",
+              "label": "Job that runs the checks",
+              "optional": true
+            }
+          ]
+        },
+        "template_key": "release-approval"
+      }
+    },
+    {
+      "id": "dry-run-key-taken",
+      "bundle": "release-approval",
+      "status": 200,
+      "body": {
+        "entry_digest": "sha256:c554a4536c1b32d7cd8749361996f38fe3716fd7feb40e512e9a61db641cd1e6",
+        "bundle_digest": "sha256:fad62edd42c013085b99b4850db720c47736a68cd1761df4af517bfd7f5cf6e8",
+        "provenance": {
+          "source_id": "cat_7f3a",
+          "source_name": "Armory",
+          "entry_id": "release-approval",
+          "entry_label": "Release approval",
+          "entry_version": "1.2.0",
+          "entry_digest": "sha256:c554a4536c1b32d7cd8749361996f38fe3716fd7feb40e512e9a61db641cd1e6",
+          "bundle_digest": "sha256:fad62edd42c013085b99b4850db720c47736a68cd1761df4af517bfd7f5cf6e8"
+        },
+        "summary": {
+          "name": "Release approval",
+          "description": "Plan a change, review it and release it.\nA person approves every release.",
+          "capabilities": [
+            {
+              "effect": "gate_card",
+              "used_by": [
+                "rule:ask"
+              ]
+            },
+            {
+              "effect": "merge_pr",
+              "permission": "forge:merge",
+              "used_by": [
+                "transition:release"
+              ]
+            },
+            {
+              "effect": "post_message",
+              "used_by": [
+                "transition:release"
+              ]
+            },
+            {
+              "effect": "submit_job",
+              "used_by": [
+                "transition:submit"
+              ]
+            },
+            {
+              "effect": "wake_agent",
+              "used_by": [
+                "step:planned",
+                "step:in_progress",
+                "transition:release",
+                "rule:nudge"
+              ]
+            }
+          ],
+          "gates": [
+            {
+              "step": "approval",
+              "name": "Approval",
+              "approval": {
+                "mode": "any",
+                "required_approvers": 1,
+                "approver_role_slot": "approvers",
+                "rejection_step": "in_progress",
+                "no_self_approval": true,
+                "human_only": true,
+                "subject_kind": "work_item_content"
+              }
+            }
+          ],
+          "guarded_transitions": [
+            {
+              "key": "submit",
+              "name": "Submit for approval",
+              "from_step": "in_progress",
+              "to_step": "approval",
+              "guard": "item.fields.risk != \"high\" || size(item.fields.checks) > 0"
+            },
+            {
+              "key": "release",
+              "name": "Release",
+              "from_step": "approval",
+              "to_step": "released",
+              "required_role_slot": "approvers"
+            }
+          ],
+          "hooks": [
+            {
+              "transition": "submit",
+              "adapter_type": "git-forge",
+              "action": "require_commits"
+            },
+            {
+              "transition": "submit",
+              "adapter_type": "nexus",
+              "action": "submit_job",
+              "job_slot": "checks"
+            },
+            {
+              "transition": "release",
+              "adapter_type": "git-forge",
+              "action": "merge_pr"
+            },
+            {
+              "transition": "release",
+              "adapter_type": "chat",
+              "action": "post_message",
+              "channel_slot": "news",
+              "text": "Released: {{item.title}} ({{item.fields.risk | default('no')}} risk)",
+              "mention_field": "requester"
+            },
+            {
+              "transition": "drop",
+              "adapter_type": "flow",
+              "action": "close_without_publishing"
+            }
+          ],
+          "prompts": [
+            {
+              "source": "step:planned",
+              "kind": "timed_wake",
+              "text": "{{item.title}} ({{work_item_id}}) is due today. Start it or say why not."
+            },
+            {
+              "source": "step:in_progress",
+              "kind": "timed_wake",
+              "slot": "reviewer",
+              "text": "Ask how {{item.title}} is going."
+            },
+            {
+              "source": "transition:release",
+              "kind": "message",
+              "slot": "news",
+              "text": "Released: {{item.title}} ({{item.fields.risk | default('no')}} risk)"
+            },
+            {
+              "source": "rule:nudge",
+              "kind": "wake",
+              "slot": "reviewer",
+              "text": "This item has not moved for a day. Find out why."
+            },
+            {
+              "source": "rule:ask",
+              "kind": "question",
+              "slot": "news",
+              "text": "{{team}}: release {{item.title}}?"
+            },
+            {
+              "source": "rule:ask",
+              "kind": "failure_notice",
+              "text": "Could not ask about {{item.title}}: {{error}}"
+            }
+          ],
+          "starter_rules": [
+            {
+              "key": "nudge",
+              "on": "item.stale",
+              "when": "item.step == \"in_progress\"",
+              "actions": [
+                {
+                  "wake": {
+                    "agent_slot": "reviewer",
+                    "prompt": "This item has not moved for a day. Find out why."
+                  }
+                }
+              ],
+              "cooldown": "24h",
+              "after": "24h"
+            },
+            {
+              "key": "ask",
+              "on": "item.entered_step",
+              "when": "step == \"approval\"",
+              "vars": {
+                "team": "Release"
+              },
+              "actions": [
+                {
+                  "gate_card": {
+                    "channel_slot": "news",
+                    "question": "{{team}}: release {{item.title}}?",
+                    "options": [
+                      {
+                        "label": "Release it",
+                        "action": "approve",
+                        "transition": "release"
+                      }
+                    ],
+                    "allow_other": true
+                  }
+                },
+                {
+                  "update_fields": {
+                    "fields": {
+                      "asked": "yes"
+                    }
+                  },
+                  "optional": true
+                }
+              ],
+              "failure_notice": "Could not ask about {{item.title}}: {{error}}"
+            }
+          ],
+          "slots": [
+            {
+              "key": "approvers",
+              "kind": "role",
+              "label": "Who approves a release"
+            },
+            {
+              "key": "reviewer",
+              "kind": "agent",
+              "label": "Agent that reviews changes"
+            },
+            {
+              "key": "news",
+              "kind": "channel",
+              "label": "Channel for updates",
+              "description": "Gets a message for every release."
+            },
+            {
+              "key": "checks",
+              "kind": "job",
+              "label": "Job that runs the checks",
+              "optional": true
+            }
+          ]
+        },
+        "template_key": "taken",
+        "key_taken": true
+      }
+    },
+    {
+      "id": "created",
+      "bundle": "release-approval",
+      "status": 201,
+      "body": {
+        "entry_digest": "sha256:c554a4536c1b32d7cd8749361996f38fe3716fd7feb40e512e9a61db641cd1e6",
+        "bundle_digest": "sha256:fad62edd42c013085b99b4850db720c47736a68cd1761df4af517bfd7f5cf6e8",
+        "provenance": {
+          "source_id": "cat_7f3a",
+          "source_name": "Armory",
+          "entry_id": "release-approval",
+          "entry_label": "Release approval",
+          "entry_version": "1.2.0",
+          "entry_digest": "sha256:c554a4536c1b32d7cd8749361996f38fe3716fd7feb40e512e9a61db641cd1e6",
+          "bundle_digest": "sha256:fad62edd42c013085b99b4850db720c47736a68cd1761df4af517bfd7f5cf6e8",
+          "imported_at": "2027-01-02T00:00:00Z"
+        },
+        "summary": {
+          "name": "Release approval",
+          "description": "Plan a change, review it and release it.\nA person approves every release.",
+          "capabilities": [
+            {
+              "effect": "gate_card",
+              "used_by": [
+                "rule:ask"
+              ]
+            },
+            {
+              "effect": "merge_pr",
+              "permission": "forge:merge",
+              "used_by": [
+                "transition:release"
+              ]
+            },
+            {
+              "effect": "post_message",
+              "used_by": [
+                "transition:release"
+              ]
+            },
+            {
+              "effect": "submit_job",
+              "used_by": [
+                "transition:submit"
+              ]
+            },
+            {
+              "effect": "wake_agent",
+              "used_by": [
+                "step:planned",
+                "step:in_progress",
+                "transition:release",
+                "rule:nudge"
+              ]
+            }
+          ],
+          "gates": [
+            {
+              "step": "approval",
+              "name": "Approval",
+              "approval": {
+                "mode": "any",
+                "required_approvers": 1,
+                "approver_role_slot": "approvers",
+                "rejection_step": "in_progress",
+                "no_self_approval": true,
+                "human_only": true,
+                "subject_kind": "work_item_content"
+              }
+            }
+          ],
+          "guarded_transitions": [
+            {
+              "key": "submit",
+              "name": "Submit for approval",
+              "from_step": "in_progress",
+              "to_step": "approval",
+              "guard": "item.fields.risk != \"high\" || size(item.fields.checks) > 0"
+            },
+            {
+              "key": "release",
+              "name": "Release",
+              "from_step": "approval",
+              "to_step": "released",
+              "required_role_slot": "approvers"
+            }
+          ],
+          "hooks": [
+            {
+              "transition": "submit",
+              "adapter_type": "git-forge",
+              "action": "require_commits"
+            },
+            {
+              "transition": "submit",
+              "adapter_type": "nexus",
+              "action": "submit_job",
+              "job_slot": "checks"
+            },
+            {
+              "transition": "release",
+              "adapter_type": "git-forge",
+              "action": "merge_pr"
+            },
+            {
+              "transition": "release",
+              "adapter_type": "chat",
+              "action": "post_message",
+              "channel_slot": "news",
+              "text": "Released: {{item.title}} ({{item.fields.risk | default('no')}} risk)",
+              "mention_field": "requester"
+            },
+            {
+              "transition": "drop",
+              "adapter_type": "flow",
+              "action": "close_without_publishing"
+            }
+          ],
+          "prompts": [
+            {
+              "source": "step:planned",
+              "kind": "timed_wake",
+              "text": "{{item.title}} ({{work_item_id}}) is due today. Start it or say why not."
+            },
+            {
+              "source": "step:in_progress",
+              "kind": "timed_wake",
+              "slot": "reviewer",
+              "text": "Ask how {{item.title}} is going."
+            },
+            {
+              "source": "transition:release",
+              "kind": "message",
+              "slot": "news",
+              "text": "Released: {{item.title}} ({{item.fields.risk | default('no')}} risk)"
+            },
+            {
+              "source": "rule:nudge",
+              "kind": "wake",
+              "slot": "reviewer",
+              "text": "This item has not moved for a day. Find out why."
+            },
+            {
+              "source": "rule:ask",
+              "kind": "question",
+              "slot": "news",
+              "text": "{{team}}: release {{item.title}}?"
+            },
+            {
+              "source": "rule:ask",
+              "kind": "failure_notice",
+              "text": "Could not ask about {{item.title}}: {{error}}"
+            }
+          ],
+          "starter_rules": [
+            {
+              "key": "nudge",
+              "on": "item.stale",
+              "when": "item.step == \"in_progress\"",
+              "actions": [
+                {
+                  "wake": {
+                    "agent_slot": "reviewer",
+                    "prompt": "This item has not moved for a day. Find out why."
+                  }
+                }
+              ],
+              "cooldown": "24h",
+              "after": "24h"
+            },
+            {
+              "key": "ask",
+              "on": "item.entered_step",
+              "when": "step == \"approval\"",
+              "vars": {
+                "team": "Release"
+              },
+              "actions": [
+                {
+                  "gate_card": {
+                    "channel_slot": "news",
+                    "question": "{{team}}: release {{item.title}}?",
+                    "options": [
+                      {
+                        "label": "Release it",
+                        "action": "approve",
+                        "transition": "release"
+                      }
+                    ],
+                    "allow_other": true
+                  }
+                },
+                {
+                  "update_fields": {
+                    "fields": {
+                      "asked": "yes"
+                    }
+                  },
+                  "optional": true
+                }
+              ],
+              "failure_notice": "Could not ask about {{item.title}}: {{error}}"
+            }
+          ],
+          "slots": [
+            {
+              "key": "approvers",
+              "kind": "role",
+              "label": "Who approves a release"
+            },
+            {
+              "key": "reviewer",
+              "kind": "agent",
+              "label": "Agent that reviews changes"
+            },
+            {
+              "key": "news",
+              "kind": "channel",
+              "label": "Channel for updates",
+              "description": "Gets a message for every release."
+            },
+            {
+              "key": "checks",
+              "kind": "job",
+              "label": "Job that runs the checks",
+              "optional": true
+            }
+          ]
+        },
+        "template_key": "release-approval",
+        "template": {
+          "id": "tpl_1",
+          "key": "release-approval",
+          "name": "Release approval",
+          "description": "Plan a change, review it and release it.\nA person approves every release.",
+          "version": 1,
+          "steps": [
+            {
+              "id": "stp_1",
+              "template_id": "tpl_1",
+              "key": "planned",
+              "name": "Planned",
+              "type": "task",
+              "timed_wake": {
+                "at_field": "due_on",
+                "default_time_utc": "08:00",
+                "prompt": "{{item.title}} ({{work_item_id}}) is due today. Start it or say why not.",
+                "only_in_step": false
+              }
+            },
+            {
+              "id": "stp_2",
+              "template_id": "tpl_1",
+              "key": "in_progress",
+              "name": "In progress",
+              "type": "task",
+              "position": 1,
+              "timed_wake": {
+                "at_field": "remind_at",
+                "prompt": "Ask how {{item.title}} is going.",
+                "agent_id": "slot:reviewer"
+              }
+            },
+            {
+              "id": "stp_3",
+              "template_id": "tpl_1",
+              "key": "approval",
+              "name": "Approval",
+              "type": "gate",
+              "position": 2,
+              "approval": {
+                "mode": "any",
+                "required_approvers": 1,
+                "approver_role_id": "slot:approvers",
+                "rejection_step_id": "stp_2",
+                "no_self_approval": true,
+                "subject": {
+                  "kind": "work_item_content"
+                }
+              }
+            },
+            {
+              "id": "stp_4",
+              "template_id": "tpl_1",
+              "key": "released",
+              "name": "Released",
+              "type": "task",
+              "position": 3
+            }
+          ],
+          "transitions": [
+            {
+              "id": "trn_1",
+              "template_id": "tpl_1",
+              "key": "start",
+              "name": "Start",
+              "from_step_id": "stp_1",
+              "to_step_id": "stp_2"
+            },
+            {
+              "id": "trn_2",
+              "template_id": "tpl_1",
+              "key": "submit",
+              "name": "Submit for approval",
+              "from_step_id": "stp_2",
+              "to_step_id": "stp_3",
+              "guard": "item.fields.risk != \"high\" || size(item.fields.checks) > 0"
+            },
+            {
+              "id": "trn_3",
+              "template_id": "tpl_1",
+              "key": "release",
+              "name": "Release",
+              "from_step_id": "stp_3",
+              "to_step_id": "stp_4",
+              "required_role_id": "slot:approvers"
+            },
+            {
+              "id": "trn_4",
+              "template_id": "tpl_1",
+              "key": "drop",
+              "name": "Close",
+              "from_step_id": "stp_1",
+              "to_step_id": "stp_4"
+            }
+          ],
+          "integration_hooks": [
+            {
+              "id": "ih_1",
+              "template_id": "tpl_1",
+              "transition_id": "trn_2",
+              "event": "on_transition",
+              "adapter_type": "git-forge",
+              "action": "require_commits",
+              "config": {}
+            },
+            {
+              "id": "ih_2",
+              "template_id": "tpl_1",
+              "transition_id": "trn_2",
+              "event": "on_transition",
+              "adapter_type": "nexus",
+              "action": "submit_job",
+              "config": {
+                "job": "slot:checks"
+              }
+            },
+            {
+              "id": "ih_3",
+              "template_id": "tpl_1",
+              "transition_id": "trn_3",
+              "event": "on_transition",
+              "adapter_type": "git-forge",
+              "action": "merge_pr",
+              "config": {}
+            },
+            {
+              "id": "ih_4",
+              "template_id": "tpl_1",
+              "transition_id": "trn_3",
+              "event": "on_transition",
+              "adapter_type": "chat",
+              "action": "post_message",
+              "config": {
+                "channel": "slot:news",
+                "template": "Released: {{item.title}} ({{item.fields.risk | default('no')}} risk)",
+                "mention_field": "requester"
+              }
+            },
+            {
+              "id": "ih_5",
+              "template_id": "tpl_1",
+              "transition_id": "trn_4",
+              "event": "on_transition",
+              "adapter_type": "flow",
+              "action": "close_without_publishing",
+              "config": {}
+            }
+          ],
+          "ui_config": {
+            "default_view": "kanban",
+            "views": [
+              "kanban",
+              "list"
+            ],
+            "card_fields": [
+              "priority",
+              "risk"
+            ],
+            "table_columns": [
+              "title",
+              "step",
+              "risk"
+            ],
+            "collapsed_steps": [
+              "released"
+            ],
+            "field_hints": [
+              {
+                "key": "risk",
+                "type": "enum",
+                "label": "Risk",
+                "options": [
+                  "low",
+                  "high"
+                ],
+                "required": true
+              },
+              {
+                "key": "checks",
+                "type": "string_list",
+                "label": "Checks"
+              },
+              {
+                "key": "progress",
+                "type": "number",
+                "label": "Progress"
+              },
+              {
+                "key": "announce",
+                "type": "boolean",
+                "label": "Announce it"
+              },
+              {
+                "key": "notes",
+                "type": "markdown",
+                "label": "Notes"
+              }
+            ],
+            "content_blocks": [
+              {
+                "type": "facts",
+                "fields": [
+                  "risk",
+                  "announce"
+                ]
+              },
+              {
+                "type": "text",
+                "label": "What to do",
+                "text": "Fill in the **checks** before you submit."
+              },
+              {
+                "type": "checklist",
+                "label": "Checks",
+                "field": "checks"
+              },
+              {
+                "type": "progress",
+                "field": "progress"
+              },
+              {
+                "type": "images"
+              },
+              {
+                "type": "links",
+                "links": [
+                  {
+                    "label": "Release guide",
+                    "url": "https://example.org/releases"
+                  }
+                ]
+              },
+              {
+                "type": "response",
+                "label": "Notes",
+                "field": "notes"
+              }
+            ]
+          },
+          "created_at": "2027-01-02T00:00:00Z",
+          "updated_at": "2027-01-02T00:00:00Z"
+        }
+      }
+    },
+    {
+      "id": "same-again",
+      "bundle": "release-approval",
+      "status": 200,
+      "body": {
+        "entry_digest": "sha256:c554a4536c1b32d7cd8749361996f38fe3716fd7feb40e512e9a61db641cd1e6",
+        "bundle_digest": "sha256:fad62edd42c013085b99b4850db720c47736a68cd1761df4af517bfd7f5cf6e8",
+        "provenance": {
+          "source_id": "cat_7f3a",
+          "source_name": "Armory",
+          "entry_id": "release-approval",
+          "entry_label": "Release approval",
+          "entry_version": "1.2.0",
+          "entry_digest": "sha256:c554a4536c1b32d7cd8749361996f38fe3716fd7feb40e512e9a61db641cd1e6",
+          "bundle_digest": "sha256:fad62edd42c013085b99b4850db720c47736a68cd1761df4af517bfd7f5cf6e8",
+          "imported_at": "2027-01-02T00:00:00Z"
+        },
+        "summary": {
+          "name": "Release approval",
+          "description": "Plan a change, review it and release it.\nA person approves every release.",
+          "capabilities": [
+            {
+              "effect": "gate_card",
+              "used_by": [
+                "rule:ask"
+              ]
+            },
+            {
+              "effect": "merge_pr",
+              "permission": "forge:merge",
+              "used_by": [
+                "transition:release"
+              ]
+            },
+            {
+              "effect": "post_message",
+              "used_by": [
+                "transition:release"
+              ]
+            },
+            {
+              "effect": "submit_job",
+              "used_by": [
+                "transition:submit"
+              ]
+            },
+            {
+              "effect": "wake_agent",
+              "used_by": [
+                "step:planned",
+                "step:in_progress",
+                "transition:release",
+                "rule:nudge"
+              ]
+            }
+          ],
+          "gates": [
+            {
+              "step": "approval",
+              "name": "Approval",
+              "approval": {
+                "mode": "any",
+                "required_approvers": 1,
+                "approver_role_slot": "approvers",
+                "rejection_step": "in_progress",
+                "no_self_approval": true,
+                "human_only": true,
+                "subject_kind": "work_item_content"
+              }
+            }
+          ],
+          "guarded_transitions": [
+            {
+              "key": "submit",
+              "name": "Submit for approval",
+              "from_step": "in_progress",
+              "to_step": "approval",
+              "guard": "item.fields.risk != \"high\" || size(item.fields.checks) > 0"
+            },
+            {
+              "key": "release",
+              "name": "Release",
+              "from_step": "approval",
+              "to_step": "released",
+              "required_role_slot": "approvers"
+            }
+          ],
+          "hooks": [
+            {
+              "transition": "submit",
+              "adapter_type": "git-forge",
+              "action": "require_commits"
+            },
+            {
+              "transition": "submit",
+              "adapter_type": "nexus",
+              "action": "submit_job",
+              "job_slot": "checks"
+            },
+            {
+              "transition": "release",
+              "adapter_type": "git-forge",
+              "action": "merge_pr"
+            },
+            {
+              "transition": "release",
+              "adapter_type": "chat",
+              "action": "post_message",
+              "channel_slot": "news",
+              "text": "Released: {{item.title}} ({{item.fields.risk | default('no')}} risk)",
+              "mention_field": "requester"
+            },
+            {
+              "transition": "drop",
+              "adapter_type": "flow",
+              "action": "close_without_publishing"
+            }
+          ],
+          "prompts": [
+            {
+              "source": "step:planned",
+              "kind": "timed_wake",
+              "text": "{{item.title}} ({{work_item_id}}) is due today. Start it or say why not."
+            },
+            {
+              "source": "step:in_progress",
+              "kind": "timed_wake",
+              "slot": "reviewer",
+              "text": "Ask how {{item.title}} is going."
+            },
+            {
+              "source": "transition:release",
+              "kind": "message",
+              "slot": "news",
+              "text": "Released: {{item.title}} ({{item.fields.risk | default('no')}} risk)"
+            },
+            {
+              "source": "rule:nudge",
+              "kind": "wake",
+              "slot": "reviewer",
+              "text": "This item has not moved for a day. Find out why."
+            },
+            {
+              "source": "rule:ask",
+              "kind": "question",
+              "slot": "news",
+              "text": "{{team}}: release {{item.title}}?"
+            },
+            {
+              "source": "rule:ask",
+              "kind": "failure_notice",
+              "text": "Could not ask about {{item.title}}: {{error}}"
+            }
+          ],
+          "starter_rules": [
+            {
+              "key": "nudge",
+              "on": "item.stale",
+              "when": "item.step == \"in_progress\"",
+              "actions": [
+                {
+                  "wake": {
+                    "agent_slot": "reviewer",
+                    "prompt": "This item has not moved for a day. Find out why."
+                  }
+                }
+              ],
+              "cooldown": "24h",
+              "after": "24h"
+            },
+            {
+              "key": "ask",
+              "on": "item.entered_step",
+              "when": "step == \"approval\"",
+              "vars": {
+                "team": "Release"
+              },
+              "actions": [
+                {
+                  "gate_card": {
+                    "channel_slot": "news",
+                    "question": "{{team}}: release {{item.title}}?",
+                    "options": [
+                      {
+                        "label": "Release it",
+                        "action": "approve",
+                        "transition": "release"
+                      }
+                    ],
+                    "allow_other": true
+                  }
+                },
+                {
+                  "update_fields": {
+                    "fields": {
+                      "asked": "yes"
+                    }
+                  },
+                  "optional": true
+                }
+              ],
+              "failure_notice": "Could not ask about {{item.title}}: {{error}}"
+            }
+          ],
+          "slots": [
+            {
+              "key": "approvers",
+              "kind": "role",
+              "label": "Who approves a release"
+            },
+            {
+              "key": "reviewer",
+              "kind": "agent",
+              "label": "Agent that reviews changes"
+            },
+            {
+              "key": "news",
+              "kind": "channel",
+              "label": "Channel for updates",
+              "description": "Gets a message for every release."
+            },
+            {
+              "key": "checks",
+              "kind": "job",
+              "label": "Job that runs the checks",
+              "optional": true
+            }
+          ]
+        },
+        "template_key": "release-approval",
+        "template": {
+          "id": "tpl_1",
+          "key": "release-approval",
+          "name": "Release approval",
+          "description": "Plan a change, review it and release it.\nA person approves every release.",
+          "version": 1,
+          "steps": [
+            {
+              "id": "stp_1",
+              "template_id": "tpl_1",
+              "key": "planned",
+              "name": "Planned",
+              "type": "task",
+              "timed_wake": {
+                "at_field": "due_on",
+                "default_time_utc": "08:00",
+                "prompt": "{{item.title}} ({{work_item_id}}) is due today. Start it or say why not.",
+                "only_in_step": false
+              }
+            },
+            {
+              "id": "stp_2",
+              "template_id": "tpl_1",
+              "key": "in_progress",
+              "name": "In progress",
+              "type": "task",
+              "position": 1,
+              "timed_wake": {
+                "at_field": "remind_at",
+                "prompt": "Ask how {{item.title}} is going.",
+                "agent_id": "slot:reviewer"
+              }
+            },
+            {
+              "id": "stp_3",
+              "template_id": "tpl_1",
+              "key": "approval",
+              "name": "Approval",
+              "type": "gate",
+              "position": 2,
+              "approval": {
+                "mode": "any",
+                "required_approvers": 1,
+                "approver_role_id": "slot:approvers",
+                "rejection_step_id": "stp_2",
+                "no_self_approval": true,
+                "subject": {
+                  "kind": "work_item_content"
+                }
+              }
+            },
+            {
+              "id": "stp_4",
+              "template_id": "tpl_1",
+              "key": "released",
+              "name": "Released",
+              "type": "task",
+              "position": 3
+            }
+          ],
+          "transitions": [
+            {
+              "id": "trn_1",
+              "template_id": "tpl_1",
+              "key": "start",
+              "name": "Start",
+              "from_step_id": "stp_1",
+              "to_step_id": "stp_2"
+            },
+            {
+              "id": "trn_2",
+              "template_id": "tpl_1",
+              "key": "submit",
+              "name": "Submit for approval",
+              "from_step_id": "stp_2",
+              "to_step_id": "stp_3",
+              "guard": "item.fields.risk != \"high\" || size(item.fields.checks) > 0"
+            },
+            {
+              "id": "trn_3",
+              "template_id": "tpl_1",
+              "key": "release",
+              "name": "Release",
+              "from_step_id": "stp_3",
+              "to_step_id": "stp_4",
+              "required_role_id": "slot:approvers"
+            },
+            {
+              "id": "trn_4",
+              "template_id": "tpl_1",
+              "key": "drop",
+              "name": "Close",
+              "from_step_id": "stp_1",
+              "to_step_id": "stp_4"
+            }
+          ],
+          "integration_hooks": [
+            {
+              "id": "ih_1",
+              "template_id": "tpl_1",
+              "transition_id": "trn_2",
+              "event": "on_transition",
+              "adapter_type": "git-forge",
+              "action": "require_commits",
+              "config": {}
+            },
+            {
+              "id": "ih_2",
+              "template_id": "tpl_1",
+              "transition_id": "trn_2",
+              "event": "on_transition",
+              "adapter_type": "nexus",
+              "action": "submit_job",
+              "config": {
+                "job": "slot:checks"
+              }
+            },
+            {
+              "id": "ih_3",
+              "template_id": "tpl_1",
+              "transition_id": "trn_3",
+              "event": "on_transition",
+              "adapter_type": "git-forge",
+              "action": "merge_pr",
+              "config": {}
+            },
+            {
+              "id": "ih_4",
+              "template_id": "tpl_1",
+              "transition_id": "trn_3",
+              "event": "on_transition",
+              "adapter_type": "chat",
+              "action": "post_message",
+              "config": {
+                "channel": "slot:news",
+                "template": "Released: {{item.title}} ({{item.fields.risk | default('no')}} risk)",
+                "mention_field": "requester"
+              }
+            },
+            {
+              "id": "ih_5",
+              "template_id": "tpl_1",
+              "transition_id": "trn_4",
+              "event": "on_transition",
+              "adapter_type": "flow",
+              "action": "close_without_publishing",
+              "config": {}
+            }
+          ],
+          "ui_config": {
+            "default_view": "kanban",
+            "views": [
+              "kanban",
+              "list"
+            ],
+            "card_fields": [
+              "priority",
+              "risk"
+            ],
+            "table_columns": [
+              "title",
+              "step",
+              "risk"
+            ],
+            "collapsed_steps": [
+              "released"
+            ],
+            "field_hints": [
+              {
+                "key": "risk",
+                "type": "enum",
+                "label": "Risk",
+                "options": [
+                  "low",
+                  "high"
+                ],
+                "required": true
+              },
+              {
+                "key": "checks",
+                "type": "string_list",
+                "label": "Checks"
+              },
+              {
+                "key": "progress",
+                "type": "number",
+                "label": "Progress"
+              },
+              {
+                "key": "announce",
+                "type": "boolean",
+                "label": "Announce it"
+              },
+              {
+                "key": "notes",
+                "type": "markdown",
+                "label": "Notes"
+              }
+            ],
+            "content_blocks": [
+              {
+                "type": "facts",
+                "fields": [
+                  "risk",
+                  "announce"
+                ]
+              },
+              {
+                "type": "text",
+                "label": "What to do",
+                "text": "Fill in the **checks** before you submit."
+              },
+              {
+                "type": "checklist",
+                "label": "Checks",
+                "field": "checks"
+              },
+              {
+                "type": "progress",
+                "field": "progress"
+              },
+              {
+                "type": "images"
+              },
+              {
+                "type": "links",
+                "links": [
+                  {
+                    "label": "Release guide",
+                    "url": "https://example.org/releases"
+                  }
+                ]
+              },
+              {
+                "type": "response",
+                "label": "Notes",
+                "field": "notes"
+              }
+            ]
+          },
+          "created_at": "2027-01-02T00:00:00Z",
+          "updated_at": "2027-01-02T00:00:00Z"
+        }
+      }
+    }
+  ]
+}
