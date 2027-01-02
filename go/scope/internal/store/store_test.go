@@ -123,7 +123,7 @@ func contract(t *testing.T, address string) {
 
 	check("no sign-in", must(db.OIDCSession(ctx, "a")) == nil, true)
 	s := domain.OIDCSession{FortName: "a", ServerURL: "https://s", IssuerURL: "https://i", ClientID: "c", RedirectURI: "r", SessionToken: "t",
-		ExpiresAt: "2099-01-01T00:00:00Z", IdentityJSON: "{}", LastNotificationID: 5, PylonURL: "https://p", OIDCToken: "o", OIDCRefreshToken: "f"}
+		ExpiresAt: "2099-01-01T00:00:00Z", IdentityJSON: "{}", LastNotificationID: 5, PylonURL: "https://p", OIDCToken: "o", OIDCRefreshToken: "f", OwnerSub: "ann"}
 	ok(db.UpsertOIDCSession(ctx, s))
 	check("sign-in", *must(db.OIDCSession(ctx, "a")), s)
 	ok(db.UpdateNotificationCursor(ctx, "a", "flow", 7))
@@ -142,6 +142,7 @@ func contract(t *testing.T, address string) {
 	}
 	ownersShareNothing(t, db)
 	appFortsContract(t, db)
+	outboxContract(t, db)
 	ok(db.DeleteOIDCSession(ctx, "a"))
 	check("sign-in after its deletion", must(db.OIDCSession(ctx, "a")) == nil, true)
 }
@@ -318,5 +319,50 @@ func TestOldDatabase(t *testing.T) {
 	}
 	if _, err := db.InsertNotification(ctx, domain.Notification{Service: "x", Title: "t", Urgency: domain.Critical, CreatedAt: domain.Time{Time: time.Now()}}); err != nil {
 		t.Errorf("a critical one in an old database: %v", err)
+	}
+}
+
+// outboxContract: what the host's tests can't see, and the same SQL on Postgres.
+func outboxContract(t *testing.T, db domain.Store) {
+	o := domain.Outbox{Fort: "a", Owner: "ann", Service: "sharkfin"}
+	item := domain.OutboxItem{ID: "m-1", Payload: []byte(`{"text":"zoë"}`), CreatedAt: domain.Time{Time: time.Date(2026, 1, 2, 3, 4, 5, 123000000, time.UTC)}}
+	epoch, items, err := db.OpenOutbox(ctx, o)
+	if err != nil || len(items) != 0 {
+		t.Fatal(items, err)
+	}
+	o.Epoch = epoch
+	for range 2 {
+		if err := db.PutOutboxItem(ctx, o, item); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, items, _ = db.OpenOutbox(ctx, o); len(items) != 1 || string(items[0].Payload) != string(item.Payload) || !items[0].CreatedAt.Equal(item.CreatedAt.Time) {
+		t.Errorf("%+v", items)
+	}
+	bob := o
+	bob.Owner = "bob"
+	if _, items, _ = db.OpenOutbox(ctx, bob); len(items) != 0 {
+		t.Errorf("bob reads %+v", items)
+	}
+	before := must(db.OIDCSession(ctx, "a"))
+	next := *before
+	next.OwnerSub = "bob"
+	if n := must(db.SignIn(ctx, next, 0)); n != 1 || *must(db.OIDCSession(ctx, "a")) != *before {
+		t.Errorf("held up: %d", n)
+	}
+	if n := must(db.SignOut(ctx, "a", 0, true)); n != 1 || *must(db.OIDCSession(ctx, "a")) != *before {
+		t.Errorf("sign-out held up: %d", n)
+	}
+	if n := must(db.SignIn(ctx, next, 1)); n != 0 || must(db.OIDCSession(ctx, "a")).OwnerSub != "bob" || must(db.OutboxWaiting(ctx, "a")) != 0 {
+		t.Errorf("not signed in: %d", n)
+	}
+	if err := db.PutOutboxItem(ctx, o, item); !errors.Is(err, domain.ErrOutboxStale) {
+		t.Errorf("a late write: %v", err)
+	}
+	if n := must(db.SignOut(ctx, "a", domain.DiscardAll, false)); n != 0 {
+		t.Errorf("%d", n)
+	}
+	if s := must(db.OIDCSession(ctx, "a")); s.OwnerSub+s.OIDCToken+s.SessionToken+s.OIDCRefreshToken+s.IdentityJSON != "" || s.PylonURL == "" {
+		t.Errorf("signed out: %+v", s)
 	}
 }

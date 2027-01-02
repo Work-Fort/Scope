@@ -1,0 +1,1 @@
+ALTER TABLE oidc_sessions ADD COLUMN IF NOT EXISTS owner_sub TEXT;

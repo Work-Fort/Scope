@@ -50,5 +50,5 @@ export async function ensureLocalSession(timeoutMs = CALLBACK_TIMEOUT_MS): Promi
   // Listen before the browser opens, so a quick callback is not missed.
   const callback = waitForCallback(timeoutMs);
   const [callbackUrl] = await Promise.all([callback, openOidcUrl(started.auth_url)]);
-  await completeOidcCallback(LOCAL_FORT, callbackUrl);
+  if ((await completeOidcCallback(LOCAL_FORT, callbackUrl)) === null) throw new Error('The sign-in did not finish. Try again.');
 }

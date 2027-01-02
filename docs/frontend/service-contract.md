@@ -482,6 +482,39 @@ use your defaults and keep changes in memory. Don't fall back to `localStorage` 
 browser storage: WorkFort keeps nothing there, and in an app on a
 [loopback host](./host-bridge.md#settings) it is empty after every restart.
 
+## Unsent items: `window.__WORKFORT_OUTBOX__`
+
+Keeps what the user sent while offline on this device, until your service has it. It survives a restart of the app and an expired session. **Only the desktop and Android apps have it.** In a browser it is missing: keep unsent items in memory, tell the user, and don't use browser storage instead.
+
+```ts
+window.__WORKFORT_OUTBOX__?: {
+  version: 1,
+  open(service: string): Promise<{
+    signal: AbortSignal,
+    items(): Promise<{ id: string, payload: unknown, created_at: string }[]>, // oldest first
+    put(id: string, payload: unknown): Promise<void>,
+    remove(id: string): Promise<void>,
+  }>,
+};
+```
+
+- **`service`** is your service's name (`^[a-z][a-z0-9-]{0,62}$`). It keeps your items apart from other services', but doesn't hide them: all service UIs share one page. Never store a token or another secret.
+- **Whose items they are** is the app's decision: those of the signed-in user of the open fort. You don't pass a user, and never see another account's items.
+- **`put`** resolves once the item is on the disk. Only then tell the user that it is waiting. `id` is your idempotency key, 1 to 128 visible ASCII characters: send it with every attempt, so that your service takes the item once even if its answer got lost. Repeating a `put` is safe.
+- **`remove`** it when your service confirmed it, and not before.
+- **Sending:** call `items()` right before, and pass `signal` to your requests. It aborts when the user deleted the items or changed the account.
+- **Errors** have a `code`: `full` or `too_large` (64 KiB for an item, 500 items and 4 MiB for a service in a fort; nothing was stored, so leave the text where the user typed it), `stale` (stop sending and call `open` again), `signed_out`, or `conflict` (this `id` has another payload).
+- Scope asks the user before it deletes waiting items on sign-out, on removing the fort and when another account signs in.
+
+```ts
+const outbox = await window.__WORKFORT_OUTBOX__?.open('sharkfin');
+await outbox?.put(message.id, message);
+for (const { id, payload } of (await outbox?.items()) ?? []) {
+  const res = await fetch(url, { method: 'POST', body: JSON.stringify(payload), signal: outbox!.signal });
+  if (res.ok) await outbox!.remove(id);
+}
+```
+
 ## Notification stream (`notification_path`)
 
 A service that advertises `notification_path` in its `/ui/health` manifest

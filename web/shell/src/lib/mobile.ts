@@ -8,6 +8,8 @@ import {
 } from './host';
 import { clearFortLocation } from './last-location';
 import { takeCarriedRoute } from './forts';
+import { endOutboxes } from './outbox';
+import { confirmUnsent } from '../stores/unsent';
 
 export { hostHas, isNativeApp };
 
@@ -951,8 +953,43 @@ export async function startOidcLogin(params: {
 export async function completeOidcCallback(
   fort: string,
   callbackUrl: string,
-): Promise<CompleteOidcResponse> {
-  return invokeHost('complete_oidc_callback', { fort, callbackUrl });
+): Promise<CompleteOidcResponse | null> {
+  return settleSignIn(fort, await invokeHost<SignInAnswer>('complete_oidc_callback', { fort, callbackUrl }));
+}
+
+/** The app holds a sign-in up while messages of another account wait on the same fort. */
+type SignInAnswer = CompleteOidcResponse | { status: 'other_account'; waiting: number };
+
+/** Asks the user about the other account's messages. Null when they kept them, and with them the earlier sign-in. */
+async function settleSignIn(fort: string, answer: SignInAnswer): Promise<CompleteOidcResponse | null> {
+  while (answer && 'status' in answer && answer.status === 'other_account') {
+    const discard = answer.waiting;
+    if (!(await confirmUnsent('switch', discard))) {
+      await invokeHost('cancel_sign_in', { fort });
+      return null;
+    }
+    answer = await invokeHost<SignInAnswer>('finish_sign_in', { fort, discard });
+    endOutboxes(fort);
+  }
+  return answer as CompleteOidcResponse;
+}
+
+/**
+ * Asks about a sign-in that the app completed by itself and holds up, whatever the page
+ * shows by then. {@link NATIVE_SIGN_IN_EVENT} then says how it ended.
+ */
+export function installHeldSignIn(): void {
+  if (!hostHas('finish_sign_in')) return;
+  window.addEventListener(NATIVE_SIGN_IN_EVENT, (e) => {
+    const held = (e as CustomEvent<NativeSignIn | undefined>).detail;
+    if (!held?.waiting) return;
+    const { fort, waiting } = held;
+    const ended = (detail: NativeSignIn) => window.dispatchEvent(new CustomEvent(NATIVE_SIGN_IN_EVENT, { detail }));
+    void settleSignIn(fort, { status: 'other_account', waiting }).then(
+      (session) => ended(session ? { fort } : { fort, cancelled: true }),
+      (err: unknown) => ended({ fort, error: err instanceof Error ? err.message : String(err) }),
+    );
+  });
 }
 
 export async function checkOidcSession(
@@ -962,11 +999,22 @@ export async function checkOidcSession(
   return invokeHost('check_oidc_session', { fort });
 }
 
-export async function oidcLogout(fort: string): Promise<void> {
+/** Signs out. False when messages wait to be sent and the user kept them: then nothing changed. */
+export async function oidcLogout(fort: string): Promise<boolean> {
+  let waiting = 0;
+  while (isNativeApp()) {
+    // The app refuses to delete more than the user was told of.
+    const answer = await invokeHost<{ waiting?: number } | null>('oidc_logout', waiting ? { fort, discard: waiting } : { fort });
+    if (!answer?.waiting) {
+      endOutboxes(fort);
+      break;
+    }
+    waiting = answer.waiting;
+    if (!(await confirmUnsent('sign-out', waiting))) return false;
+  }
   // A signed-out fort opens at its first service next time.
   clearFortLocation(fort);
-  if (!isNativeApp()) return;
-  await invokeHost('oidc_logout', { fort });
+  return true;
 }
 
 /**
@@ -1002,6 +1050,10 @@ export interface NativeSignIn {
   fort: string;
   /** Why it failed, as a sentence. */
   error?: string;
+  /** It isn't done: this many messages of another account wait. See {@link installHeldSignIn}. */
+  waiting?: number;
+  /** The user kept those messages. */
+  cancelled?: boolean;
 }
 
 /** Events of the desktop app. */

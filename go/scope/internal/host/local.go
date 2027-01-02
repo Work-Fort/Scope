@@ -42,9 +42,10 @@ func (h *Host) SaveSignIn(ctx context.Context, fort, pylon, issuer, client, redi
 	return nil
 }
 
-// ForgetSignIn deletes a fort's sign-in and what is known of its services.
+// ForgetSignIn deletes a fort's sign-in, its outbox and what is known of its services. The
+// user agreed to that: it is for a fort whose data is gone.
 func (h *Host) ForgetSignIn(ctx context.Context, fort string) error {
-	err := h.db.DeleteOIDCSession(ctx, fort)
+	_, err := h.db.SignOut(ctx, fort, domain.DiscardAll, true)
 	h.account.Changed(fort)
 	return err
 }

@@ -18,6 +18,9 @@ type OIDCSession struct {
 	SessionToken, ExpiresAt, IdentityJSON string
 	LastNotificationID                    int64
 	PylonURL, OIDCToken, OIDCRefreshToken string
+	// OwnerSub is who signed in: whose the fort's outbox is. It outlives an expired session,
+	// and is "" in sign-ins from before the outbox. See account.Account.Owner.
+	OwnerSub string
 }
 
 // SourceChannel is the upstream channel a dismiss frame names. Rows without a
@@ -85,6 +88,22 @@ type Store interface {
 	OIDCSessions(ctx context.Context) ([]OIDCSession, error)
 	UpsertOIDCSession(ctx context.Context, s OIDCSession) error
 	DeleteOIDCSession(ctx context.Context, fort string) error
+
+	// SignIn stores s and wipes what other owners have in the fort's outbox, all or
+	// nothing. If that is more than discard items it changes nothing and returns how many.
+	SignIn(ctx context.Context, s OIDCSession, discard int) (waiting int, err error)
+	// SignOut forgets the fort's tokens, or with forget its whole sign-in, and wipes its
+	// outbox. discard and waiting are as in SignIn, for the items of every owner.
+	SignOut(ctx context.Context, fort string, discard int, forget bool) (waiting int, err error)
+
+	// OpenOutbox returns the fort's epoch and the items of o, oldest first.
+	OpenOutbox(ctx context.Context, o Outbox) (epoch int64, items []OutboxItem, err error)
+	// PutOutboxItem has x on the disk when it returns nil. The same item again is fine. Else
+	// it is one of the ErrOutbox errors, and nothing was stored or deleted.
+	PutOutboxItem(ctx context.Context, o Outbox, x OutboxItem) error
+	RemoveOutboxItem(ctx context.Context, o Outbox, id string) error
+	// OutboxWaiting counts the items of a fort, of every owner and service.
+	OutboxWaiting(ctx context.Context, fort string) (int, error)
 
 	// Replay cursors, one per service and owner; they never go down. The zero
 	// Owner's Sharkfin cursor is the OIDC session's LastNotificationID.

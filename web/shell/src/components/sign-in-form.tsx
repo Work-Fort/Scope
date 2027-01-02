@@ -140,6 +140,11 @@ const SignInForm: Component<SignInFormProps> = (props) => {
     setLoading(true);
     try {
       const session = await completeOidcCallback(props.fort, callbackUrl.trim());
+      if (!session) { // The user kept the other account's messages.
+        setAwaitingCallback(false);
+        void cancelOidcLoopback();
+        return;
+      }
       if (isAndroid() && session.notification_url) {
         startAndroidNotifications(
           session.notification_url,
@@ -213,13 +218,13 @@ const SignInForm: Component<SignInFormProps> = (props) => {
     // A loopback host takes the callback itself and says how the sign-in ended.
     const onNativeSignIn = (ev: Event) => {
       const detail = (ev as CustomEvent<NativeSignIn | undefined>).detail;
-      if (detail?.fort !== props.fort) return;
+      if (detail?.fort !== props.fort || detail.waiting) return;
       attempt += 1;
       setStarting(false);
       setLoading(false);
       if (detail.error) return void setError(detail.error);
       setAwaitingCallback(false);
-      props.onComplete();
+      if (!detail.cancelled) props.onComplete();
     };
     window.addEventListener(NATIVE_SIGN_IN_EVENT, onNativeSignIn);
 
