@@ -332,8 +332,7 @@ func TestRunDrawsChanges(t *testing.T) {
 		r.o.Window = window
 		ctx, cancel := context.WithCancel(t.Context())
 		done := make(chan struct{})
-		term := make(chan os.Signal)
-		go func() { r.run(ctx, term); close(done) }()
+		go func() { r.Run(ctx); close(done) }()
 		shown := func() string {
 			synctest.Wait()
 			r.icon.mu.Lock()
@@ -363,11 +362,6 @@ func TestRunDrawsChanges(t *testing.T) {
 		time.Sleep(refreshInterval)
 		if !strings.HasPrefix(shown(), "Hide WorkFort") {
 			t.Error("the menu doesn't follow the window")
-		}
-		term <- os.Interrupt
-		synctest.Wait()
-		if r.quits != 1 {
-			t.Error("a signal quits")
 		}
 		cancel()
 		<-done

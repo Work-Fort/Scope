@@ -21,7 +21,8 @@ Restart=on-failure
 RestartSec=5
 # SIGTERM (stop, logout) quits through the app's exit cleanup.
 KillMode=mixed
-TimeoutStopSec=70
+# Up to a minute for the containers of Local WorkFort, and 10 seconds for the rest.
+TimeoutStopSec=80
 
 [Install]
 WantedBy=graphical-session.target

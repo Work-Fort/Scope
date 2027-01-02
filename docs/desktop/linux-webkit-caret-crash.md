@@ -70,11 +70,21 @@ on its own. Two parts report it now:
 | `go/scope/internal/webview/extension`, in the web process | `workfort-web` | everything the web process writes to stderr, and a stack (module + offset) on SIGABRT. The core dump is still made. |
 | `go/scope/internal/webview/crash_linux.go`, in the UI process | `workfort` | that the web process ended, why (crash, memory limit) and the WebKitGTK version; that it hangs or responds again; that automatic reloading stopped |
 
+`workfort.log` has the same lines of the UI process, and also:
+
+- each automatic reload, and how each load of a window ended (HTTP status, or
+  WebKit's error domain and code);
+- the path of the page whenever it changes, and the fort when another is shown;
+- `no sign of life`, with the stacks of all goroutines, when the main thread or
+  the page doesn't answer for 10 seconds, and when it answers again. Both are asked
+  every 10 seconds; the stacks are written at most every 10 minutes for each.
+
 ```sh
 journalctl --user -t workfort-web -t workfort
 ```
 
-Neither logs page content or addresses. Stderr is left alone when it is a
+None of them logs page content, hosts, queries or fragments; path segments longer
+than 24 characters, except UUIDs, become `...`. Stderr is left alone when it is a
 terminal or already the journal; `WORKFORT_WEB_STDERR=inherit` always leaves it
 alone.
 
@@ -84,6 +94,17 @@ After a crash or an exceeded memory limit WorkFort reloads the window,
 at most 3 times within 60 seconds. After that the window stays blank until
 **Reload window** in the tray menu, which always starts a new web process and so
 also helps when the page no longer takes clicks.
+
+With the process, what its page had asked the user goes too: the camera question
+and an open file dialog are closed, so that the new page can ask again.
+
+## When quitting hangs
+
+WorkFort ends itself 10 seconds after the wish to quit (menu, window, SIGTERM) if
+its parts haven't ended by then. Local WorkFort's containers have a minute of their
+own. The stacks of all goroutines and the part that hangs go to `workfort.log` and
+to `workfort-crash.log`, which the next start reports. A second SIGTERM does the
+same at once. Parts that take over a second to end are logged by name.
 
 ## Reproduction
 

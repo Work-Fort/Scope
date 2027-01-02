@@ -15,11 +15,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"os"
-	"os/signal"
 	"slices"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/Work-Fort/Scope/go/scope/internal/desktop/internal/kit"
@@ -143,16 +140,8 @@ func (d *Desktop) StopTray() {
 	}
 }
 
-// Run keeps the menu up to date until ctx ends. SIGTERM (systemctl --user stop,
-// the end of the session) quits as the menu does, so that everything is cleaned up.
+// Run keeps the menu up to date until ctx ends.
 func (d *Desktop) Run(ctx context.Context) {
-	term := make(chan os.Signal, 1)
-	signal.Notify(term, syscall.SIGTERM)
-	defer signal.Stop(term)
-	d.run(ctx, term)
-}
-
-func (d *Desktop) run(ctx context.Context, term <-chan os.Signal) {
 	tick := time.NewTicker(refreshInterval)
 	defer tick.Stop()
 	for {
@@ -164,9 +153,6 @@ func (d *Desktop) run(ctx context.Context, term <-chan os.Signal) {
 		select {
 		case <-ctx.Done():
 			return
-		case <-term:
-			slog.Info("SIGTERM: quitting")
-			d.o.Quit()
 		case <-tick.C:
 		case <-d.dirty:
 		}

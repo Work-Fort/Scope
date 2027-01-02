@@ -13,8 +13,10 @@ import (
 	"io/fs"
 	"log/slog"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"runtime"
+	"syscall"
 
 	"github.com/Work-Fort/Scope/go/scope/internal/desktop"
 	"github.com/Work-Fort/Scope/go/scope/internal/desktop/update"
@@ -135,29 +137,34 @@ func run(folder string, at places, launch *update.Launch) error {
 	} else {
 		defer l.Close()
 		slog.SetDefault(l.Logger())
-		a.logFile = l.Path()
+		a.log = l
 	}
 	// Only the WorkFort that runs: a second start must not move its file.
 	if last, err := desktop.LogCrashes(at.logs, version); err != nil {
 		slog.Warn("a crash may leave no trace", "error", err)
 	} else if last != nil {
-		slog.Error("WorkFort crashed the last time", "at", last.Time, "trace", last.Path)
+		slog.Error("WorkFort crashed the last time, or hung at its end", "at", last.Time, "trace", last.Path)
 	}
+	a.ending = desktop.NewEnding(desktop.EndLimit, a.trace, a.giveUp)
 	registerExtension()
 	if err := a.start(launch); err != nil {
 		instance.Close()
 		return err
 	}
 	webview.Reopened = func() { go a.desk.ShowMain() }
-	webview.QuitAsked = webview.Quit
+	webview.QuitAsked = a.quit
 	var failed error
 	err = webview.Run(func() {
+		term := make(chan os.Signal, 2)
+		signal.Notify(term, syscall.SIGTERM) // until the process ends
+		go a.ending.Signals(term, a.quit)
 		if failed = a.open(); failed != nil {
-			webview.Quit()
+			a.quit()
 		}
 	})
 	a.stop()
-	instance.Close() // the restarted program needs the place
+	a.ending.Phase("instance", instance.Close) // the restarted program needs the place
+	a.ending.End()
 	if err = errors.Join(err, failed); err != nil {
 		return err
 	}

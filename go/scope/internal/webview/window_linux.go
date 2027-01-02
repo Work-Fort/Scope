@@ -27,8 +27,8 @@ import (
 )
 
 type system struct {
-	c       C.wf_window
-	reloads reloads // main thread only
+	c    C.wf_window
+	page pageState // main thread only
 }
 
 // Run shows windows until Quit. Call it on the main thread, which the caller has
@@ -60,7 +60,8 @@ func Run(start func()) error {
 	return nil
 }
 
-func Quit() { Do(func() { C.gtk_main_quit() }) }
+// Quit ends all main loops: GTK may run one in another.
+func Quit() { C.wf_quit() }
 
 func post(id uintptr) { C.wf_post(C.uintptr_t(id)) }
 
@@ -130,6 +131,14 @@ func (w *Window) reload() { C.wf_reload(w.native.c.view) }
 
 // load is the reload after a crash, when there is no process to end.
 func (w *Window) load() { C.wf_load(w.native.c.view) }
+
+// settle ends what the page that is gone had asked the user.
+func (w *Window) settle() {
+	C.wf_settle(w.native.c.view)
+	C.wf_unpick()
+}
+
+func (w *Window) ping(answered func()) { C.wf_ping(w.native.c.view, C.uintptr_t(keep(answered))) }
 
 func (w *Window) status() Status { return statusOf(C.wf_status(w.native.c.window)) }
 
@@ -208,6 +217,27 @@ func wfMoved(id C.uintptr_t, x, y, w, h, maximized C.int) {
 func wfEnded(id C.uintptr_t, reason C.int) {
 	if w := find(uintptr(id)); w != nil {
 		w.processEnded(ending(reason), fmt.Sprintf("%d.%d.%d", C.webkit_get_major_version(), C.webkit_get_minor_version(), C.webkit_get_micro_version()))
+	}
+}
+
+//export wfMovedTo
+func wfMovedTo(id C.uintptr_t, address *C.char) {
+	if w := find(uintptr(id)); w != nil {
+		w.movedTo(C.GoString(address))
+	}
+}
+
+//export wfLoad
+func wfLoad(id C.uintptr_t, event, status C.int) {
+	if w := find(uintptr(id)); w != nil {
+		w.loading(loadEvent(event), int(status))
+	}
+}
+
+//export wfLoadFailed
+func wfLoadFailed(id C.uintptr_t, domain *C.char, code C.int) {
+	if w := find(uintptr(id)); w != nil {
+		w.loadFailed(C.GoString(domain), int(code))
 	}
 }
 

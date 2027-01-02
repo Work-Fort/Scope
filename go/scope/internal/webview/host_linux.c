@@ -16,7 +16,17 @@ static gboolean run(gpointer id) {
 	return G_SOURCE_REMOVE;
 }
 
-void wf_post(uintptr_t id) { g_idle_add(run, (gpointer)id); }
+// Not with an idle source's own priority: a page that always draws would starve it.
+void wf_post(uintptr_t id) { g_idle_add_full(G_PRIORITY_DEFAULT, run, (gpointer)id, NULL); }
+
+static gboolean quit(gpointer unused) {
+	guint loops = gtk_main_level();
+	if (loops > 0)
+		gtk_main_quit(); // the innermost
+	return loops > 1 ? G_SOURCE_CONTINUE : G_SOURCE_REMOVE;
+}
+
+void wf_quit(void) { g_idle_add_full(G_PRIORITY_DEFAULT, quit, NULL, NULL); }
 
 static gboolean decide(WebKitWebView *view, WebKitPolicyDecision *decision, WebKitPolicyDecisionType type, gpointer id) {
 	if (type == WEBKIT_POLICY_DECISION_TYPE_RESPONSE) {
@@ -40,7 +50,7 @@ static gboolean decide(WebKitWebView *view, WebKitPolicyDecision *decision, WebK
 static GtkWidget *no_window(WebKitWebView *view, WebKitNavigationAction *action, gpointer id) { return NULL; }
 
 static GSList *camera_waiting; // requests that wait for the user's answer
-static gboolean camera_asking;
+static GtkWidget *camera_dialog; // NULL: nothing is asked
 
 static void camera_settle(gboolean allow) {
 	GSList *requests = camera_waiting;
@@ -62,23 +72,29 @@ static void camera_answered(GtkDialog *dialog, int response, gpointer unused) {
 
 // camera_closed: with its window too, and then without an answer.
 static void camera_closed(GtkWidget *dialog, gpointer unused) {
-	camera_asking = FALSE;
+	camera_dialog = NULL;
 	camera_settle(FALSE);
 }
 
 // camera_ask asks the user, once for all requests that come meanwhile.
 static void camera_ask(WebKitWebView *view, WebKitPermissionRequest *request) {
 	camera_waiting = g_slist_prepend(camera_waiting, g_object_ref(request));
-	if (camera_asking)
+	if (camera_dialog)
 		return;
-	camera_asking = TRUE;
-	GtkWidget *dialog = gtk_message_dialog_new(GTK_WINDOW(gtk_widget_get_toplevel(GTK_WIDGET(view))), GTK_DIALOG_DESTROY_WITH_PARENT,
+	GtkWidget *dialog = camera_dialog = gtk_message_dialog_new(GTK_WINDOW(gtk_widget_get_toplevel(GTK_WIDGET(view))), GTK_DIALOG_DESTROY_WITH_PARENT,
 		GTK_MESSAGE_QUESTION, GTK_BUTTONS_NONE, "Allow WorkFort to use your camera?");
 	gtk_dialog_add_buttons(GTK_DIALOG(dialog), "Deny", GTK_RESPONSE_REJECT, "Allow", GTK_RESPONSE_ACCEPT, NULL);
 	gtk_dialog_set_default_response(GTK_DIALOG(dialog), GTK_RESPONSE_REJECT);
 	g_signal_connect(dialog, "response", G_CALLBACK(camera_answered), NULL);
 	g_signal_connect(dialog, "destroy", G_CALLBACK(camera_closed), NULL);
 	gtk_window_present(GTK_WINDOW(dialog));
+}
+
+// wf_settle takes back what the page asked the user. Its process is gone, so nobody
+// waits for the answer, and the next page must be able to ask.
+void wf_settle(WebKitWebView *view) {
+	if (camera_dialog && gtk_window_get_transient_for(GTK_WINDOW(camera_dialog)) == GTK_WINDOW(gtk_widget_get_toplevel(GTK_WIDGET(view))))
+		gtk_widget_destroy(camera_dialog);
 }
 
 // for_camera: the camera and nothing else, no microphone and no screen.
@@ -167,7 +183,18 @@ static void responsive(WebKitWebView *view, GParamSpec *property, gpointer id) {
 	wfResponsive(webkit_web_view_get_is_web_process_responsive(view));
 }
 
-static void keep_uri(WebKitWebView *view, GParamSpec *property, gpointer unused);
+static void load_changed(WebKitWebView *view, WebKitLoadEvent event, gpointer id) {
+	WebKitWebResource *page = event == WEBKIT_LOAD_FINISHED ? webkit_web_view_get_main_resource(view) : NULL;
+	WebKitURIResponse *response = page ? webkit_web_resource_get_response(page) : NULL;
+	wfLoad((uintptr_t)id, event, response ? webkit_uri_response_get_status_code(response) : 0);
+}
+
+static gboolean load_failed(WebKitWebView *view, WebKitLoadEvent event, char *uri, GError *error, gpointer id) {
+	wfLoadFailed((uintptr_t)id, (char *)g_quark_to_string(error->domain), error->code);
+	return FALSE;
+}
+
+static void keep_uri(WebKitWebView *view, GParamSpec *property, gpointer id);
 
 // claim keeps a pinch from ending in a tap or a drag, as WebKit's own handler does.
 static void claim(GtkGesture *zoom, gdouble scale, gpointer unused) { gtk_gesture_set_state(zoom, GTK_EVENT_SEQUENCE_CLAIMED); }
@@ -242,7 +269,9 @@ wf_window wf_open(uintptr_t id, const char *title, wf_look look, const char *ori
 	}
 	g_signal_connect(out.view, "decide-policy", G_CALLBACK(decide), data);
 	g_signal_connect(out.view, "create", G_CALLBACK(no_window), data);
-	g_signal_connect(out.view, "notify::uri", G_CALLBACK(keep_uri), NULL);
+	g_signal_connect(out.view, "notify::uri", G_CALLBACK(keep_uri), data);
+	g_signal_connect(out.view, "load-changed", G_CALLBACK(load_changed), data);
+	g_signal_connect(out.view, "load-failed", G_CALLBACK(load_failed), data);
 	g_signal_connect(out.view, "web-process-terminated", G_CALLBACK(process_ended), data);
 	g_signal_connect(out.view, "notify::is-web-process-responsive", G_CALLBACK(responsive), data);
 	g_signal_connect(out.view, "permission-request", G_CALLBACK(permission), data);
@@ -279,6 +308,18 @@ void wf_eval(WebKitWebView *view, const char *script) {
 	webkit_web_view_evaluate_javascript(view, script, -1, NULL, NULL, NULL, NULL, NULL);
 }
 
+static void ping_answered(GObject *view, GAsyncResult *result, gpointer id) {
+	JSCValue *value = webkit_web_view_evaluate_javascript_finish(WEBKIT_WEB_VIEW(view), result, NULL);
+	if (value)
+		g_object_unref(value);
+	wfRun((uintptr_t)id);
+}
+
+// wf_ping has wfRun called when the page ran a script, or failed to as its process is gone.
+void wf_ping(WebKitWebView *view, uintptr_t id) {
+	webkit_web_view_evaluate_javascript(view, "0", -1, NULL, NULL, NULL, ping_answered, (gpointer)id);
+}
+
 // wf_load loads the page again, in a new web process if there is none. Not with WebKit's
 // reload: that repeats the first request with its header, whose value works only once.
 // The cookie is what lets the page in now.
@@ -289,10 +330,12 @@ void wf_load(WebKitWebView *view) {
 }
 
 // keep_uri remembers where the page is: after a crash WebKit has forgotten.
-static void keep_uri(WebKitWebView *view, GParamSpec *property, gpointer unused) {
+static void keep_uri(WebKitWebView *view, GParamSpec *property, gpointer id) {
 	const char *uri = webkit_web_view_get_uri(view);
-	if (uri && *uri)
+	if (uri && *uri) {
 		g_object_set_data_full(G_OBJECT(view), "wf-uri", g_strdup(uri), g_free);
+		wfMovedTo((uintptr_t)id, (char *)uri);
+	}
 }
 
 // wf_reload starts a new web process: the old one may hang.
@@ -314,7 +357,10 @@ static void path_picked(gpointer path, gpointer data) {
 	wfPicked(path);
 }
 
+static GtkNativeDialog *picker; // NULL: nothing is chosen
+
 static void picker_closed(GtkNativeDialog *dialog, int response, gpointer data) {
+	picker = NULL;
 	GSList *paths = response == GTK_RESPONSE_ACCEPT ? gtk_file_chooser_get_filenames(GTK_FILE_CHOOSER(dialog)) : NULL;
 	g_slist_foreach(paths, path_picked, NULL);
 	g_slist_free_full(paths, g_free);
@@ -328,7 +374,16 @@ void wf_pick(const char *title, int folder) {
 		folder ? GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER : GTK_FILE_CHOOSER_ACTION_OPEN, NULL, NULL);
 	gtk_file_chooser_set_select_multiple(GTK_FILE_CHOOSER(dialog), !folder);
 	g_signal_connect(dialog, "response", G_CALLBACK(picker_closed), NULL);
-	gtk_native_dialog_show(GTK_NATIVE_DIALOG(dialog));
+	picker = GTK_NATIVE_DIALOG(dialog);
+	gtk_native_dialog_show(picker);
+}
+
+// wf_unpick closes the dialog as if the user had chosen nothing.
+void wf_unpick(void) {
+	if (!picker)
+		return;
+	gtk_native_dialog_hide(picker);
+	picker_closed(picker, GTK_RESPONSE_CANCEL, NULL);
 }
 
 // wf_status: 1 visible, 2 minimised, 4 with the keyboard.

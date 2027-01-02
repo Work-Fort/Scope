@@ -8,6 +8,9 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/url"
+	"regexp"
+	"strings"
 	"time"
 )
 
@@ -85,11 +88,97 @@ func report(line string) {
 	journal(journalSocket, line) // there may be none
 }
 
+// loadEvent is WebKit's WebKitLoadEvent.
+type loadEvent int
+
+const (
+	loadStarted loadEvent = iota
+	loadRedirected
+	loadCommitted
+	loadFinished
+)
+
+// pageState is what the log knows of a window's page.
+type pageState struct {
+	reloads reloads
+	again   bool      // it is loaded again after a crash
+	failed  bool      // WebKit calls a load that failed finished too
+	started time.Time // of the load
+	route   string
+}
+
+// crashed forgets the load that the crash cut off.
+func (p *pageState) crashed() { p.again, p.failed, p.started = false, false, time.Time{} }
+
+// maxSegment is the longest part of a path that goes to the log: a longer one may be a secret.
+const maxSegment = 24
+
+var uuid = regexp.MustCompile(`^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$`)
+
+// route is the path of address for the log: without the host, whose name is random, and
+// without the query and the fragment, which may have secrets.
+func route(address string) string {
+	u, err := url.Parse(address)
+	if err != nil || u.Opaque != "" {
+		return "?"
+	}
+	parts := strings.Split(u.EscapedPath(), "/")
+	for i, p := range parts {
+		if len(p) > maxSegment && !uuid.MatchString(p) {
+			parts[i] = "..."
+		}
+	}
+	return strings.Join(parts, "/")
+}
+
+// movedTo is called on the main thread with each new address of the page.
+func (w *Window) movedTo(address string) {
+	if address == "" {
+		return // after a crash
+	}
+	if r := route(address); r != w.native.page.route {
+		w.native.page.route = r
+		slog.Info("WorkFort window shows", "window", w.id, "route", r)
+	}
+}
+
+// loading is called on the main thread. status is HTTP's, or 0.
+func (w *Window) loading(e loadEvent, status int) {
+	p := &w.native.page
+	switch e {
+	case loadStarted:
+		p.failed, p.started = false, time.Now()
+	case loadFinished:
+		if p.failed || p.started.IsZero() {
+			return
+		}
+		took := time.Since(p.started).Round(time.Millisecond)
+		if status >= 400 {
+			slog.Error("WorkFort window loaded an error", "window", w.id, "status", status, "route", p.route, "after_crash", p.again)
+		} else {
+			slog.Info("WorkFort window loaded", "window", w.id, "status", status, "took", took, "route", p.route, "after_crash", p.again)
+		}
+		p.again, p.started = false, time.Time{}
+	}
+}
+
+// loadFailed leaves out WebKit's own words, which may have the address.
+func (w *Window) loadFailed(domain string, code int) {
+	p := &w.native.page
+	p.failed = true
+	slog.Error("WorkFort window not loaded", "window", w.id, "domain", domain, "code", code, "route", p.route, "after_crash", p.again)
+}
+
 // processEnded is called on the main thread; webkit is the library's version.
 func (w *Window) processEnded(e ending, webkit string) {
 	report(fmt.Sprintf("WorkFort web process %s (WebKitGTK %s)", e, webkit))
-	switch w.native.reloads.after(e, time.Now()) {
+	p := &w.native.page
+	p.crashed()
+	w.settle()
+	switch p.reloads.after(e, time.Now()) {
 	case load:
+		p.again = true
+		slog.Info("WorkFort window is loaded again", "window", w.id, "attempt", len(p.reloads), "of", maxReloads, "route", p.route)
 		w.do(w.load) // later: WebKit isn't done with the old process
 	case giveUp:
 		report(fmt.Sprintf("WorkFort window not reloaded: %d automatic reloads within %.0f seconds. Use \"Reload window\" in the tray menu",
