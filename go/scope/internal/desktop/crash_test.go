@@ -104,8 +104,9 @@ func TestCrashesAreLogged(t *testing.T) {
 }
 
 func TestCrashLogRotates(t *testing.T) {
-	t.Cleanup(func() { debug.SetCrashOutput(nil, debug.CrashOptions{}) })
 	dir := t.TempDir()
+	// After TempDir, so it runs first: Windows can't remove an open file.
+	t.Cleanup(func() { debug.SetCrashOutput(nil, debug.CrashOptions{}) })
 	path := filepath.Join(dir, crashStem+".log")
 	other := filepath.Join(dir, logStem+"_2020-01-01_00-00-00.log")
 	if err := os.WriteFile(other, nil, 0o600); err != nil {

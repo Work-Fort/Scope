@@ -36,6 +36,10 @@ func LogCrashes(dir, version string) (*Crash, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Windows can't move a file that the runtime still has open from an earlier call.
+	if err := debug.SetCrashOutput(nil, debug.CrashOptions{}); err != nil {
+		return last, err
+	}
 	// A crash that can't move is written on: better too long than lost.
 	flags := os.O_WRONLY | os.O_CREATE | os.O_APPEND
 	if last == nil {
