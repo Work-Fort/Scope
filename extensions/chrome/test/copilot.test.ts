@@ -33,9 +33,10 @@ const asks = (url: string, method = 'GET', requestId = 'F1') =>
   event('Fetch.requestPaused', { requestId, frameId: 'MAIN', request: { url, method } });
 const did = (command: string) => env.commands.filter((c) => c.command === command).map((c) => c.params);
 
-function openPopup(): FakePort {
+function openPopup(tab = 1): FakePort {
   const port = new FakePort('popup');
   copilot.popup(port as unknown as chrome.runtime.Port);
+  port.onMessage.fire({ tab });
   return port;
 }
 
@@ -86,7 +87,7 @@ describe('one tab', () => {
     expect(answers('a')).toEqual([{ request_id: 'a', session_generation: '7', action_ok: { target_origin: SHOP } }]);
     expect(env.chrome.debugger.attach.mock.calls).toEqual([[{ tabId: 1 }, '1.3']]);
     expect(new Set(env.commands.map((c) => c.tabId))).toEqual(new Set([1]));
-    expect(popup.sent.at(-1)).toEqual({ status: 'shared', working: true, agent: 'pcb-designer', origin: SHOP, access: false });
+    expect(popup.sent.at(-1)).toMatchObject({ status: 'shared', working: true, agent: 'pcb-designer', origin: SHOP, access: false });
   });
 
   it('shares neither a tab in the background nor a page of the browser', async () => {
@@ -95,7 +96,7 @@ describe('one tab', () => {
     await shareTab(1);
     expect(env.chrome.debugger.attach).not.toHaveBeenCalled();
     expect(sent('share')).toEqual([]);
-    expect(popup.sent.at(-1)).toEqual({ status: 'failed' });
+    expect(popup.sent.at(-1)).toMatchObject({ status: 'failed' });
   });
 
   it('tells the title of the page, and each change, only to an app that wants it', async () => {
@@ -118,16 +119,6 @@ describe('one tab', () => {
     ]);
   });
 
-  it('does not take a second tab', async () => {
-    await shareTab();
-    env.tabs.get(2)!.active = true;
-    await shareTab(2);
-    expect(sent('share')).toHaveLength(1);
-    await startSession();
-    await look();
-    expect([...env.attached]).toEqual([1]);
-  });
-
   it('ignores events of other tabs', async () => {
     await shareTab();
     await startSession();
@@ -139,9 +130,9 @@ describe('one tab', () => {
     expect(sent('share_ended')).toEqual([]);
   });
 
-  it('lets go of the tab of a worker that has ended', async () => {
-    env.stored.attachedTab = 1;
-    env.attached.add(1);
+  it('lets go of the tabs of a worker that has ended', async () => {
+    env.stored.sharedTabs = [1, 2];
+    env.attached.add(1).add(2);
     new Copilot();
     await tick();
     expect([...env.attached]).toEqual([]);
@@ -155,12 +146,12 @@ describe('a tab that could not be shared', () => {
   it('is told to the popup, and to nobody else', async () => {
     refuse();
     await shareTab();
-    expect(popup.sent.at(-1)).toEqual({ status: 'failed' });
+    expect(popup.sent.at(-1)).toMatchObject({ status: 'failed' });
     expect(sent('share')).toEqual([]);
     expect(sent('share_ended')).toEqual([]);
     expect(env.stored).toEqual({});
     expect(env.dots).toEqual([null]);
-    expect(openPopup().sent).toEqual([{ status: 'idle' }]);
+    expect(openPopup().sent).toMatchObject([{ status: 'idle' }]);
   });
 
   it('can be shared with the next press', async () => {
@@ -168,17 +159,17 @@ describe('a tab that could not be shared', () => {
     await shareTab();
     env.tabs.get(1)!.active = true;
     await shareTab();
-    expect(popup.sent.at(-1)).toEqual({ status: 'shared', working: false, agent: '', origin: SHOP, access: false });
-    popup.onMessage.fire({ stop: true });
+    expect(popup.sent.at(-1)).toMatchObject({ status: 'shared', working: false, agent: '', origin: SHOP, access: false });
+    popup.onMessage.fire({ stop: 1 });
     await tick();
-    expect(popup.sent.at(-1)).toEqual({ status: 'idle' });
+    expect(popup.sent.at(-1)).toMatchObject({ status: 'idle' });
   });
 
   it('is forgotten when the desktop app goes away', async () => {
     refuse();
     await shareTab();
     host.onDisconnect.fire();
-    expect(popup.sent.at(-1)).toEqual({ status: 'disconnected' });
+    expect(popup.sent.at(-1)).toMatchObject({ status: 'disconnected' });
   });
 });
 
@@ -205,7 +196,7 @@ describe('the dot in the toolbar', () => {
   it.each<[string, () => void]>([
     ['the tab is closed', () => copilot.tabRemoved(1)],
     ['the desktop app goes away', () => host.onDisconnect.fire()],
-    ['the user stops', () => popup.onMessage.fire({ stop: true })],
+    ['the user stops', () => popup.onMessage.fire({ stop: 1 })],
   ])('goes when %s', async (_, end) => {
     await shareTab();
     await startSession();
@@ -233,7 +224,7 @@ describe('the dot in the toolbar', () => {
   it('ends as the last state when they change faster than it is drawn', async () => {
     await shareTab();
     say({ session_start: { share_id: shareId, session_generation: '7', agent_name: 'a', policy: policy() } });
-    popup.onMessage.fire({ stop: true });
+    popup.onMessage.fire({ stop: 1 });
     await tick();
     expect(env.dots.at(-1)).toBeNull();
     expect(env.dots).not.toContain(GREEN);
@@ -256,7 +247,7 @@ describe('stop sharing', () => {
     act('waiting', { click: { element_ref: go } });
     await tick(100);
     host.sent.length = 0;
-    popup.onMessage.fire({ stop: true });
+    popup.onMessage.fire({ stop: 1 });
     // At once, not after some time.
     expect(host.sent).toMatchObject([
       { response: { request_id: 'running', error: { code: 'BROWSER_ERROR_CODE_CANCELLED' } } },
@@ -268,7 +259,7 @@ describe('stop sharing', () => {
     expect(env.chrome.debugger.detach).toHaveBeenCalledWith({ tabId: 1 });
     expect(inputs()).toEqual([]);
     expect(host.sent).toHaveLength(4);
-    expect(popup.sent.at(-1)).toEqual({ status: 'idle' });
+    expect(popup.sent.at(-1)).toMatchObject({ status: 'idle' });
     act('late', { click: { element_ref: go } });
     await tick();
     expect(host.sent).toHaveLength(4);
@@ -281,7 +272,7 @@ describe('stop sharing', () => {
     env.page.override = (c, p) => (c === 'Runtime.callFunctionOn' && p.functionDeclaration.startsWith('function hit') ? new Promise(() => {}) : undefined);
     act('a', { click: { element_ref: go } });
     await tick(10);
-    popup.onMessage.fire({ stop: true });
+    popup.onMessage.fire({ stop: 1 });
     await tick(5000);
     expect(inputs()).toEqual([]);
     expect([...env.attached]).toEqual([]);
@@ -292,7 +283,7 @@ describe('stop sharing', () => {
     await startSession();
     await look();
     asks('https://other.example/order', 'POST');
-    popup.onMessage.fire({ stop: true });
+    popup.onMessage.fire({ stop: 1 });
     await tick();
     expect(did('Fetch.failRequest')).toEqual([{ requestId: 'F1', errorReason: 'Aborted' }]);
     const failed = env.chrome.debugger.sendCommand.mock.invocationCallOrder.at(-1)!;
@@ -312,7 +303,7 @@ describe('stop sharing', () => {
     host.onDisconnect.fire();
     await tick();
     expect([...env.attached]).toEqual([]);
-    expect(popup.sent.at(-1)).toEqual({ status: 'disconnected' });
+    expect(popup.sent.at(-1)).toMatchObject({ status: 'disconnected' });
     expect(env.hosts).toHaveLength(1);
   });
 
@@ -340,7 +331,7 @@ describe('the debugger', () => {
   beforeEach(() => shareTab());
 
   it('stays away while the tab is only shared, and for what needs no page', async () => {
-    expect(popup.sent.at(-1)).toEqual(waiting);
+    expect(popup.sent.at(-1)).toMatchObject(waiting);
     await startSession();
     expect(sent('session_ready')).toEqual([{ share_id: shareId, session_generation: '7', target_origin: SHOP }]);
     act('caps', { get_capabilities: {} });
@@ -444,7 +435,7 @@ describe('the debugger', () => {
   });
 
   it('goes after the time that it was given', async () => {
-    popup.onMessage.fire({ stop: true });
+    popup.onMessage.fire({ stop: 1 });
     await tick();
     copilot = new Copilot(50);
     popup = openPopup();
@@ -533,7 +524,7 @@ describe('the debugger', () => {
     expect(answers('a')[0].error).toBeDefined();
     expect(sent('share_ended')).toEqual([{ share_id: shareId, reason }]);
     await tick(2 * IDLE);
-    expect(popup.sent.at(-1)).toEqual({ status: 'idle' });
+    expect(popup.sent.at(-1)).toMatchObject({ status: 'idle' });
     expect(attaches()).toBe(1);
   });
 
@@ -578,7 +569,7 @@ describe('the debugger', () => {
     });
     act('a', { snapshot: {} });
     await tick();
-    popup.onMessage.fire({ stop: true });
+    popup.onMessage.fire({ stop: 1 });
     await tick();
     arrive();
     await tick();
@@ -753,7 +744,7 @@ describe('other websites', () => {
     say({ session_end: { share_id: shareId, session_generation: '7' } });
     asks('https://other.example/');
     expect(did('Fetch.continueRequest')).toEqual([{ requestId: 'F1' }]);
-    expect(popup.sent.at(-1)).toEqual({ status: 'shared', working: false, agent: '', origin: SHOP, access: false });
+    expect(popup.sent.at(-1)).toMatchObject({ status: 'shared', working: false, agent: '', origin: SHOP, access: false });
   });
 });
 
@@ -875,7 +866,7 @@ describe('every website', () => {
 
   it('ends with the share', async () => {
     allow();
-    popup.onMessage.fire({ stop: true });
+    popup.onMessage.fire({ stop: 1 });
     await tick();
     await shareTab();
     await startSession('8');
@@ -1044,7 +1035,7 @@ describe('sessions', () => {
     it('lose the refs when the tab is shared again', async () => {
       await startSession('1');
       const go = await ref('Go', '1');
-      popup.onMessage.fire({ stop: true });
+      popup.onMessage.fire({ stop: 1 });
       await tick();
       await shareTab();
       await startSession('2');
@@ -1264,23 +1255,23 @@ describe('approved files', () => {
 
 describe('the window with files', () => {
   it('is asked for while a tab is shared, also without an agent', async () => {
-    popup.onMessage.fire({ files: true });
+    popup.onMessage.fire({ files: 1 });
     await tick();
     expect(sent('share_files')).toEqual([]);
     await shareTab();
-    popup.onMessage.fire({ files: true });
+    popup.onMessage.fire({ files: 1 });
     await startSession();
-    popup.onMessage.fire({ files: true });
+    popup.onMessage.fire({ files: 1 });
     expect(sent('share_files')).toEqual([{ share_id: shareId }, { share_id: shareId }]);
-    popup.onMessage.fire({ stop: true });
+    popup.onMessage.fire({ stop: 1 });
     await tick();
-    popup.onMessage.fire({ files: true });
+    popup.onMessage.fire({ files: 1 });
     expect(sent('share_files')).toHaveLength(2);
   });
 });
 
 describe('the window with who can use the tab', () => {
-  const press = () => popup.onMessage.fire({ access: true });
+  const press = () => popup.onMessage.fire({ access: 1 });
 
   it('is asked for while a tab is shared, only from an app that offers it', async () => {
     await shareTab();
@@ -1293,7 +1284,7 @@ describe('the window with who can use the tab', () => {
     await startSession();
     press();
     expect(sent('open_device_access')).toEqual([{ share_id: shareId }, { share_id: shareId }]);
-    popup.onMessage.fire({ stop: true });
+    popup.onMessage.fire({ stop: 1 });
     await tick();
     press();
     expect(sent('open_device_access')).toHaveLength(2);
@@ -1349,18 +1340,215 @@ describe('the desktop app', () => {
     await shareTab();
     popup.onDisconnect.fire();
     expect(host.disconnected).toBe(false);
-    expect(openPopup().sent).toEqual([{ status: 'shared', working: false, agent: '', origin: SHOP, access: false }]);
+    expect(openPopup().sent).toMatchObject([{ status: 'shared', working: false, agent: '', origin: SHOP, access: false }]);
   });
 
   it('is not running when it does not say hello, or speaks another version', async () => {
     popup.onDisconnect.fire();
     const again = openPopup();
-    expect(again.sent).toEqual([{ status: 'connecting' }]);
+    expect(again.sent).toMatchObject([{ status: 'connecting' }]);
     await tick(5000);
-    expect(again.sent.at(-1)).toEqual({ status: 'disconnected' });
+    expect(again.sent.at(-1)).toMatchObject({ status: 'disconnected' });
     again.onDisconnect.fire();
     const third = openPopup();
     env.hosts.at(-1)!.onMessage.fire({ hello: { protocol_version: 2 } });
-    expect(third.sent.at(-1)).toEqual({ status: 'disconnected' });
+    expect(third.sent.at(-1)).toMatchObject({ status: 'disconnected' });
+  });
+});
+
+describe('several tabs', () => {
+  const BANK = 'https://bank.example';
+  const BLUE = '#60a5fa';
+  const GREEN = '#4ade80';
+  const [bank, docs] = [2, 3];
+  const ids = () => popup.sent.at(-1).others.map((o: any) => o.tabId);
+  const ended = (port: FakePort) => port.sent.filter((m) => 'share_ended' in m).map((m) => m.share_ended.reason);
+
+  /** The user goes to this tab, and the popup closes with it. */
+  async function front(tabId: number): Promise<void> {
+    popup.onDisconnect.fire();
+    for (const t of env.tabs.values()) t.active = t.id === tabId;
+    await copilot.frontChanged();
+  }
+
+  /** Opens the popup on a tab and shares it. Gives its connection and its session. */
+  async function add(tabId: number) {
+    await front(tabId);
+    popup = openPopup(tabId);
+    const port = env.hosts.at(-1)!;
+    port.onMessage.fire({ hello: { protocol_version: 1 } });
+    popup.onMessage.fire({ share: tabId });
+    await tick();
+    const { share_id, target_origin } = port.sent.find((m) => 'share' in m).share;
+    const begin = async (session_generation: string, agent_name: string) => {
+      port.onMessage.fire({ session_start: { share_id, session_generation, agent_name, policy: policy([target_origin]) } });
+      await tick();
+    };
+    const snapshot = async (request_id: string, session_generation: string) => {
+      port.onMessage.fire({ request: { request_id, session_generation, snapshot: {} } });
+      await tick();
+    };
+    return { port, share_id, begin, snapshot };
+  }
+
+  beforeEach(async () => {
+    env.tabs.get(1)!.title = 'Cart';
+    env.tabs.set(docs, { id: docs, active: false, url: 'https://docs.example/', title: 'Docs', windowId: 9 });
+    await shareTab();
+  });
+
+  it('are shared at once, each on its own connection, as the app takes one tab on each', async () => {
+    const second = await add(bank);
+    expect(second.port).not.toBe(host);
+    expect(env.hosts).toHaveLength(2);
+    expect(sent('share')).toHaveLength(1);
+    expect(second.port.sent.filter((m) => 'share' in m)).toEqual([{ share: { share_id: second.share_id, target_origin: BANK } }]);
+    expect(second.share_id).not.toBe(shareId);
+    expect(ended(host)).toEqual([]);
+    expect(env.stored).toEqual({ sharedTabs: [1, bank] });
+  });
+
+  it('are told to the popup: its own tab at the top, the others below', async () => {
+    await startSession();
+    await front(bank);
+    popup = openPopup(bank);
+    const cart = { tabId: 1, title: 'Cart', working: true, agent: 'pcb-designer', origin: SHOP };
+    expect(popup.sent).toEqual([{ status: 'connecting', others: [cart] }]);
+    env.hosts[1]!.onMessage.fire({ hello: { protocol_version: 1 } });
+    expect(popup.sent.at(-1)).toEqual({ status: 'idle', others: [cart] });
+    popup.onMessage.fire({ share: bank });
+    await tick();
+    expect(popup.sent.at(-1)).toEqual({ status: 'shared', working: false, agent: '', origin: BANK, access: false, others: [cart] });
+    copilot.tabUpdated(1, { ...env.tabs.get(1)!, url: env.tabs.get(1)!.url, title: 'Paid' } as chrome.tabs.Tab);
+    expect(popup.sent.at(-1).others).toEqual([{ ...cart, title: 'Paid' }]);
+    await add(docs);
+    expect(ids()).toEqual([1, bank]);
+  });
+
+  it('do not connect again for the popup of a shared tab', async () => {
+    popup.onDisconnect.fire();
+    openPopup(1);
+    await tick();
+    expect(env.hosts).toHaveLength(1);
+  });
+
+  it('have a debugger each, that comes and goes by itself', async () => {
+    const second = await add(bank);
+    await startSession();
+    await second.begin('8', 'teller');
+    await look();
+    expect([...env.attached]).toEqual([1]);
+    await tick(10_000);
+    env.page.url = `${BANK}/`;
+    await second.snapshot('b', '8');
+    expect([...env.attached]).toEqual([1, bank]);
+    expect(second.port.sent.filter((m) => 'response' in m)).toMatchObject([{ response: { request_id: 'b', snapshot: {} } }]);
+    expect(answers('b')).toEqual([]);
+    await tick(6000);
+    expect([...env.attached]).toEqual([bank]);
+    await tick(10_000);
+    expect([...env.attached]).toEqual([]);
+    expect([...ended(host), ...ended(second.port)]).toEqual([]);
+  });
+
+  it('stop one at a time', async () => {
+    const second = await add(bank);
+    await startSession();
+    await second.begin('8', 'teller');
+    popup.onMessage.fire({ stop: 1 });
+    await tick();
+    expect(ended(host)).toEqual(['USER_STOPPED']);
+    expect(ended(second.port)).toEqual([]);
+    expect(popup.sent.at(-1)).toMatchObject({ status: 'shared', agent: 'teller', others: [] });
+    expect(env.stored).toEqual({ sharedTabs: [bank] });
+  });
+
+  it('stop all but the one in front', async () => {
+    const second = await add(bank);
+    const third = await add(docs);
+    popup.onMessage.fire({ stopOthers: true });
+    await tick();
+    expect([ended(host), ended(second.port), ended(third.port)]).toEqual([['USER_STOPPED'], ['USER_STOPPED'], []]);
+    expect(popup.sent.at(-1)).toMatchObject({ status: 'shared', others: [] });
+    popup.onDisconnect.fire();
+    expect([host, second.port, third.port].map((p) => p.disconnected)).toEqual([true, true, false]);
+  });
+
+  it('stop all when the one in front is not shared', async () => {
+    const second = await add(bank);
+    await front(docs);
+    popup = openPopup(docs);
+    popup.onMessage.fire({ stopOthers: true });
+    await tick();
+    expect([...ended(host), ...ended(second.port)]).toEqual(['USER_STOPPED', 'USER_STOPPED']);
+    expect(ids()).toEqual([]);
+    expect(env.stored).toEqual({});
+  });
+
+  it('end only where a tab closes, or a connection breaks', async () => {
+    const second = await add(bank);
+    const third = await add(docs);
+    copilot.tabRemoved(bank);
+    expect([ended(host), ended(second.port), ended(third.port)]).toEqual([[], ['TAB_CLOSED'], []]);
+    third.port.onMessage.fire(null);
+    await tick();
+    expect(ended(third.port)).toEqual(['FAILED']);
+    expect(ended(host)).toEqual([]);
+    expect(ids()).toEqual([1]);
+  });
+
+  it('all end when the desktop app goes away, which leaves no list', async () => {
+    const second = await add(bank);
+    await front(docs);
+    popup = openPopup(docs);
+    for (const port of [env.hosts[2]!, host, second.port]) port.onDisconnect.fire();
+    await tick();
+    expect(popup.sent.at(-1)).toEqual({ status: 'disconnected', others: [] });
+    expect(env.hosts).toHaveLength(3);
+    expect(env.stored).toEqual({});
+  });
+
+  it('stay in the list when this one could not be shared, or its connection fails', async () => {
+    env.tabs.get(bank)!.url = 'chrome://settings/';
+    await front(bank);
+    popup = openPopup(bank);
+    const port = env.hosts[1]!;
+    port.onMessage.fire({ hello: { protocol_version: 1 } });
+    popup.onMessage.fire({ share: bank });
+    await tick();
+    expect(popup.sent.at(-1)).toMatchObject({ status: 'failed', others: [{ tabId: 1 }] });
+    port.onDisconnect.fire();
+    expect(popup.sent.at(-1)).toMatchObject({ status: 'failed', others: [{ tabId: 1 }] });
+    popup.onMessage.fire({ share: bank }); // connects again
+    expect(env.hosts).toHaveLength(3);
+  });
+
+  it('come to the front, with their window', async () => {
+    await add(docs);
+    await front(1);
+    popup = openPopup(1);
+    popup.onMessage.fire({ goTo: docs });
+    await tick();
+    expect(env.chrome.tabs.update.mock.calls).toEqual([[docs, { active: true }]]);
+    expect(env.chrome.windows.update.mock.calls).toEqual([[9, { focused: true }]]);
+    popup.onMessage.fire({ goTo: bank }); // not shared
+    await tick();
+    expect(env.chrome.tabs.update).toHaveBeenCalledOnce();
+  });
+
+  it('show the dot of the one in front, and one in front of any other tab', async () => {
+    await startSession();
+    expect(env.dots.at(-1)).toBe(GREEN);
+    await add(bank);
+    expect(env.dots.at(-1)).toBe(BLUE);
+    await front(docs);
+    await tick();
+    expect(env.dots.at(-1)).toBe(GREEN);
+    copilot.tabRemoved(1);
+    await tick();
+    expect(env.dots.at(-1)).toBe(BLUE);
+    copilot.tabRemoved(bank);
+    await tick();
+    expect(env.dots.at(-1)).toBeNull();
   });
 });

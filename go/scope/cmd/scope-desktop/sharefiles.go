@@ -51,6 +51,8 @@ type fileShare struct {
 	show  func(front bool) error
 	close func()
 	fit   func(height int)
+	// openWindow is webview.Open.
+	openWindow func(webview.Options) (*webview.Window, error)
 
 	mu    sync.Mutex
 	draft *fileDraft // nil: no window
@@ -82,6 +84,7 @@ func (f *fileShare) init(a *app) {
 	f.app, f.main = a, webview.Do
 	f.tabs = func() *sharedTabs { return a.browsers.tabs }
 	f.theme = func(ctx context.Context) string { return a.host.Theme(ctx) }
+	f.openWindow = webview.Open
 	f.show, f.close, f.fit = f.showWindow, f.closeWindow, f.fitWindow
 	f.pick = func(folder bool, done func([]string, error)) {
 		if !folder {
@@ -335,9 +338,11 @@ func (f *fileShare) showWindow(front bool) error {
 		return err
 	}
 	var window *webview.Window
-	window, err = webview.Open(webview.Options{Title: shareFilesTitle, Page: server.Bootstrap(), HourCycle: f.app.cycle,
+	gone := false
+	window, err = f.openWindow(webview.Options{Title: shareFilesTitle, Page: server.Bootstrap(), HourCycle: f.app.cycle,
 		Width: shareFilesWidth, Height: shareFilesHeight, MinWidth: shareFilesMinWidth, MinHeight: shareFilesMinHeight,
 		Closed: func() {
+			gone = true
 			server.Close()
 			// Only the user closes the window that is still ours: see closeWindow.
 			if window != nil && f.window == window {
@@ -348,6 +353,9 @@ func (f *fileShare) showWindow(front bool) error {
 	if err != nil {
 		server.Close()
 		return err
+	}
+	if gone { // already: nothing would ever close it again
+		return errors.New("the window closed while it opened")
 	}
 	f.window, f.server = window, server
 	f.window.Show() // in front of the browser

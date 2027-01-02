@@ -8,6 +8,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -19,6 +21,7 @@ import (
 
 	"github.com/Work-Fort/Scope/go/scope/internal/browserbridge"
 	"github.com/Work-Fort/Scope/go/scope/internal/nativemessaging"
+	"github.com/Work-Fort/Scope/go/scope/internal/webview"
 )
 
 // desk is a browserRequest without a real window: one at most is open, and fronts counts
@@ -167,7 +170,7 @@ func TestBrowserRequestOfASharedTab(t *testing.T) {
 	b := runningApp(t)
 	d := newDesk(t, b.waiting)
 	b.onChange(d.refresh)
-	x := share(t)
+	x := share(t, b)
 	f := newFort(t, b)
 	id := f.device(true)
 	c, _, start := x.begin(f)
@@ -435,5 +438,152 @@ func TestBrowserRequestArguments(t *testing.T) {
 	}
 	if theme, err := d.call("browser_request_theme", ""); err != nil || theme != "light" {
 		t.Error(theme, err)
+	}
+}
+
+// serves tells whether the server of a window's page is there.
+func serves(t *testing.T, o webview.Options) bool {
+	t.Helper()
+	u, err := url.Parse(o.Page.Origin)
+	if err != nil || u.Port() == "" {
+		t.Fatalf("no server for the page: %q", o.Page.Origin)
+	}
+	c, err := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", u.Port()), 5*time.Second)
+	if err != nil {
+		return false
+	}
+	c.Close()
+	return true
+}
+
+// The real showWindow and closeWindow of both windows, with only the system's window faked.
+func TestWindowsWithServersOfTheirOwn(t *testing.T) {
+	type opener = func(webview.Options) (*webview.Window, error)
+	type parted struct {
+		commands    []string
+		use         func(opener)
+		show        func() error
+		close, end  func()
+		ask         func() // something is shown
+		asks        func() bool
+		has, hasAny func() bool // both, or either, of window and server
+	}
+	for name, get := range map[string]func(*testing.T) parted{
+		"browser request": func(t *testing.T) parted {
+			r := &parts(t).request
+			r.main = func(func()) {} // what waits isn't looked at again
+			return parted{browserRequestCommands, func(o opener) { r.openWindow = o }, r.showWindow, r.closeWindow, r.end,
+				func() {
+					r.mu.Lock()
+					defer r.mu.Unlock()
+					r.shown = step{id: "a1", deny: func(context.Context) error { return nil }}
+				},
+				func() bool { r.mu.Lock(); defer r.mu.Unlock(); return r.shown.id != "" },
+				func() bool { return r.window != nil && r.server != nil },
+				func() bool { return r.window != nil || r.server != nil }}
+		},
+		"share files": func(t *testing.T) parted {
+			f := &parts(t).fileShare
+			return parted{shareFilesCommands, func(o opener) { f.openWindow = o }, func() error { return f.showWindow(true) }, f.closeWindow, f.end,
+				func() { f.mu.Lock(); defer f.mu.Unlock(); f.draft = &fileDraft{tab: "t1"} },
+				func() bool { f.mu.Lock(); defer f.mu.Unlock(); return f.draft != nil },
+				func() bool { return f.window != nil && f.server != nil },
+				func() bool { return f.window != nil || f.server != nil }}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := get(t)
+			var opened []webview.Options
+			open := func(o webview.Options) (*webview.Window, error) {
+				if p.hasAny() {
+					t.Error("there is a window or a server before this one is open")
+				}
+				if !serves(t, o) || o.Page.Token == "" || !slices.Equal(o.Page.Capabilities, p.commands) {
+					t.Errorf("the page: %v, %v", o.Page, o.Page.Capabilities)
+				}
+				opened = append(opened, o)
+				return &webview.Window{Options: o}, nil
+			}
+			last := func() webview.Options { return opened[len(opened)-1] }
+			shows := func(windows int) {
+				t.Helper()
+				if err := p.show(); err != nil {
+					t.Fatal(err)
+				}
+				if len(opened) != windows || !p.has() || !serves(t, last()) {
+					t.Fatalf("%d windows, kept: %v", len(opened), p.has())
+				}
+			}
+			nothing := func(why string) {
+				t.Helper()
+				if p.hasAny() || serves(t, last()) {
+					t.Errorf("%s: the window or its server is still there", why)
+				}
+			}
+
+			// It doesn't open.
+			p.use(func(o webview.Options) (*webview.Window, error) {
+				_, _ = open(o)
+				return nil, errors.New("no display")
+			})
+			if err := p.show(); err == nil {
+				t.Error("the failure isn't told")
+			}
+			nothing("not opened")
+
+			// It is gone before open returns, with and without an error.
+			for _, failure := range []error{errors.New("no WebView"), nil} {
+				p.ask()
+				p.use(func(o webview.Options) (*webview.Window, error) {
+					w, _ := open(o)
+					o.Closed()
+					if failure != nil {
+						return nil, failure
+					}
+					return w, nil
+				})
+				if err := p.show(); err == nil {
+					t.Error("a window that is gone counts as open")
+				}
+				nothing("closed while it opened")
+				if !p.asks() {
+					t.Error("taken for the user's answer")
+				}
+			}
+
+			// The user closes it. The second show finds it open.
+			p.use(open)
+			shows(4)
+			shows(4)
+			last().Closed()
+			nothing("closed by the user")
+			if p.asks() {
+				t.Error("the user's close isn't noticed")
+			}
+
+			// WorkFort closes it, and the next one is there before it has gone.
+			p.ask()
+			shows(5)
+			old := last()
+			p.close()
+			if p.hasAny() {
+				t.Error("closed, but kept")
+			}
+			shows(6)
+			old.Closed()
+			if serves(t, old) || !p.has() || !serves(t, last()) || !p.asks() {
+				t.Error("the old window's end isn't its own only")
+			}
+
+			// WorkFort ends, and the system's window after it.
+			p.end()
+			nothing("ended")
+			last().Closed()
+			p.end()
+			p.close()
+			if !p.asks() {
+				t.Error("the end is taken for the user's answer")
+			}
+		})
 	}
 }

@@ -121,7 +121,7 @@ function mockApp([first, lists]: [Status, Record<string, Grant[]>]): void {
     remove_browser: ({ localId }: any) => void update({ devices: status.devices.filter((d) => d.local_id !== localId) }),
     new_browser_open: () => null,
   });
-  w.__WORKFORT_HOST__.capabilities.push('remove_browser', 'new_browser_open');
+  w.__WORKFORT_HOST__.capabilities.push('remove_browser', 'new_browser_open', 'lend_device_locally');
   w.__update = update;
   w.__change = (id: string, over: object) => void change((d) => d.local_id === id, over);
 }
@@ -231,6 +231,29 @@ test.describe('in a wide window', () => {
     await dialog(page).locator('void-tabs-trigger[value="sharing"]').click();
     expect((await names(page, 'adb')).slice(0, 3)).toEqual(['usb:P8', 'usb:P9', 'usb:P1']);
   });
+
+  for (const scheme of ['dark', 'light'] as const) {
+    test(`has red buttons to end the use of a phone, and a plain one to share it (${scheme})`, async ({ page }) => {
+      const over: Record<string, object> = {
+        'usb:P8': { device_id: null, lease: { lease_id: 'local-1', lessee: 'local containers', local: true, until_revoked: true } },
+        'usb:P1': { enabled: true },
+      };
+      await openSharing(page, scheme, {
+        local_listen: '127.0.0.1:5037', devices: DEVICES.map((d) => ({ ...d, ...over[d.local_id] })),
+      } as object);
+      const button = (id: string, label: string) => row(page, id).locator(`void-button[aria-label="${label}"]`);
+      for (const stop of [button('usb:P2', 'Disconnect Galaxy S8'), button('usb:P8', 'Stop local share: Pixel 9')]) {
+        await expect(stop).toBeVisible();
+        await expect(stop).toHaveAttribute('variant', 'outline');
+        await expect(stop).toHaveAttribute('color', 'error');
+      }
+      const share = button('usb:P1', 'Share locally: Fairphone 4');
+      await expect(share).toBeVisible();
+      await expect(share).toHaveAttribute('variant', 'outline');
+      await expect(share).not.toHaveAttribute('color', 'error');
+      await shot(page, `stop-buttons-1440-${scheme}`);
+    });
+  }
 
   test('adds every one of over 1,200 agents at once, and removes some', async ({ page }) => {
     await openSharing(page);

@@ -114,11 +114,11 @@ The Privacy tab asks for a reason for each permission in
 
 | Permission | Why the extension needs it |
 |---|---|
-| `debugger` | Reads and operates the one tab that the user shared: its accessibility tree, screenshots, clicks, typing and navigation. It also holds back a step to a website that the user hasn't approved, before the request leaves. **Share this tab** alone doesn't attach it: it is attached only while an agent is actively working on the shared tab, and detaches by itself after 15 seconds without an action, or when the share ends. Meanwhile Chrome shows its own bar, and Cancel there ends the share. While the user decides about a website that the page wants to go to, it stays attached. The commands are a fixed list in [`debuggee.ts`](../extensions/chrome/src/debuggee.ts); none comes from a message |
+| `debugger` | Reads and operates the tabs that the user shared, and no others: their accessibility tree, screenshots, clicks, typing and navigation. It also holds back a step to a website that the user hasn't approved, before the request leaves. **Share this tab** alone doesn't attach it: it is attached only while an agent is actively working on that tab, and detaches by itself after 15 seconds without an action, or when the share ends. Meanwhile Chrome shows its own bar, and Cancel there ends the share. While the user decides about a website that the page wants to go to, it stays attached. The commands are a fixed list in [`debuggee.ts`](../extensions/chrome/src/debuggee.ts); none comes from a message |
 | `nativeMessaging` | The only connection of the extension: to the WorkFort application on the same computer, which passes on the agent's requests. The extension contacts no server |
 | `activeTab` | The user shares the tab in front by opening the popup and pressing the button there |
-| `tabs` | Reads the address of the shared tab, to show the user which website is shared and to notice when it changes. Notices when the tab is closed, and closes windows that the shared page opens without approval |
-| `storage` | Remembers the number of the shared tab for the browser session (`storage.session`), to let go of it if Chrome restarts the extension's worker. Nothing is written to disk or synced |
+| `tabs` | Reads the title and address of the shared tabs, to list for the user what is shared and to notice when it changes. Goes to one that the user clicks in that list. Notices which tab is in front, for the dot on the button, and when a shared one is closed, and closes windows that the shared page opens without approval |
+| `storage` | Remembers the numbers of the shared tabs for the browser session (`storage.session`), to let go of them if Chrome restarts the extension's worker. Nothing is written to disk or synced |
 
 `debugger` gets a closer look in review. Explain in the notes for the reviewer how to try
 the extension: it does nothing without the WorkFort application running on the same computer.

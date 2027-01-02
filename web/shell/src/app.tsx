@@ -46,7 +46,7 @@ import type { SidebarMount } from './components/shell-layout';
 
 // Context to pass sidebar setter from FortShell to ServicePage.
 const FortShellContext = createContext<{
-  setSidebarMount: (v: SidebarMount | undefined) => void;
+  setSidebarMount: (v: SidebarMount | undefined | ((current: SidebarMount | undefined) => SidebarMount | undefined)) => void;
 }>({ setSidebarMount: () => {} });
 
 const App: Component = () => {
@@ -182,7 +182,7 @@ const FortShell: Component<{ children?: JSX.Element }> = (props) => {
               }} />
             </>
           }>
-            <Show when={isSessionChecked()} fallback={<><FortBar fort={params.fort} onRetry={() => void pollFort(params.fort)} /><FortLoading fort={params.fort} /></>}>
+            <Show when={isSessionChecked()} fallback={<div class="fort-loading-page"><FortBar fort={params.fort} onRetry={() => void pollFort(params.fort)} /><FortLoading fort={params.fort} /></div>}>
               <Show when={!isAuthRequired()} fallback={
                 <>
                   <FortBar fort={params.fort} onRetry={() => void pollFort(params.fort)} />
@@ -242,7 +242,15 @@ const ServicePage: Component = () => {
               when={!refusal(service())}
               fallback={<Unavailable label={service().label} message={REFUSAL_MESSAGES[refusal(service()) ?? 'project']} />}
             >
-              <ServiceMount name={service().name} label={service().label} connected={service().connected} onModule={handleModule} />
+              <ServiceMount
+                name={service().name}
+                label={service().label}
+                connected={service().connected}
+                route={service().route}
+                icon={service().icon}
+                onModule={handleModule}
+                onSidebar={ctx.setSidebarMount}
+              />
             </Show>
           </Show>
         </Show>

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderAtRoute } from '../test-router';
 import ServiceMount from './service-mount';
+import type { SidebarMount } from './shell-layout';
 import { loadServiceModule, registerNewRemotes, resetLoadedRemoteInfo, type ServiceModule } from '../lib/remotes';
 import { loadRemote } from '@module-federation/runtime';
 import { createSignal, flush, Show } from 'solid-js';
@@ -76,10 +77,50 @@ describe('ServiceMount', () => {
     let arrive!: (m: ServiceModule) => void;
     vi.mocked(loadServiceModule).mockReturnValue(new Promise((resolve) => { arrive = resolve; }));
     start();
-    await vi.waitFor(() => expect(document.querySelector('.loading-view__text')?.textContent).toBe('Loading Chat…'));
+    await vi.waitFor(() => expect(document.querySelector('.loading-view__text')?.textContent).toBe('Loading Chat'));
     arrive(mod);
     await vi.waitFor(() => expect(document.body.textContent).toContain('remote'));
     expect(document.querySelector('[data-loading-view]')).toBeNull();
+  });
+
+  it("shows Chat's shapes in the page and the sidebar until its module is there", async () => {
+    const mod = fakeModule();
+    let arrive!: (m: ServiceModule) => void;
+    vi.mocked(loadServiceModule).mockReturnValue(new Promise((resolve) => { arrive = resolve; }));
+    let sidebar: SidebarMount | undefined;
+    const root = document.createElement('div');
+    document.body.append(root);
+    ({ dispose } = renderAtRoute(
+      '/forts/home/chat',
+      () => <ServiceMount name="sharkfin" label="Chat" connected route="/chat" onSidebar={(update) => { sidebar = update(sidebar); }} />,
+      root,
+    ));
+    await vi.waitFor(() => expect(sidebar?.shapes).toBeDefined());
+    expect(root.querySelectorAll('.chat-shapes__message')).toHaveLength(7);
+    expect(root.querySelector('void-spinner')).toBeNull();
+    arrive(mod);
+    await vi.waitFor(() => expect(root.textContent).toContain('remote'));
+    expect(root.querySelector('.chat-shapes')).toBeNull();
+    await vi.waitFor(() => expect(sidebar).toBeUndefined());
+  });
+
+  it("leaves Chat's own sidebar alone when the shapes go", async () => {
+    let arrive!: (m: ServiceModule) => void;
+    vi.mocked(loadServiceModule).mockReturnValue(new Promise((resolve) => { arrive = resolve; }));
+    const own: SidebarMount = { mount() {}, unmount() {} };
+    let sidebar: SidebarMount | undefined;
+    const root = document.createElement('div');
+    document.body.append(root);
+    ({ dispose } = renderAtRoute(
+      '/forts/home/chat',
+      () => <ServiceMount name="sharkfin" label="Chat" connected route="/chat" onModule={() => { sidebar = own; }} onSidebar={(update) => { sidebar = update(sidebar); }} />,
+      root,
+    ));
+    await vi.waitFor(() => expect(sidebar?.shapes).toBeDefined());
+    arrive(fakeModule());
+    await vi.waitFor(() => expect(root.textContent).toContain('remote'));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(sidebar).toBe(own);
   });
 
   it('shows the next app as loading, not the last one as if frozen, and mounts it', async () => {
@@ -104,7 +145,7 @@ describe('ServiceMount', () => {
 
     setSvc({ name: 'drive', label: 'Drive' });
     flush();
-    await vi.waitFor(() => expect(root.querySelector('.loading-view__text')?.textContent).toBe('Loading Drive…'));
+    await vi.waitFor(() => expect(root.querySelector('.loading-view__text')?.textContent).toBe('Loading Drive'));
     expect(root.textContent).not.toContain('remote');
 
     arrive(next);
@@ -250,7 +291,7 @@ describe('ServiceMount returning to a loaded app', () => {
     name, label: name, route: `/${name}`, enabled: true, connected: true, ui: true, from_pylon: true, ...extra,
   });
   const register = (...services: object[]) => registerNewRemotes('home', services as Services);
-  const skeleton = () => document.querySelector('void-skeleton');
+  const skeleton = () => document.querySelector('[data-loading-view]');
 
   function appModule(name: string): ServiceModule {
     return {

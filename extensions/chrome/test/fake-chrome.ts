@@ -159,7 +159,7 @@ export function fakeChrome() {
       address = url;
     },
   };
-  const tabs = new Map<number, { id: number; active: boolean; url: string; title?: string }>([
+  const tabs = new Map<number, { id: number; active: boolean; url: string; title?: string; windowId?: number }>([
     [1, pageTab],
     [2, { id: 2, active: false, url: 'https://bank.example/' }],
   ]);
@@ -203,7 +203,17 @@ export function fakeChrome() {
         remove: async (key: string) => void delete stored[key],
       },
     },
+    windows: { update: vi.fn(async () => {}) },
     tabs: {
+      TAB_ID_NONE: -1,
+      /** The tab in front. Tests have one window. */
+      query: async () => [...tabs.values()].filter((t) => t.active),
+      update: vi.fn(async (id: number, { active }: { active: boolean }) => {
+        const tab = tabs.get(id);
+        if (!tab) throw new Error('no tab');
+        if (active) for (const t of tabs.values()) t.active = t === tab;
+        return tab;
+      }),
       get: async (id: number) => {
         const tab = tabs.get(id);
         if (!tab) throw new Error('no tab');

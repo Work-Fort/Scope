@@ -11,6 +11,7 @@
   --void-font-size: 1rem;
   --void-font-sans: 'Inter Variable', system-ui, sans-serif;
   --void-button-height: 40px;
+  --void-button-font-weight: var(--void-weight-semibold);
 }
 body {
   box-sizing: border-box;
@@ -34,7 +35,8 @@ header img {
   width: 24px;
   height: 24px;
 }
-h1 {
+h1,
+h2 {
   margin: 0;
   font-size: inherit;
   font-weight: var(--void-weight-semibold);
@@ -47,7 +49,7 @@ p {
   color: var(--void-color-text-secondary);
 }
 /* Both marks are centered on the first line of the text. */
-#dot {
+.dot {
   flex: none;
   width: 8px;
   height: 8px;
@@ -55,7 +57,7 @@ p {
   border-radius: var(--void-radius-full);
   background: var(--void-color-info);
 }
-#dot.working {
+.dot.working {
   background: var(--void-color-success);
 }
 #warning {
@@ -65,18 +67,107 @@ p {
   margin-top: 2px;
   color: var(--void-color-error);
 }
-void-button {
+body > void-button {
   width: 100%;
   margin-top: var(--void-space-4);
 }
-void-button:not([hidden]) + void-button {
+body > void-button:not([hidden]) + void-button {
   margin-top: var(--void-space-2);
+}
+/* Until Scope has the Voidable version with red words on these buttons and a light fill on
+   plain ones (wi_74b0dcf3, wi_32bc1cb4): then delete everything up to "The other shared tabs". */
+void-button[color='error'][variant='outline']:not([aria-disabled='true']) {
+  color: var(--void-color-error);
+}
+#files {
+  --void-color-control-fill: color-mix(in srgb, var(--void-color-text) 8%, transparent);
+}
+@media (prefers-color-scheme: light) {
+  #files {
+    --void-color-control-fill: color-mix(in srgb, var(--void-color-text) 5%, transparent);
+  }
+}
+
+/* The other shared tabs, from edge to edge of the window. */
+#others {
+  margin: var(--void-space-4) calc(-1 * var(--void-space-4)) calc(-1 * var(--void-space-4));
+  border-top: 1px solid var(--void-color-border);
+}
+#others-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px var(--void-space-4) 4px;
+}
+#stop-others {
+  --void-button-height: 34px;
+  --void-button-padding: 12px;
+}
+#tabs {
+  /* popup.ts sets --rows. */
+  max-height: calc(var(--rows, 4.7) * 66px);
+  margin: 0;
+  padding: 0;
+  overflow: hidden auto;
+  scrollbar-width: thin;
+  list-style: none;
+}
+/* As wide as the window, so that a scrollbar lies in the padding and moves nothing. */
+#tabs li {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  width: 360px;
+  height: 66px;
+  padding: 0 var(--void-space-4);
+  border-top: 1px solid var(--void-color-border);
+}
+#tabs li:first-child {
+  height: 65px;
+  border-top: 0;
+}
+#tabs void-button {
+  --void-button-height: 36px;
+  --void-button-padding: 14px;
+  flex: none;
+}
+.go {
+  flex: 1;
+  display: flex;
+  gap: 10px;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+.go:focus-visible {
+  outline: var(--void-focus-ring-width) solid var(--void-focus-ring-color);
+  outline-offset: var(--void-focus-ring-offset);
+}
+.text {
+  min-width: 0;
+}
+.title,
+.by {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.by {
+  color: var(--void-color-text-secondary);
+  font-size: 0.875rem;
 }
 [hidden] {
   display: none !important;
 }
 @media (forced-colors: active) {
-  #dot {
+  .dot {
     background: CanvasText;
   }
 }

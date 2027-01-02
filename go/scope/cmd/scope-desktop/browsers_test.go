@@ -420,12 +420,18 @@ func privateHome(t *testing.T) string {
 	return desktop.InstanceDir(systemPlaces().config)
 }
 
-// share connects the extension and shares a tab.
-func share(t *testing.T) *chrome {
+// share connects the extension and shares a tab. The tab is there when it returns, so
+// that a fort that comes later finds it.
+func share(t *testing.T, b *browsers) *chrome {
 	x := newChrome(t)
 	x.say(&nativemessaging.ExtensionHello{ProtocolVersion: 1, ExtensionVersion: "0.1.0"})
 	hears[*nativemessaging.HostHello](x)
 	x.say(&nativemessaging.Share{ShareID: "s1", TargetOrigin: shop})
+	eventually(t, "the tab is shared", func() bool {
+		b.tabs.mu.Lock()
+		defer b.tabs.mu.Unlock()
+		return len(b.tabs.byID) > 0
+	})
 	return x
 }
 
@@ -480,7 +486,7 @@ func TestTheHostIsSilentWithoutWorkFort(t *testing.T) {
 
 func TestASharedTabOverTheBridge(t *testing.T) {
 	b := runningApp(t)
-	x := share(t)
+	x := share(t, b)
 	f := newFort(t, b)
 	id := f.device(true)
 	devices, _ := b.List()
@@ -631,7 +637,7 @@ func TestASharedTabOverTheBridge(t *testing.T) {
 // refuses every call but the lease's, so no lasting rule is made.
 func TestSessionOnlyTabLendAndRevokeFromSettings(t *testing.T) {
 	b := runningApp(t)
-	x := share(t)
+	x := share(t, b)
 	f := newFort(t, b)
 	f.device(true)
 	invoke := func(command, args string) {
@@ -732,7 +738,7 @@ func TestSessionOnlyTabLendAndRevokeFromSettings(t *testing.T) {
 
 func TestASharedTabForEveryWebsite(t *testing.T) {
 	b := runningApp(t)
-	x := share(t)
+	x := share(t, b)
 	f := newFort(t, b)
 	id := f.device(true)
 	_, _, start := x.begin(f)
@@ -824,6 +830,53 @@ func TestABlockThatCrossesWithAnApproval(t *testing.T) {
 	}
 }
 
+// The extension has a connection for each tab, and with it a host.
+func TestSeveralSharedTabsOfOneBrowser(t *testing.T) {
+	b := runningApp(t)
+	ids := func(want int) map[string]string {
+		t.Helper()
+		var byTitle map[string]string
+		for range 500 {
+			byTitle = map[string]string{}
+			for _, d := range b.tabs.list() {
+				byTitle[d.PageTitle] = strings.TrimPrefix(d.LocalID, devicebridge.BrowserLocalID(""))
+			}
+			if _, untold := byTitle[""]; !untold && len(byTitle) == want {
+				return byTitle
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatalf("%v, want %d tabs", byTitle, want)
+		return nil
+	}
+	tabs := map[string]*chrome{}
+	for _, title := range []string{"one", "two", "three"} {
+		x := newChrome(t)
+		x.say(&nativemessaging.ExtensionHello{ProtocolVersion: 1, ExtensionVersion: "0.1.0+tab_title"})
+		hears[*nativemessaging.HostHello](x)
+		hears[*nativemessaging.TabTitleWanted](x)
+		x.say(&nativemessaging.Share{ShareID: title, TargetOrigin: shop})
+		x.say(&nativemessaging.TabTitle{ShareID: title, Title: title, Origin: shop})
+		tabs[title] = x
+	}
+	all := ids(3)
+	// The user stops one in the app, and another in the popup.
+	if err := b.tabs.Stop(all["one"]); err != nil {
+		t.Error(err)
+	}
+	if e := hears[*nativemessaging.ShareEnd](tabs["one"]); e.ShareID != "one" {
+		t.Errorf("%+v", e)
+	}
+	if left := ids(2); left["two"] != all["two"] || left["three"] != all["three"] {
+		t.Errorf("%v, before %v", left, all)
+	}
+	tabs["two"].say(&nativemessaging.ShareEnded{ShareID: "two", Reason: nativemessaging.UserStopped})
+	if left := ids(1); left["three"] != all["three"] {
+		t.Errorf("%v, before %v", left, all)
+	}
+	tabs["three"].quiet()
+}
+
 func TestHowASharedTabEnds(t *testing.T) {
 	for name, x := range map[string]struct {
 		end  func(x *chrome, b *browsers, id string, generation uint64)
@@ -843,7 +896,7 @@ func TestHowASharedTabEnds(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			b := runningApp(t)
-			chrome := share(t)
+			chrome := share(t, b)
 			f := newFort(t, b)
 			id := f.device(true)
 			c, conn, start := chrome.begin(f)
@@ -863,7 +916,7 @@ func TestHowASharedTabEnds(t *testing.T) {
 // What the agent does wrong ends its session, but not the share.
 func TestAnAgentThatBreaksTheProtocol(t *testing.T) {
 	b := runningApp(t)
-	x := share(t)
+	x := share(t, b)
 	f := newFort(t, b)
 	f.device(true)
 	for name, c := range map[string]struct {
