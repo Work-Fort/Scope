@@ -3,6 +3,8 @@
  * The toasts at the top right, and the banners and critical alerts at the top
  * centre, close on a right-click, a swipe to either side, a two-finger tap and
  * with their own button.
+ *
+ * Set `SCREENSHOT_DIR` to also save a toast in both colour schemes.
  */
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { CHAT_PATH, ShellHarness } from './harness';
@@ -223,3 +225,19 @@ test.describe('by touch', () => {
     await expect(toast(page)).toHaveCount(0);
   });
 });
+
+for (const scheme of ['light', 'dark'] as const) {
+  test(`screenshots (${scheme})`, async ({ page }) => {
+    const dir = process.env.SCREENSHOT_DIR;
+    test.skip(!dir, 'SCREENSHOT_DIR not set');
+    await page.addInitScript((t) => localStorage.setItem('wf-theme', t), scheme);
+    await openWithToast(page);
+    // Only the short message: the banner of the same service has its own pictures.
+    await card(page).getByRole('button', { name: 'Dismiss' }).click();
+    for (const [name, width] of [['desktop', 1280], ['phone', 390]] as const) {
+      await page.setViewportSize({ width, height: 844 });
+      await page.waitForTimeout(300);
+      await page.screenshot({ path: `${dir}/toast-${name}-${scheme}.png` });
+    }
+  });
+}

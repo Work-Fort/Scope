@@ -268,19 +268,20 @@ export class ShellHarness {
   }
 
   /** Delivers one critical notification. */
-  async sendCritical(title: string, body: string): Promise<number> {
+  async sendCritical(title: string, body: string, { opens = true, minutesAgo = 0 } = {}): Promise<number> {
     const n: ServerNotification = {
       id: this.nextId++,
-      service: 'chat',
+      service: opens ? 'chat' : 'backup', // the shell knows no app to open for 'backup'
       title,
       body,
       urgency: 'critical',
-      route: '/chat?channel=A&seq=7',
+      ...(opens ? { route: '/chat?channel=A&seq=7' } : {}),
       read: false,
-      created_at: new Date().toISOString(),
+      created_at: new Date(Date.now() - minutesAgo * 60_000).toISOString(),
     };
     this.notifications.push(n);
-    this.wsSend({ type: 'notification', data: { ...n, source_id: n.id + 5000, source_channel: 'A' } });
+    const source = opens ? { source_id: n.id + 5000, source_channel: 'A' } : {};
+    this.wsSend({ type: 'notification', data: { ...n, ...source } });
     return n.id;
   }
 

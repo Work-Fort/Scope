@@ -2,6 +2,7 @@ import { type Component, Show, For, onCleanup, createEffect, createSignal } from
 import type { JSX } from '@solidjs/web';
 import NavBar from './nav-bar';
 import CriticalAlerts from './critical-alerts';
+import ToastButtons from './toast-buttons';
 import { sortedBanners, dismissBanner } from '../stores/banners';
 import { toasts, dismissToast } from '../stores/toasts';
 import { voidOn } from '../lib/void-events';
@@ -114,16 +115,7 @@ const ShellLayout: Component<{
                 <void-toast-title>{banner.headline}</void-toast-title>
               </Show>
               <void-toast-description>{banner.details ?? banner.headline}</void-toast-description>
-              <Show when={banner.actionLabel && banner.onAction}>
-                <void-toast-actions>
-                  <void-button size="sm" variant="outline" ref={voidOn('void-button', 'void-click', () => banner.onAction?.())}>
-                    {banner.actionLabel}
-                  </void-button>
-                </void-toast-actions>
-              </Show>
-              <void-toast-close>
-                <button type="button" aria-label="Dismiss">&times;</button>
-              </void-toast-close>
+              <ToastButtons action={banner.actionLabel} onAction={banner.onAction} />
             </void-toast>
           )}
         </For>
@@ -197,9 +189,7 @@ const ShellLayout: Component<{
               ref={voidOn('void-toast', 'void-close', () => dismissToast(toast.id))}
             >
               <void-toast-description>{toast.message}</void-toast-description>
-              <void-toast-close>
-                <button type="button" aria-label="Dismiss">&times;</button>
-              </void-toast-close>
+              <ToastButtons />
             </void-toast>
           )}
         </For>

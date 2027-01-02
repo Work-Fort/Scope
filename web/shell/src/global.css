@@ -114,10 +114,46 @@
   }
 }
 
+.critical-alert__head {
+  display: flex;
+  align-items: center;
+  gap: var(--void-space-2);
+}
+
+.critical-alert__title {
+  flex: 1;
+  min-width: 0;
+}
+
+/* At most three lines; a longer text ends in "…". */
+.critical-alert__text {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+}
+
 .critical-alert__more {
   display: block;
-  margin-top: var(--void-space-1, 0.25rem);
-  font-weight: var(--void-weight-semibold, 600);
+  margin-top: var(--void-space-1);
+}
+
+.critical-alert__quiet {
+  color: var(--void-color-text-muted);
+  font-size: var(--void-type-caption-size);
+  font-weight: var(--void-weight-normal);
+}
+
+/* The buttons of a toast sit at its end; on a phone, two share the whole row. */
+.toast-dismiss {
+  margin-inline-start: auto;
+}
+
+@media (max-width: 40rem) {
+  .toast-dismiss:not(:only-child),
+  .toast-dismiss + void-button {
+    flex: 1;
+  }
 }
 
 .shell-nav,
