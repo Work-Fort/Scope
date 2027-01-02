@@ -27,6 +27,9 @@ type Options struct {
 	Nexus Nexus
 	// Fort is the fort of Nexus, and what the user calls it. Optional.
 	Fort func() (fort, name string)
+	// FortID tells the fort from every other one, also from a later one with its name.
+	// Optional: without it that is Fort's.
+	FortID func() string
 	// Ready returns NoSession or NoNexus while there is nothing to connect to,
 	// and anything else to connect. Optional: without it the status says Offline.
 	Ready func(ctx context.Context) ConnectionState
@@ -46,6 +49,11 @@ type Options struct {
 	Serial Transport
 	// Browsers are the browsers; see BrowserLocalID. Optional.
 	Browsers Transport
+	// Shells are the shells; see ShellLocalID. Optional.
+	Shells Shells
+	// ShellsOnly is for a system where the app shares nothing else. Then Transport, Serial
+	// and Browsers aren't used.
+	ShellsOnly bool
 	// Listen is the address of the TCP bridge; ListenEnv by default.
 	Listen string
 	Log    *slog.Logger
@@ -54,6 +62,7 @@ type Options struct {
 type Bridge struct {
 	nexus      Nexus
 	fort       func() (fort, name string)
+	fortID     func() string
 	ready      func(context.Context) ConnectionState
 	refresh    func(context.Context)
 	dir        string
@@ -61,6 +70,8 @@ type Bridge struct {
 	log        *slog.Logger
 	transport  Transport
 	browsers   Transport // nil without
+	shells     Shells    // nil without
+	shellsOnly bool
 	shared     *shared
 	timing     timing
 	minBackoff time.Duration
@@ -75,10 +86,13 @@ type Bridge struct {
 
 // New reads the switches; nothing else happens before Run.
 func New(o Options) *Bridge {
-	if o.Transport == nil {
+	switch {
+	case o.ShellsOnly:
+		o.Transport, o.Serial, o.Browsers, o.Listen = nothing{}, nil, nil, ""
+	case o.Transport == nil:
 		o.Transport = NewUSB()
 	}
-	b := &Bridge{browsers: o.Browsers}
+	b := &Bridge{browsers: o.Browsers, shells: o.Shells, shellsOnly: o.ShellsOnly}
 	kindOn := func(kind string) func() bool { return func() bool { return b.shared.kindOn(kind) } }
 	o.Transport = switched{o.Transport, kindOn(adbKind)}
 	if o.Serial != nil {
@@ -87,20 +101,38 @@ func New(o Options) *Bridge {
 	if o.Browsers != nil {
 		o.Transport = withKind{o.Transport, browserPrefix, o.Browsers}
 	}
+	if o.Shells != nil {
+		o.Transport = withKind{o.Transport, shellPrefix, switched{o.Shells, kindOn(ShellKind)}}
+	}
 	if o.Log == nil {
 		o.Log = slog.Default()
 	}
-	if o.Listen == "" {
+	if o.Listen == "" && !o.ShellsOnly {
 		o.Listen = os.Getenv(ListenEnv)
 	}
 	if o.Fort == nil {
 		o.Fort = func() (string, string) { return "", "" }
 	}
 	b.nexus, b.fort, b.ready, b.refresh, b.dir = o.Nexus, o.Fort, o.Ready, o.RefreshServices, o.ConfigDir
+	if b.fortID = o.FortID; b.fortID == nil {
+		b.fortID = func() string { fort, _ := o.Fort(); return fort }
+	}
 	b.listen, b.log, b.transport = strings.TrimSpace(o.Listen), o.Log, newExclusive(o.Transport)
 	b.timing, b.minBackoff = defaultTiming, minBackoff
 	b.cuts, b.rescan = make(chan cutRequest), make(chan struct{}, 1)
-	b.shared = newShared(readSwitches(o.ConfigDir), func(s Status) {
+	on := readSwitches(o.ConfigDir)
+	if o.ShellsOnly {
+		on.phones, on.serial, on.browsers = false, false, false
+	}
+	if o.Shells == nil {
+		on.shells = false
+	} else {
+		if on.shellFort != b.fortID() {
+			on.forgetShells()
+		}
+		o.Shells.SetAccount(on.account)
+	}
+	b.shared = newShared(on, func(s Status) {
 		s.Fort, s.FortName = o.Fort()
 		if o.Emit != nil {
 			o.Emit(StatusEvent, s)
@@ -109,6 +141,8 @@ func New(o Options) *Bridge {
 			o.OnStatus(s)
 		}
 	})
+	b.shared.status.ShellsOnly, b.shared.status.Shells = o.ShellsOnly, b.shellState()
+	b.shared.settle()
 	return b
 }
 
@@ -166,7 +200,7 @@ func (b *Bridge) cut(ctx context.Context, c cutRequest) {
 	}
 }
 
-// Commands are what the page may call.
+// Commands are what the page may call. None of them shares a shell: see shells.go.
 var Commands = []string{
 	"get_device_bridge_status",
 	"set_device_bridge_enabled",
@@ -177,6 +211,7 @@ var Commands = []string{
 	"take_back_device",
 	"lend_device_locally",
 	"take_back_local_device",
+	"check_shell_account",
 }
 
 func (b *Bridge) Invoke(ctx context.Context, command string, args json.RawMessage) (any, error) {
@@ -231,6 +266,8 @@ func (b *Bridge) Invoke(ctx context.Context, command string, args json.RawMessag
 			return nil, b.Extend(ctx, a.DeviceID, a.LeaseID, d)
 		}
 		return nil, b.LendLocally(a.LocalID, d)
+	case "check_shell_account":
+		return b.CheckShells(ctx)
 	case "take_back_local_device":
 		b.TakeBackLocally(a.LocalID)
 		return nil, nil

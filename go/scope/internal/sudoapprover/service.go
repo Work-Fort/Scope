@@ -38,6 +38,7 @@ func refuse(code, message string) *Refusal { return &Refusal{code, message} }
 type session struct {
 	uid   uint32
 	lines chan []byte // Closed when the service drops the session.
+	runs  bool        // It asked to be told how approved requests go on.
 }
 
 // sent is the last time a finished was sent, and to which session.
@@ -580,7 +581,7 @@ func (s *Service) connect(uid uint32) (uint64, <-chan []byte, bool) {
 	}
 	s.nextSession++
 	id := s.nextSession
-	s.sessions[id] = &session{uid, lines}
+	s.sessions[id] = &session{uid: uid, lines: lines}
 	s.sendFinished()
 	return id, lines, true
 }
@@ -659,13 +660,13 @@ func (s *Service) decide(id string, admin *Account, approve bool, keyID *string)
 		return refuse("not_open", notOpen(r))
 	}
 	next := r.clone()
-	next.AnsweredBy, next.AnsweredUID = &admin.Name, &admin.UID
+	now := time.Now().UTC()
+	next.AnsweredBy, next.AnsweredUID, next.AnsweredAt = &admin.Name, &admin.UID, &now
 	if next.Remote != nil {
 		next.Remote.AnsweredWith = keyID
 	}
 	detail := map[string]any{"by": admin.Name, "device": keyID}
 	if !approve {
-		now := time.Now().UTC()
 		next.Phase, next.EndedAt, next.FinishedUnacked = phaseDenied, &now, next.wokenFromHere()
 		if no := s.commit(next); no != nil {
 			return no
@@ -682,6 +683,8 @@ func (s *Service) decide(id string, admin *Account, approve bool, keyID *string)
 		return no
 	}
 	audit("approved", next, detail)
+	// First, so that WorkFort can go on showing it.
+	s.tellRun(next)
 	s.tellResolved(id, "approved")
 	go s.run(id)
 	return nil
@@ -766,9 +769,13 @@ func (s *Service) markStarted(id string) *Refusal {
 	if r == nil || r.Phase != phaseApproved {
 		return refuse("not_open", "the request was not waiting for its command")
 	}
-	next := r.clone()
-	next.Phase = phaseStarted
-	return s.commit(next)
+	next, now := r.clone(), time.Now().UTC()
+	next.Phase, next.StartedAt = phaseStarted, &now
+	if no := s.commit(next); no != nil {
+		return no
+	}
+	s.tellRun(next)
+	return nil
 }
 
 // runJob is run for the run of a job, which the jobs check and run.
@@ -797,7 +804,7 @@ func (s *Service) runJob(r *record) {
 			r.Reason = &no.Message
 			return
 		}
-		r.ExitCode, r.Reason = end.ExitCode, end.Reason
+		r.ExitCode, r.Reason, r.TimedOut = end.ExitCode, end.Reason, end.State == runTimedOut
 	})
 }
 
@@ -874,6 +881,7 @@ func (s *Service) end(id, phase string, change func(*record)) {
 	s.remoteChanged()
 	s.closeJob(id)
 	s.changed.tell()
+	s.tellRun(r)
 	if phase == phaseExpired {
 		s.tellResolved(id, "expired")
 	}

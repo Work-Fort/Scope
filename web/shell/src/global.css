@@ -610,6 +610,109 @@ void-nav-bar {
   overflow-wrap: anywhere;
 }
 
+/* Below the frame of the switch, in line with the text in it. */
+.sharing__below {
+  margin-block-start: calc(var(--void-space-2) - var(--void-gap-inside));
+}
+
+/* Whom agents' commands run as. */
+.shell-account,
+.shell-choice {
+  display: flex;
+  align-items: center;
+  gap: var(--void-space-3);
+  padding: var(--void-space-3) var(--void-space-4);
+  border: var(--void-container-border-width) solid var(--void-container-border);
+  border-radius: var(--void-container-radius);
+}
+
+.shell-page,
+.shell-account__text,
+.shell-choice__text {
+  display: flex;
+  flex-direction: column;
+}
+
+.shell-page {
+  gap: var(--void-space-3);
+}
+
+.shell-choice {
+  align-items: flex-start;
+  cursor: pointer;
+}
+
+.shell-choice--on {
+  border-color: var(--void-color-accent);
+}
+
+.shell-choice--off {
+  cursor: default;
+}
+
+.shell-account__text,
+.shell-choice__text {
+  flex: 1;
+  min-inline-size: 0;
+  gap: var(--void-space-1);
+}
+
+/* In line with the label, after the circle of the radio. */
+.shell-choice__about,
+.shell-choice__here {
+  padding-inline-start: calc(1.125rem + var(--void-space-2));
+  font-size: var(--void-text-sm);
+}
+
+.shell-choice__here:empty {
+  display: none;
+}
+
+.shell-choice--off .shell-choice__about {
+  color: var(--void-color-text-disabled);
+}
+
+.shell-choice__ready {
+  color: var(--void-color-success);
+}
+
+.shell-note {
+  display: flex;
+  align-items: center;
+  gap: var(--void-space-3);
+}
+
+.shell-note > svg {
+  flex: none;
+}
+
+.shell-note--caution > svg {
+  color: var(--void-color-caution);
+}
+
+.shell-note--error > svg {
+  color: var(--void-color-error);
+}
+
+.shell-command {
+  display: flex;
+  align-items: center;
+  gap: var(--void-space-3);
+  padding: var(--void-space-3) var(--void-space-4);
+  border: var(--void-container-border-width) solid var(--void-container-border);
+  border-radius: var(--void-container-radius);
+  background: var(--void-container-surface);
+}
+
+.shell-command > code {
+  flex: 1;
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+  user-select: text;
+  font-family: var(--void-type-code-family);
+  font-size: var(--void-type-code-size);
+}
+
 .sharing--narrow void-row {
   flex-wrap: nowrap;
 }

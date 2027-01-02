@@ -138,11 +138,13 @@ type detail struct {
 
 type snapshot struct {
 	// Fort is what the user calls the fort that remote requests come through, or "".
-	Fort      string   `json:"fort,omitempty"`
-	Connected bool     `json:"connected"`
-	View      view     `json:"view"`
-	Requests  []item   `json:"requests"`
-	Notices   []notice `json:"notices"`
+	Fort      string `json:"fort,omitempty"`
+	Connected bool   `json:"connected"`
+	View      view   `json:"view"`
+	Requests  []item `json:"requests"`
+	// Runs are the requests that the user approved lately, or that still run.
+	Runs    []runItem `json:"runs"`
+	Notices []notice  `json:"notices"`
 	// Broken: requests in Flow that can't be shown, so can't be answered here.
 	Broken []broken `json:"broken"`
 	Device *device  `json:"device"`
@@ -173,7 +175,10 @@ type approvals struct {
 	seen []string
 	// heard are the requests that had their sound, the latest last. Kept without a
 	// connection: the next one brings the same requests again.
-	heard  []string
+	heard []string
+	// runs are this machine's requests that the user approved. Kept without a connection:
+	// the next one brings them up to date.
+	runs   []*runFrame
 	device *device
 	jobs   jobs
 	failed map[string]string
@@ -232,7 +237,7 @@ func (a *approvals) item(r *requestFrame) item {
 }
 
 func (a *approvals) snapshot() snapshot {
-	s := snapshot{Connected: a.connected, View: a.view, Requests: []item{}, Notices: list(slices.Clone(a.notices)),
+	s := snapshot{Connected: a.connected, View: a.view, Requests: []item{}, Runs: a.runItems(), Notices: list(slices.Clone(a.notices)),
 		Broken: list(slices.Clone(a.broken)), Device: a.device}
 	for _, r := range a.open {
 		s.Requests = append(s.Requests, a.item(r))
@@ -464,9 +469,10 @@ func (a *approvals) remoteFailed(key, why string) []effect {
 }
 
 // leaveReview leaves Review once its request is gone: back to the list it was opened
-// from, or closes the window.
+// from, or closes the window. One that the user approved stays: the window goes on with how
+// it runs.
 func (a *approvals) leaveReview() []effect {
-	if a.view.kind != viewReview || a.find(a.view.id) != nil {
+	if a.view.kind != viewReview || a.find(a.view.id) != nil || a.findRun(a.view.id) != nil {
 		return nil
 	}
 	if a.view.fromList && len(a.open) > 0 {
@@ -505,12 +511,13 @@ func (a *approvals) answer(id string, approve, onToast bool) error {
 }
 
 // show opens the window with v. A window that opens by itself (!focus) doesn't change
-// what an open one shows: somebody may be about to click there.
+// what an open one shows: somebody may be about to click there. Only a command that has
+// ended makes room, or later requests would never open.
 func (a *approvals) openView(v view, focus bool) []effect {
 	if v.kind == viewReview && a.find(v.id) == nil {
 		return nil
 	}
-	if !focus && a.view.kind != "" {
+	if run := a.findRun(a.view.id); !focus && a.view.kind != "" && (run == nil || run.State == runRunning) {
 		return nil
 	}
 	a.view = v
@@ -519,7 +526,7 @@ func (a *approvals) openView(v view, focus bool) []effect {
 
 // show: the user moved between the list, a request and the rest.
 func (a *approvals) show(v view) []effect {
-	if v.kind == viewReview && a.find(v.id) == nil {
+	if v.kind == viewReview && a.find(v.id) == nil && a.findRun(v.id) == nil {
 		v = view{kind: viewList}
 	}
 	a.view = v

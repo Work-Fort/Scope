@@ -18,6 +18,7 @@ checked on real machines before GA.
 | Critical notifications | pinned toast (critical urgency, no timeout) until clicked, closed or read elsewhere; window attention; repeats | toast, not pinned (gap); Dock icon bounces until focused; repeats | toast, not pinned (gap); taskbar button flashes until focused; repeats |
 | Download progress outside the window | none; it shows in the app | same | same |
 | USB phones for the fort | yes | not in the app (build tag `macos_device_bridge`) | yes |
+| Shells for the fort | yes | yes | PowerShell and WSL |
 | Binary replaced while running | device and inode of the running file; restart by `exec` in the same process, so `workfort.service` stays up | device and inode; starts the new app, then exits | creation time, change time and size; starts the new app, then exits |
 | Clock hour cycle | GNOME `clock-format`, else `LC_TIME` `t_fmt` | `AppleICUForce24HourTime` / `AppleICUForce12HourTime`, else the locale's short time pattern (CoreFoundation) | `LOCALE_STIMEFORMAT` of the user locale |
 | Time zone offsets | libc `localtime_r` (system tzdata) | libc `localtime_r` (system tzdata) | `SystemTimeToTzSpecificLocalTimeEx` on the active dynamic zone (Windows Update rules) |

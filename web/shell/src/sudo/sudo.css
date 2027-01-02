@@ -17,6 +17,10 @@
   font-weight: var(--void-weight-semibold, 600);
 }
 
+p.sudo-block {
+  margin: 0;
+}
+
 .sudo-heading {
   display: flex;
   align-items: center;
@@ -213,8 +217,103 @@
   border-radius: var(--void-radius-md, 0.375rem);
   background: transparent;
   color: inherit;
+  font: inherit;
   text-align: left;
   cursor: pointer;
+}
+
+.sudo-list .sudo-list-run {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--void-space-3, 0.75rem);
+}
+
+.sudo-list-run > :first-child {
+  min-width: 0;
+}
+
+.sudo-run-state {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: var(--void-space-2, 0.5rem);
+  color: var(--void-color-accent);
+  font-size: var(--void-text-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.sudo-run-state[data-tone='success'] {
+  color: var(--void-color-success);
+}
+
+.sudo-run-state[data-tone='error'] {
+  color: var(--void-color-error);
+}
+
+.sudo-run-state[data-tone='neutral'] {
+  color: var(--void-color-text-secondary);
+}
+
+.sudo-run-icon {
+  display: inline-flex;
+}
+
+.sudo-run-line {
+  display: flex;
+  align-items: center;
+  gap: var(--void-space-3, 0.75rem);
+}
+
+.sudo-run-word {
+  flex: 1;
+  min-width: 0;
+}
+
+.sudo-run-word strong {
+  font-weight: var(--void-weight-semibold, 600);
+}
+
+.sudo-run-time {
+  color: var(--void-color-text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.sudo-reason {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+/* Takes the room that is left. The log is as high as its lines, and scrolls once they
+   don't fit; below this height the whole window scrolls instead. */
+.sudo-body > [data-output] {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  min-height: 12rem;
+}
+
+[data-output] > * {
+  flex-shrink: 0;
+}
+
+/* Otherwise as the box with the command. */
+.sudo-window void-log-view {
+  flex: 0 1 auto;
+  min-height: 0;
+  --void-log-view-radius: var(--void-radius-md, 0.375rem);
+  --void-log-view-padding: var(--void-space-3, 0.75rem);
+}
+
+/* Only for screen readers. */
+.sudo-announce {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
 .sudo-list button:hover {

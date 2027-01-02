@@ -73,6 +73,8 @@ type DeviceStatus struct {
 	LastError *string `json:"last_error"`
 	// Busy: another program on this computer has the phone.
 	Busy bool `json:"busy"`
+	// Recipients are those that the user confirmed for a shell. Kept by shared.
+	Recipients []Recipient `json:"recipients,omitempty"`
 	// tunneled: a stream of the tunnel has the phone.
 	tunneled bool
 }
@@ -102,6 +104,12 @@ type Status struct {
 	SerialEnabled bool `json:"serial_enabled"`
 	// BrowsersEnabled: turning on or making a browser turns this on.
 	BrowsersEnabled bool `json:"browsers_enabled"`
+	// ShellsEnabled: shells are on, with the account in Shells.
+	ShellsEnabled bool `json:"shells_enabled"`
+	// Shells is absent where the app can't share any.
+	Shells *ShellState `json:"shells,omitempty"`
+	// ShellsOnly: on this system the app shares nothing else.
+	ShellsOnly bool `json:"shells_only,omitempty"`
 	// Connection is Disabled while no device that is there is shared.
 	Connection ConnectionState `json:"connection"`
 	Error      *string         `json:"error"`
@@ -256,6 +264,12 @@ func (s *shared) settle() {
 	}
 	st.PhonesEnabled, st.SerialEnabled, st.BrowsersEnabled = s.switches.phones, s.switches.serial, s.switches.browsers
 	st.Enabled = st.PhonesEnabled || st.SerialEnabled
+	st.ShellsEnabled = s.switches.kind(ShellKind)
+	if st.Shells != nil && st.Shells.Account != s.switches.account {
+		now := *st.Shells
+		now.Account = s.switches.account
+		st.Shells = &now
+	}
 	tunnel := s.on.Err() == nil
 	if !tunnel {
 		st.Connection, st.Error = Disabled, nil
@@ -267,6 +281,7 @@ func (s *shared) settle() {
 		d := &st.Devices[i]
 		attached[d.LocalID] = true
 		d.Enabled = s.switches.device(d.LocalID) && (kindOf(d.LocalID) != BrowserKind || s.switches.browsers)
+		d.Recipients = s.switches.shellUsers[d.LocalID]
 		sharing := s.switches.shares(d.LocalID)
 		if !tunnel || !sharing {
 			d.DeviceID, d.Lease, d.tunneled = nil, nil, false

@@ -47,7 +47,7 @@ var MainCommands = []string{"sudo_approval_summary", "sudo_approval_open", "sudo
 // ReviewCommands are for the approval window only, with InvokeReview.
 var ReviewCommands = []string{"sudo_approval_state", "sudo_approval_request", "sudo_approval_show", "sudo_approval_answer",
 	"sudo_approval_dismiss_notice", "sudo_approval_close", "sudo_approval_show_device", "sudo_approval_show_jobs",
-	"sudo_approval_load_jobs", "sudo_approval_job_off"}
+	"sudo_approval_load_jobs", "sudo_approval_job_off", "sudo_approval_output"}
 
 var (
 	errReviewOnly  = errors.New("only the approval window can do this")
@@ -305,7 +305,7 @@ func (s *Service) InvokeMain(_ context.Context, command string, args json.RawMes
 }
 
 // InvokeReview answers the approval window's page. Nothing else may reach it.
-func (s *Service) InvokeReview(_ context.Context, command string, args json.RawMessage) (any, error) {
+func (s *Service) InvokeReview(ctx context.Context, command string, args json.RawMessage) (any, error) {
 	if !slices.Contains(ReviewCommands, command) {
 		return nil, errUnknown
 	}
@@ -316,6 +316,9 @@ func (s *Service) InvokeReview(_ context.Context, command string, args json.RawM
 		ID      *string `json:"id"`
 		Approve *bool   `json:"approve"`
 		Job     *jobOff `json:"job"`
+		// Of the output.
+		Stream *string `json:"stream"`
+		Offset *uint64 `json:"offset"`
 	}
 	if !arguments(args, &a) {
 		return nil, errArguments
@@ -358,6 +361,15 @@ func (s *Service) InvokeReview(_ context.Context, command string, args json.RawM
 				return nil, errArguments
 			}
 			return nil, s.hub.tryAnswer(*a.ID, *a.Approve, false)
+		case "sudo_approval_output":
+			if a.Stream == nil || a.Offset == nil {
+				return nil, errArguments
+			}
+			part, err := s.hub.readOutput(ctx, *a.ID, *a.Stream, *a.Offset)
+			if err != nil {
+				return nil, err
+			}
+			return part, nil
 		case "sudo_approval_dismiss_notice":
 			s.hub.change(func(st *approvals) []effect { return st.dismissNotice(*a.ID) })
 		}
