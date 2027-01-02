@@ -29,7 +29,9 @@ depends=('webkit2gtk-4.1' 'gtk3' 'libsoup3' 'glib2' 'cairo' 'pango'
 optdepends=('xdg-utils: open sign-in in the default browser'
             'libnotify: desktop notification daemon client'
             'sudo: approve the root commands of agents from the desktop')
-makedepends=('go' 'nodejs' 'pnpm' 'pkg-config')
+# go: the version in go/scope/go.mod (check:aur-go-version), with the epoch of Arch's
+# package. GOTOOLCHAIN=local below can't fetch a newer one.
+makedepends=('go>=2:1.27.5' 'nodejs' 'pnpm' 'pkg-config')
 # makepkg's default lto option adds -flto=auto to CFLAGS, which breaks the C code
 # in Go packages.
 options=('!lto')

@@ -42,6 +42,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      - name: Check that the AUR package asks for the Go version in go.mod
+        run: bash .mise/tasks/check/aur-go-version
       - name: Compare aur/srcinfo.sh with makepkg output
         run: bash .mise/tasks/test-aur-srcinfo
       - name: Check that aur/publish.sh never downgrades AUR
