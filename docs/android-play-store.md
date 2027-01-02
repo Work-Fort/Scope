@@ -179,7 +179,9 @@ other build has it.
 ## Foreground services
 
 Play Console > App content > Foreground service permissions. Each type needs a
-description, the effect of an interruption, and a link to a video.
+description, the effect of an interruption, and a link to a video. The app declares one type,
+`remoteMessaging`. Downloads have no service of their own: Android's `DownloadManager` saves them,
+so Play doesn't ask about `dataSync`.
 
 ### `remoteMessaging`: `SharkfinNotificationService`
 
@@ -190,38 +192,29 @@ description, the effect of an interruption, and a link to a video.
   mentions and approval requests, and shows them as notifications, if that server doesn't
   use the push service. A permanent notification shows the connection. Where the server
   uses the push service for chat and approval requests, push messages wake the app and this
-  service doesn't run in the background."
+  service doesn't run in the background, unless the user turns on Direct notifications in
+  Settings > Notifications. That privacy option keeps notifications away from Google's push
+  service and the WorkFort push relay, so the app receives them over this connection instead."
 - **If deferred or interrupted:** "Messages and urgent approval requests arrive late or
   not at all until the user opens the app."
-- **Video:** with a fort that doesn't use the push relay, or the service isn't there.
-  1. Open the app, sign in, and allow notifications.
+- **Video:** turn on **Settings > Notifications > Direct notifications** first, or use a fort
+  without the push relay. Otherwise the service isn't there. The approved clip shows:
+  1. Open the app, signed in, with notifications allowed.
   2. Pull down the notification shade: the connection notification is there.
-  3. Go to the home screen and lock the phone.
-  4. From a second device, send the reviewer account a direct message.
+  3. Go to the home screen.
+  4. From a second device, mention the signed-in user. Don't open the message anywhere else: the
+     phone waits 45 seconds and stays quiet if it was read. The wait may be cut if the clip says so.
   5. Show the notification arriving, and tap it to open the conversation.
-  6. Sign out: the connection notification goes away.
+  6. Turn Direct notifications off: the connection notification goes away.
+
+The clip is for the reviewers only. Enter its link in this declaration and never as the store listing's
+preview video. Keep a new one under a minute, with sample data only, and upload it as an unlisted
+video that opens without signing in.
 
 > **Risk:** Play describes this type as continuing text messaging between a user's
 > devices, which is narrower than what the service does. If the review refuses it, the
 > alternatives are the `specialUse` type with a written reason, or no service in Play builds: chat
 > messages and approval requests would still come through [push](#push), but only from forts that use the relay.
-
-### `dataSync`: `MediaDownloadService`
-
-- **Use case:** Network transfer: Upload or download.
-- **Description:** "The user taps a file in a conversation to save it. The service keeps
-  the download running when the user leaves the app, and shows its progress with a
-  Cancel button. It stops when the last download ends."
-- **If deferred or interrupted:** "The file isn't saved, and the user must start the
-  download again."
-- **Video:**
-  1. Open a conversation with a large attachment (100 MB or more).
-  2. Tap to download it.
-  3. Go to the home screen and show the progress notification.
-  4. Wait for "Saved to Downloads", and tap the notification to open the file.
-
-Keep each clip under a minute, record the Play build, and upload it as an unlisted
-video that opens without signing in.
 
 ## Data safety
 
@@ -271,12 +264,13 @@ Play Console > App content > App access: choose "All or some functionality is
 restricted" and add:
 
 - **Name:** WorkFort sign-in
-- **Username and password:** the reviewer test login. Enter them only in Play Console,
+- **Username:** `play-reviewer@demo.wfort.cc`
+- **Password:** in Vaultwarden, `Google Play` > `Reviewer Password`. Enter it only in Play Console,
   never in this repository.
 - **Instructions:**
 
   > 1. Open the WorkFort application.
-  > 2. In "Fort Address", enter https://fort.kazatronics.com and tap "Sign In".
+  > 2. In "Fort Address", enter https://demo.wfort.cc and tap "Sign In".
   > 3. The browser opens. Sign in with the username and password above.
   > 4. The browser returns you to the app. If it doesn't, copy the address from the
   >    browser and paste it into the app.
@@ -286,7 +280,7 @@ The reviewer account must:
 
 - work from any country, without a second factor, a VPN or an expiry date
 - have no administrator rights, and see only sample data
-- have a conversation with a large attachment, for the download service
+- have a conversation with a large attachment, to try a download
 
 Test the login on a phone that has never had the app before each submission.
 
@@ -343,6 +337,9 @@ listing must not mix them up:
 
 ## Before submitting
 
+Turn on **Managed publishing** in Play Console > Publishing overview. Approved changes then wait there until
+somebody publishes them, so the review can finish before the launch.
+
 Each of these must be checked on the build that goes to Play. None is covered by the
 automated tests.
 
@@ -379,7 +376,7 @@ automated tests.
 - [ ] Account deletion address: https://workfort.app/account/delete
 - [ ] Support email address
 - [ ] Category, content rating questionnaire, target audience, and ads declaration ("no ads")
-- [ ] Foreground service declarations with both videos
+- [ ] Foreground service declaration (`remoteMessaging`) with its video
 - [ ] Data safety form
 - [ ] Reviewer login
 - [ ] Everything under [Before submitting](#before-submitting)
