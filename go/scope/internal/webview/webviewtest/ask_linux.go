@@ -76,6 +76,27 @@ static void touch(GtkWidget *view, GdkEventType type, int finger, double x, doub
 	gtk_widget_event(view, event);
 	gdk_event_free(event);
 }
+
+static void scroll(GtkWidget *view, double x, double y, double dx, double dy, int ctrl) {
+	GdkEvent *event = gdk_event_new(GDK_SCROLL);
+	GdkDevice *pointer = gdk_seat_get_pointer(gdk_display_get_default_seat(gtk_widget_get_display(view)));
+	int left, top;
+	event->scroll.window = g_object_ref(gtk_widget_get_window(view));
+	gdk_window_get_origin(event->scroll.window, &left, &top);
+	event->scroll.time = g_get_monotonic_time() / 1000;
+	event->scroll.x = x;
+	event->scroll.y = y;
+	event->scroll.x_root = left + x;
+	event->scroll.y_root = top + y;
+	event->scroll.state = ctrl ? GDK_CONTROL_MASK : 0;
+	event->scroll.direction = GDK_SCROLL_SMOOTH;
+	event->scroll.delta_x = dx;
+	event->scroll.delta_y = dy;
+	gdk_event_set_device(event, pointer);
+	gdk_event_set_source_device(event, pointer);
+	gtk_widget_event(view, event);
+	gdk_event_free(event);
+}
 */
 import "C"
 
@@ -129,4 +150,19 @@ const (
 // Call it on the main thread.
 func Touch(view unsafe.Pointer, step, finger int, x, y float64) {
 	C.touch((*C.GtkWidget)(view), C.GdkEventType(step), C.int(finger), C.double(x), C.double(y))
+}
+
+// Scroll gives a WebKitWebView one step of a mouse wheel as GTK does, with the Ctrl key
+// held or not. Call it on the main thread.
+func Scroll(view unsafe.Pointer, x, y, dx, dy float64, ctrl bool) {
+	var held C.int
+	if ctrl {
+		held = 1
+	}
+	C.scroll((*C.GtkWidget)(view), C.double(x), C.double(y), C.double(dx), C.double(dy), held)
+}
+
+// Zoom is how much a WebKitWebView magnifies its page. Call it on the main thread.
+func Zoom(view unsafe.Pointer) float64 {
+	return float64(C.webkit_web_view_get_zoom_level((*C.WebKitWebView)(view)))
 }

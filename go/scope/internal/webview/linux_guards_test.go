@@ -15,6 +15,8 @@ import (
 	"testing"
 	"testing/fstest"
 	"time"
+
+	"github.com/Work-Fort/Scope/go/scope/internal/webview/webviewtest"
 )
 
 func TestVideoEnv(t *testing.T) {
@@ -133,12 +135,7 @@ func webProcesses() (pids []string) {
 // A page whose process was killed is back in a new one, signed in as before.
 func TestACrashedPageComesBack(t *testing.T) {
 	r := openApproval(t) // a page that reports
-	for _, pid := range webProcesses() {
-		n, _ := strconv.Atoi(pid)
-		if err := syscall.Kill(n, syscall.SIGKILL); err != nil {
-			t.Fatal(err)
-		}
-	}
+	kill(t)
 	r.loaded(t, r.window)
 	if got := r.ask(t, r.window, "return 1+1"); got != "2" {
 		t.Error(got)
@@ -147,6 +144,155 @@ func TestACrashedPageComesBack(t *testing.T) {
 	r.window.eval("for (;;);")
 	r.window.Reload()
 	r.loaded(t, r.window)
+}
+
+func TestRoutesHaveNoSecrets(t *testing.T) {
+	for address, want := range map[string]string{
+		origin: "", origin + "/": "/",
+		origin + "/forts/a/chat?channel=x&token=s#k":                         "/forts/a/chat",
+		"http://user:pw@host/x":                                              "/x",
+		origin + "/items/wi_4db265dd/01234567-89ab-cdef-0123-456789abcdef/b": "/items/wi_4db265dd/01234567-89ab-cdef-0123-456789abcdef/b",
+		origin + "/invite/0123456789abcdef0123456789abcdef":                  "/invite/...",
+		origin + "/a%0Ab": "/a%0Ab",
+		"about:blank":     "?", "data:text/html,secret": "?", "http://[": "?",
+	} {
+		if got := route(address); got != want {
+			t.Errorf("%q: %q, want %q", address, got, want)
+		}
+	}
+}
+
+// A load that a crash cut off is over, and the next one counts anew.
+func TestACrashResetsTheLoad(t *testing.T) {
+	l := keepLog(t)
+	w := &Window{}
+	p := &w.native.page
+	w.movedTo(origin + "/a?token=s")
+	w.movedTo(origin + "/a?token=t")
+	w.loading(loadStarted, 0)
+	w.loadFailed("WebKitNetworkError", 7)
+	p.reloads.after(crashed, time.Now())
+	p.crashed()
+	if p.failed || p.again || !p.started.IsZero() || len(p.reloads) != 1 || p.route != "/a" {
+		t.Errorf("%+v", p)
+	}
+	w.movedTo("")              // WebKit forgets the address
+	w.loading(loadFinished, 0) // the end of the old load
+	p.again = true
+	w.loading(loadStarted, 0)
+	w.loading(loadFinished, 200)
+	if p.again || !p.started.IsZero() {
+		t.Errorf("%+v", p)
+	}
+	w.loading(loadStarted, 0)
+	w.loading(loadFinished, 403)
+	got := l.String()
+	for want, n := range map[string]int{"window shows": 1, "not loaded": 1, "window loaded\"": 1, "after_crash=true": 1, "loaded an error": 1, "status=403": 1, "token": 0, "wf-0123": 0} {
+		if strings.Count(got, want) != n {
+			t.Errorf("%d times %q in %s, want %d", strings.Count(got, want), want, got, n)
+		}
+	}
+}
+
+// kill ends the processes of all pages, as a crash does.
+func kill(t *testing.T) {
+	t.Helper()
+	for _, pid := range webProcesses() {
+		n, _ := strconv.Atoi(pid)
+		if err := syscall.Kill(n, syscall.SIGKILL); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// A page that crashed while it asked the user something can ask again when it is back.
+func TestACrashTakesItsQuestionsBack(t *testing.T) {
+	l := keepLog(t)
+	a := launch(t, filepath.Join(t.TempDir(), "scope.db"), nil)
+	asking := func(want bool) {
+		t.Helper()
+		for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+			got := false
+			onMain(t, func() { got = webviewtest.Asking() })
+			if got == want {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("a question on the screen: %v", got)
+			}
+		}
+	}
+	before := cameraAnswer
+	onMain(t, func() { cameraAnswer = cameraUnasked; webviewtest.PretendDevices(a.window.handle()) })
+	defer onMain(t, func() { cameraAnswer = before })
+	const ask = "navigator.mediaDevices.getUserMedia({video: true}).catch(() => {}); return 'asked'"
+	picks := make(chan int, 2)
+	pick := func() { PickFiles("Choose", func(paths []string, err error) { picks <- len(paths) }) }
+	for range 2 {
+		a.want("the question", ask, "asked")
+		asking(true)
+		pick()
+		onMain(t, func() {})
+		if len(picks) != 0 {
+			t.Fatal("the dialog didn't stay")
+		}
+		kill(t)
+		a.loaded(t, a.window)
+		asking(false)
+		select {
+		case n := <-picks:
+			if n != 0 {
+				t.Errorf("%d files", n)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("the files are still being chosen")
+		}
+		onMain(t, func() {
+			if cameraAnswer != cameraUnasked {
+				t.Error("the crash answered for the user")
+			}
+			webviewtest.PretendDevices(a.window.handle())
+		})
+	}
+	a.want("the page is alive", "return 'yes'", "yes")
+	if got := l.String(); !strings.Contains(got, "attempt=2 of=3") || !strings.Contains(got, "after_crash=true") {
+		t.Error(got)
+	}
+}
+
+// A page that hangs gives no sign of life, unlike the main thread. One without a process
+// does: that is reported already.
+func TestPing(t *testing.T) {
+	r := openApproval(t)
+	ping := func() (sent, answered chan bool) {
+		sent, answered = make(chan bool, 1), make(chan bool, 1)
+		r.window.Ping(func() { sent <- true }, func() { answered <- true })
+		<-sent
+		return sent, answered
+	}
+	soon := func(c chan bool) {
+		t.Helper()
+		select {
+		case <-c:
+		case <-time.After(10 * time.Second):
+			t.Fatal("no answer")
+		}
+	}
+	_, alive := ping()
+	soon(alive)
+	r.window.eval("for (;;);")
+	_, hangs := ping()
+	select {
+	case <-hangs:
+		t.Error("a page that hangs answered")
+	case <-time.After(500 * time.Millisecond):
+	}
+	onMain(t, func() {})
+	kill(t)
+	soon(hangs)
+	r.loaded(t, r.window)
+	_, back := ping()
+	soon(back)
 }
 
 func TestExtensionsAreWritten(t *testing.T) {

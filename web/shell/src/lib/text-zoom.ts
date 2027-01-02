@@ -5,6 +5,7 @@ import {
   snapTextScale,
   textScale,
 } from '../stores/theme';
+import { isDesktopApp } from './mobile';
 
 let installed = false;
 
@@ -12,6 +13,10 @@ const MIN_START_DIST_PX = 16;
 const DEADZONE_PX = 20;
 const STEP_PX = 28;
 const RESIDUAL_GUARD_MS = 400;
+/** Less than one notch of a mouse wheel in any engine: WebKitGTK's is the smallest, 54. */
+const WHEEL_STEP_PX = 50;
+/** A wheel turn is over, and its text size saved, after this much quiet. */
+const WHEEL_QUIET_MS = 400;
 
 /** The shell's top bar. A pinch that touches it must never zoom the viewport. */
 const TOP_BAR = '.shell-nav, void-nav-bar';
@@ -54,6 +59,38 @@ function disablesPinchZoom(path: EventTarget[]): boolean {
       node instanceof Element &&
       !isTopBar(node) &&
       !allowsPinchZoom(getComputedStyle(node).getPropertyValue('touch-action')),
+  );
+}
+
+/**
+ * Ctrl+wheel in the desktop app steps the text size, one step for a notch at most.
+ * WebKitGTK has no zoom of its own for it and would scroll the page, in both
+ * directions. In a browser the browser's own zoom does this. An element with its own
+ * zoom prevents the event, and keeps it.
+ */
+function installWheelTextZoom(): void {
+  let turned = 0;
+  let quiet: number | undefined;
+
+  window.addEventListener(
+    'wheel',
+    (e: WheelEvent) => {
+      if (!e.ctrlKey || e.defaultPrevented || !isDesktopApp()) return;
+      e.preventDefault();
+      if (e.deltaY === 0) return;
+      if (turned * e.deltaY < 0) turned = 0;
+      turned += e.deltaMode === WheelEvent.DOM_DELTA_PIXEL ? e.deltaY : Math.sign(e.deltaY) * WHEEL_STEP_PX;
+      if (Math.abs(turned) >= WHEEL_STEP_PX) {
+        applyTextScale(snapTextScale(textScale() - Math.sign(turned) * TEXT_SCALE_STEP), false, true);
+        turned = 0;
+      }
+      window.clearTimeout(quiet);
+      quiet = window.setTimeout(() => {
+        turned = 0;
+        applyTextScale(textScale());
+      }, WHEEL_QUIET_MS);
+    },
+    { passive: false },
   );
 }
 
@@ -212,6 +249,8 @@ export function installPinchTextZoom(): void {
 
   window.addEventListener('touchend', endPinch, { passive: true });
   window.addEventListener('touchcancel', endPinch, { passive: true });
+
+  installWheelTextZoom(); // before the listener below, which prevents the top bar's
 
   // Safari's own pinch events, and the ctrl+wheel that a touchpad pinch becomes elsewhere.
   const keepTopBarUnzoomed = (e: Event) => {

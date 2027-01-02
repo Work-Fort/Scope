@@ -45,6 +45,7 @@ func (a *app) startSudo() {
 	if old != nil {
 		a.review.close() // it shows a request of the earlier fort
 		old.Close()
+		slog.Info("WorkFort shows another fort", "fort", fort)
 	}
 	a.following.fort = fort
 	a.sudo.Store(sudoapproval.Start(a.ctx, sudoapproval.Options{Flow: a.host.Port(fort), FortName: func() string { return a.host.Label(a.ctx, fort) },

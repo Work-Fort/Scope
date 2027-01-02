@@ -186,3 +186,37 @@ func TestAPinchDoesNotMagnifyThePage(t *testing.T) {
 		t.Errorf("the pinch made %s clicks", got)
 	}
 }
+
+// WebKitGTK has no zoom of its own for Ctrl and the wheel: the page gets the events, and
+// can keep them from scrolling it. The shell steps its text size with them (text-zoom.ts).
+func TestCtrlAndTheWheelAreThePages(t *testing.T) {
+	r := openApproval(t)
+	r.ask(t, r.window, "window.turned = 0; addEventListener('wheel', e => { if (e.ctrlKey) { e.preventDefault(); turned++ } }, {passive: false});"+
+		"document.body.style.cssText = 'width: 3000px; height: 3000px'")
+	turn := func(dx, dy float64, ctrl bool, until string) string {
+		t.Helper()
+		for range 5 {
+			onMain(t, func() { webviewtest.Scroll(r.window.handle(), 100, 100, dx, dy, ctrl) })
+			time.Sleep(30 * time.Millisecond)
+		}
+		return r.ask(t, r.window, "for (let i = 0; i < 100 && !("+until+"); i++) await new Promise(r => setTimeout(r, 20));"+
+			"await new Promise(r => setTimeout(r, 200)); return [scrollX > 0, scrollY > 0, visualViewport.scale].join(' ')")
+	}
+	for _, d := range []float64{1, -1} {
+		if got := turn(0, d, true, "turned > 0"); got != "false false 1" {
+			t.Errorf("Ctrl and the wheel: %s", got)
+		}
+	}
+	zoom := 0.0
+	onMain(t, func() { zoom = webviewtest.Zoom(r.window.handle()) })
+	if zoom != 1 {
+		t.Errorf("WebKit magnifies the page %v times", zoom)
+	}
+	// Scrolling to both sides goes on working after it.
+	if got := turn(1, 0, false, "scrollX > 0"); got != "true false 1" {
+		t.Errorf("to the right: %s", got)
+	}
+	if got := turn(-1, 0, false, "scrollX === 0"); got != "false false 1" {
+		t.Errorf("back: %s", got)
+	}
+}

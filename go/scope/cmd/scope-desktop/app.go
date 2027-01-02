@@ -51,10 +51,11 @@ type invoke = func(ctx context.Context, command string, args json.RawMessage) (a
 
 // app holds the parts together. They know each other only through their options.
 type app struct {
-	at      places
-	web     fs.FS
-	logFile string
-	cycle   string // the system's clock format
+	at     places
+	web    fs.FS
+	log    *desktop.Log    // nil without a file
+	ending *desktop.Ending // nil in tests
+	cycle  string          // the system's clock format
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -136,12 +137,16 @@ func (a *app) start(launch *update.Launch) error {
 				w.Attention(on)
 			}
 		}})
+	logFile := ""
+	if a.log != nil {
+		logFile = a.log.Path()
+	}
 	var tray desktop.Bridge // nil: the menu has no phones
 	if hasDeviceBridge {
 		tray = phones{a}
 	}
-	a.desk = desktop.New(desktop.Options{ConfigDir: a.at.config, DataDir: a.at.data, LogFile: a.logFile, Args: os.Args[1:],
-		Window: mainWindow{a}, Emit: a.emit, Quit: webview.Quit, Bridge: tray,
+	a.desk = desktop.New(desktop.Options{ConfigDir: a.at.config, DataDir: a.at.data, LogFile: logFile, Args: os.Args[1:],
+		Window: mainWindow{a}, Emit: a.emit, Quit: a.quit, Bridge: tray,
 		Forts:       func() []string { names, _ := a.host.Labels(a.ctx); return names },
 		Restart:     func() error { return a.updates.Restart() },
 		CheckBinary: func() { a.updates.CheckBinary() },
@@ -149,7 +154,7 @@ func (a *app) start(launch *update.Launch) error {
 	})
 	a.updates = update.New(update.Options{ConfigDir: a.at.config, Version: version, Launch: launch, Emit: a.emit,
 		UpdateEntry: a.desk.SetUpdate, RestartEntry: a.desk.SetRestart,
-		Visible: func() bool { return mainWindow{a}.Visible() }, Quit: webview.Quit})
+		Visible: func() bool { return mainWindow{a}.Visible() }, Quit: a.quit})
 
 	a.route([]string{"get_host_time_zone"}, func(context.Context, string, json.RawMessage) (any, error) { return clock.ReadZone(), nil })
 	a.route([]string{"local_pick_directory"}, pickFolder)
@@ -337,7 +342,7 @@ func (a *app) open() error {
 	o := webview.Options{Title: a.title(), Page: a.host.Bootstrap(), HourCycle: a.cycle, Camera: true, Hidden: a.desk.StartHidden(),
 		MinWidth: desktop.MinWidth, MinHeight: desktop.MinHeight, Width: desktop.DefaultWidth, Height: desktop.DefaultHeight,
 		CloseRequested: func() bool { a.savePlace(); return a.desk.OnCloseRequested() },
-		Focused:        a.updates.CheckBinary, Moved: a.moved, Closed: webview.Quit}
+		Focused:        a.updates.CheckBinary, Moved: a.moved, Closed: a.quit}
 	last := desktop.LoadWindowState(a.at.config, nil)
 	a.place = webview.Geometry{Width: last.Width, Height: last.Height, Maximized: last.Maximized}
 	if last.X != nil && last.Y != nil {
@@ -367,8 +372,44 @@ func (a *app) open() error {
 		}
 	}
 	a.work.Go(a.watchClock)
+	a.work.Go(func() {
+		desktop.Heartbeat(a.ctx, "main thread", func(sent, answered func()) { sent(); webview.Do(func() { answered() }) }, a.log.Trace)
+	})
+	a.work.Go(func() { desktop.Heartbeat(a.ctx, "page", w.Ping, a.log.Trace) })
 	a.startSudo()
 	return nil
+}
+
+// quit ends the main loop, after which run calls stop. From any goroutine.
+func (a *app) quit() {
+	a.ending.Begin()
+	webview.Quit()
+}
+
+// giveUp ends the process when its own end hangs, or at once for a second SIGTERM.
+func (a *app) giveUp(forced bool) {
+	if !forced && a.updates.Restarting() {
+		closed := make(chan struct{})
+		go func() { a.instance.Close(); close(closed) }()
+		select {
+		case <-closed:
+		case <-time.After(time.Second):
+		}
+		if err := a.updates.Relaunch(); err != nil { // on Linux it returns only then
+			slog.Error("WorkFort can't restart", "error", err)
+			os.Exit(1)
+		}
+	}
+	// The user wanted this end: a failure would have systemd start WorkFort again.
+	os.Exit(0)
+}
+
+// trace writes down where the end of WorkFort hangs.
+func (a *app) trace(why string) {
+	a.log.Trace(why)
+	if err := desktop.TraceCrash(a.at.logs, why); err != nil {
+		slog.Warn("no trace in the log of crashes", "error", err)
+	}
 }
 
 // moved keeps the size to go back to while the window is maximized.
@@ -390,33 +431,40 @@ func (a *app) savePlace() {
 // stop ends every part, on the main thread after its loop. Streams of phones are cut
 // and unfinished downloads removed before it returns.
 func (a *app) stop() {
+	phase := a.ending.Phase
 	if a.window.Load() != nil {
-		a.savePlace()
+		phase("window place", a.savePlace)
 	}
 	a.window.Store(nil)
 	a.cancel()
-	a.following.Lock() // after a change of forts that is going on
-	a.sudo.Load().Close()
-	a.following.Unlock()
-	a.downloads.Close()
-	a.toasts.Close()
-	a.work.Wait()
+	phase("sudo approvals", func() {
+		a.following.Lock() // after a change of forts that is going on
+		defer a.following.Unlock()
+		a.sudo.Load().Close()
+	})
+	phase("downloads", a.downloads.Close)
+	phase("notifications", a.toasts.Close)
+	phase("background work", a.work.Wait)
 	if a.browsers != nil {
-		a.browsers.close()
+		phase("browsers", a.browsers.close)
 	}
-	a.desk.StopTray()
+	phase("tray icon", a.desk.StopTray)
 	if !a.updates.Restarting() { // else WorkFort is back in a moment
-		a.local.OnExit()
+		a.ending.LongPhase("Local WorkFort", local.QuitTimeout+2*time.Second, a.local.OnExit)
 	}
-	a.review.end()
-	a.newBrowser.end()
-	a.printers.end()
-	a.shells.end()
-	a.request.end()
-	a.fileShare.end()
-	if err := a.host.Close(); err != nil {
-		slog.Warn("closing", "error", err)
-	}
+	phase("windows", func() {
+		a.review.end()
+		a.newBrowser.end()
+		a.printers.end()
+		a.shells.end()
+		a.request.end()
+		a.fileShare.end()
+	})
+	phase("host", func() {
+		if err := a.host.Close(); err != nil {
+			slog.Warn("closing", "error", err)
+		}
+	})
 }
 
 func (a *app) watchClock() {

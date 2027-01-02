@@ -2,6 +2,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { applyTextScale, textScale } from '../stores/theme';
 import { installPinchTextZoom } from './text-zoom';
 
+const host = vi.hoisted(() => ({ desktop: false }));
+vi.mock('./mobile', async (original) => ({
+  ...(await original<typeof import('./mobile')>()),
+  isDesktopApp: () => host.desktop,
+}));
+
 interface Finger {
   identifier: number;
   target: EventTarget;
@@ -251,5 +257,72 @@ describe('pinch on the top bar', () => {
     expect(send(icon, 'wheel', true)).toBe(true);
     expect(send(icon, 'wheel')).toBe(false);
     expect(send(content, 'wheel', true)).toBe(false);
+  });
+});
+
+describe('ctrl+wheel in the desktop app', () => {
+  const wheel = (el: Element, deltaY: number, init: WheelEventInit = {}) => {
+    const event = new WheelEvent('wheel', { bubbles: true, cancelable: true, composed: true, ctrlKey: true, deltaY, ...init });
+    // jsdom drops the keys of a WheelEvent in some versions.
+    if (event.ctrlKey !== (init.ctrlKey ?? true)) Object.defineProperty(event, 'ctrlKey', { value: init.ctrlKey ?? true });
+    el.dispatchEvent(event);
+    return event.defaultPrevented;
+  };
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    host.desktop = true;
+  });
+  afterEach(() => {
+    vi.runAllTimers();
+    vi.useRealTimers();
+    host.desktop = false;
+  });
+
+  it('steps the text size once for each notch, and never scrolls', () => {
+    const el = box('');
+    expect(wheel(el, -54)).toBe(true); // WebKitGTK
+    expect(textScale()).toBeCloseTo(1.05);
+    expect(wheel(el, -120)).toBe(true); // Chromium
+    expect(textScale()).toBeCloseTo(1.1);
+    wheel(el, 3, { deltaMode: WheelEvent.DOM_DELTA_LINE });
+    expect(textScale()).toBeCloseTo(1.05);
+    for (let i = 0; i < 40; i++) expect(wheel(el, 54)).toBe(true);
+    expect(textScale()).toBeCloseTo(0.8);
+    expect(wheel(el, 0, { deltaX: 54 })).toBe(true); // sideways
+    expect(textScale()).toBeCloseTo(0.8);
+  });
+
+  it('adds up the small steps of a touchpad', () => {
+    const el = box('');
+    for (let i = 0; i < 4; i++) wheel(el, -10);
+    expect(textScale()).toBe(1);
+    wheel(el, -10);
+    expect(textScale()).toBeCloseTo(1.05);
+  });
+
+  it('saves the size when the wheel rests', () => {
+    const saved = () => localStorage.getItem('wf-text-scale');
+    wheel(box(''), -54);
+    expect(saved()).toBeNull();
+    vi.advanceTimersByTime(400);
+    expect(saved()).toBe('1.05');
+  });
+
+  it('works on the top bar too', () => {
+    const bar = box('');
+    bar.className = 'shell-nav';
+    expect(wheel(bar, -54)).toBe(true);
+    expect(textScale()).toBeCloseTo(1.05);
+  });
+
+  it('leaves everything else alone', () => {
+    expect(wheel(box(''), -54, { ctrlKey: false })).toBe(false);
+    const own = box('');
+    own.addEventListener('wheel', (e) => e.preventDefault());
+    wheel(own, -54);
+    host.desktop = false;
+    expect(wheel(box(''), -54)).toBe(false);
+    expect(textScale()).toBe(1);
   });
 });

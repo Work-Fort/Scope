@@ -29,13 +29,15 @@ var (
 )
 
 // Do runs f on the main thread, later.
-func Do(f func()) {
+func Do(f func()) { post(keep(f)) }
+
+// keep has runPosted call f, once.
+func keep(f func()) (id uintptr) {
 	mu.Lock()
+	defer mu.Unlock()
 	last++
-	id := last
-	posted[id] = f
-	mu.Unlock()
-	post(id)
+	posted[last] = f
+	return last
 }
 
 func runPosted(id uintptr) {
@@ -124,6 +126,13 @@ func (w *Window) Status() Status {
 	case <-time.After(2 * time.Second):
 		return Status{}
 	}
+}
+
+// Ping asks the page for a sign of life. sent is called on the main thread when the
+// question goes to the page, and answered when that ran it or has no process. Elsewhere
+// than on Linux the main thread answers for the page.
+func (w *Window) Ping(sent, answered func()) {
+	w.do(func() { sent(); w.ping(answered) })
 }
 
 func focused(id uintptr) {

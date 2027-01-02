@@ -30,7 +30,7 @@ import (
 const (
 	engineInfoTimeout = 5 * time.Second
 	channelTimeout    = 10 * time.Second
-	quitTimeout       = 60 * time.Second
+	QuitTimeout       = 60 * time.Second
 	// maxChannel bounds the update channel document.
 	maxChannel = 1 << 20
 )
@@ -669,8 +669,8 @@ func (s *Service) recreateKeepers(ctx context.Context) {
 	}
 }
 
-// OnExit stops the containers, only if the user asked for that. It takes up to a
-// minute; call it when the app quits, before the process ends.
+// OnExit stops the containers, only if the user asked for that. It takes up to
+// QuitTimeout; call it when the app quits, before the process ends.
 func (s *Service) OnExit() {
 	policy, err := s.opts.Paths.QuitPolicyGet()
 	if err != nil || !policy.StopOnQuit {
@@ -684,7 +684,7 @@ func (s *Service) OnExit() {
 	if err != nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), quitTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), QuitTimeout)
 	defer cancel()
 	if err := o.stop(ctx); err != nil {
 		slog.Warn("stopping Local WorkFort on quit", "error", err)
