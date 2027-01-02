@@ -4,8 +4,10 @@
  *
  * The catalog is fetched by the browser itself (never through `scope-server`,
  * which so has no SSRF surface) and is untrusted: {@link parseCatalog} checks
- * every field strictly and drops app entries that break the contract.
+ * every field strictly and drops entries that break the contract.
  */
+import type { CatalogSecurityScan } from '@workfort/proto';
+import { parseSecurityScan } from './security-check';
 
 /**
  * Default catalog, published alongside the WorkFort documentation. Only for a
@@ -91,10 +93,50 @@ export interface CatalogApp {
   container: CatalogContainer;
 }
 
+/** A picture that the catalog stores for a workflow. */
+export interface CatalogPreviewAsset {
+  digest: string;
+  media_type: string;
+  alt: string;
+  url: string;
+}
+
+/**
+ * A published workflow (`workfort.armory.v1.CatalogWorkflow`), which Flow imports
+ * as a template. What it does is only in its bundle (`workflow-bundle.ts`).
+ */
+export interface CatalogWorkflow {
+  id: string;
+  name: string;
+  label: string;
+  version: string;
+  tagline: string;
+  description: string;
+  category: string;
+  tags?: string[];
+  author: CatalogAuthor;
+  license: string;
+  repo_url?: string;
+  docs_url?: string;
+  icon_url?: string;
+  min_flow_version?: string;
+  /** SHA-256 of the exact bytes of the bundle, `sha256:...`, and their number. */
+  bundle_digest: string;
+  bundle_size_bytes: number;
+  /** An absolute https URL, or a path on the catalog's host. */
+  bundle_url: string;
+  preview_assets?: CatalogPreviewAsset[];
+  /** Exactly which entry this is, `sha256:...`: an import is bound to it. */
+  entry_digest: string;
+  /** The security check of this version. Missing means that there was none, never that it passed. */
+  security_scan?: CatalogSecurityScan;
+}
+
 export interface Catalog {
   schema_version: 1;
   updated_at: string;
   apps: CatalogApp[];
+  workflows: CatalogWorkflow[];
 }
 
 export interface ParsedCatalog {
@@ -103,6 +145,8 @@ export interface ParsedCatalog {
   warnings: string[];
   /** What the left-out entries call themselves: they are listed, only unusable. */
   skipped: { id?: string; name?: string }[];
+  /** As `warnings`, for the workflows: a broken workflow says nothing about the apps. */
+  workflowWarnings: string[];
 }
 
 /**
@@ -370,6 +414,127 @@ function parseApp(raw: unknown, path: string): CatalogApp {
   return app;
 }
 
+const DIGEST = /^sha256:[0-9a-f]{64}$/;
+
+/** Characters that hide or reorder text. An emoji's variation selector is none. */
+export const HIDDEN_TEXT = /(?!\uFE0F)[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/u;
+
+/** The most bytes that a workflow's bundle can have. */
+export const BUNDLE_MAX_BYTES = 512 * 1024;
+const PREVIEW_ASSETS_MAX = 8;
+
+function digest(o: Obj, key: string, path: string): string {
+  const v = str(o, key, path);
+  if (!DIGEST.test(v)) throw new Invalid(`${path}.${key} must be "sha256:" and 64 lowercase hex characters`);
+  return v;
+}
+
+/** An https URL, or a path on the catalog's host; without a user, query or fragment. */
+function fileUrl(o: Obj, key: string, path: string): string {
+  const v = str(o, key, path);
+  const plain = !/[\s\\?#]/.test(v) && (/^\/(?!\/)/.test(v) || (/^https:\/\/[^/]/.test(v) && URL.canParse(v)));
+  const { username, password } = plain ? new URL(v, 'https://catalog.invalid') : { username: 'x', password: '' };
+  if (username || password) throw new Invalid(`${path}.${key} must be an https URL or a path that starts with "/"`);
+  return v;
+}
+
+function visible(o: Obj, keys: readonly string[], path: string): void {
+  for (const key of keys) {
+    const v = o[key];
+    if (typeof v === 'string' && HIDDEN_TEXT.test(key === 'description' ? v.replaceAll('\n', '') : v)) {
+      throw new Invalid(`${path}.${key} must not contain invisible characters`);
+    }
+  }
+}
+
+function parsePreviewAssets(raw: unknown, path: string): CatalogPreviewAsset[] {
+  if (raw === undefined || raw === null) return [];
+  if (!Array.isArray(raw) || raw.length > PREVIEW_ASSETS_MAX) throw new Invalid(`${path} must be a list of at most ${PREVIEW_ASSETS_MAX}`);
+  return raw.map((entry, i) => {
+    const at = `${path}[${i}]`;
+    if (!isObj(entry)) throw new Invalid(`${at} must be an object`);
+    const media_type = str(entry, 'media_type', at);
+    if (media_type !== 'image/png' && media_type !== 'image/webp') throw new Invalid(`${at}.media_type must be "image/png" or "image/webp"`);
+    visible(entry, ['alt'], at);
+    return { digest: digest(entry, 'digest', at), media_type, alt: optStr(entry, 'alt', at) ?? '', url: fileUrl(entry, 'url', at) };
+  });
+}
+
+function parseWorkflow(raw: unknown, path: string): CatalogWorkflow {
+  if (!isObj(raw)) throw new Invalid(`${path} must be an object`);
+  const name = str(raw, 'name', path);
+  if (!SERVICE_NAME_RE.test(name)) throw new Invalid(`${path}.name must match ^[a-z0-9][a-z0-9-]*$`);
+  const author = raw.author;
+  if (!isObj(author)) throw new Invalid(`${path}.author must be an object`);
+  visible(raw, ['id', 'label', 'version', 'tagline', 'description', 'category', 'license'], path);
+  visible(author, ['name'], `${path}.author`);
+  const size = raw.bundle_size_bytes;
+  if (typeof size !== 'number' || !Number.isInteger(size) || size < 1 || size > BUNDLE_MAX_BYTES) {
+    throw new Invalid(`${path}.bundle_size_bytes must be an integer from 1 to ${BUNDLE_MAX_BYTES}`);
+  }
+  const workflow: CatalogWorkflow = {
+    id: str(raw, 'id', path),
+    name,
+    label: str(raw, 'label', path),
+    version: str(raw, 'version', path),
+    tagline: str(raw, 'tagline', path),
+    description: str(raw, 'description', path),
+    category: str(raw, 'category', path),
+    author: { name: str(author, 'name', `${path}.author`) },
+    license: str(raw, 'license', path),
+    bundle_digest: digest(raw, 'bundle_digest', path),
+    bundle_size_bytes: size,
+    bundle_url: fileUrl(raw, 'bundle_url', path),
+    entry_digest: digest(raw, 'entry_digest', path),
+  };
+  const authorUrl = optUrl(author, 'url', `${path}.author`);
+  if (authorUrl) workflow.author.url = authorUrl;
+  const tags = parseCatalogTags(raw.tags).filter((tag) => !HIDDEN_TEXT.test(tag));
+  const preview_assets = parsePreviewAssets(raw.preview_assets, `${path}.preview_assets`);
+  const optional: Partial<CatalogWorkflow> = {
+    repo_url: optUrl(raw, 'repo_url', path),
+    docs_url: optUrl(raw, 'docs_url', path),
+    icon_url: optUrl(raw, 'icon_url', path),
+    min_flow_version: optVersion(raw, 'min_flow_version', path),
+    security_scan: parseSecurityScan(raw.security_scan),
+    tags: tags.length ? tags : undefined,
+    preview_assets: preview_assets.length ? preview_assets : undefined,
+  };
+  return Object.assign(workflow, Object.fromEntries(Object.entries(optional).filter(([, v]) => v !== undefined)));
+}
+
+/** The workflows that keep the contract, and why each of the others was left out. A catalog can have none. */
+function parseWorkflows(raw: unknown): { workflows: CatalogWorkflow[]; workflowWarnings: string[] } {
+  const workflows: CatalogWorkflow[] = [];
+  const workflowWarnings: string[] = [];
+  if (raw !== undefined && raw !== null && !Array.isArray(raw)) workflowWarnings.push('workflows: must be a list');
+  const ids = new Set<string>();
+  (Array.isArray(raw) ? raw : []).forEach((entry, i) => {
+    try {
+      const workflow = parseWorkflow(entry, `workflows[${i}]`);
+      if (ids.has(workflow.id)) throw new Invalid(`workflows[${i}].id "${workflow.id}" is used twice`);
+      ids.add(workflow.id);
+      workflows.push(workflow);
+    } catch (e) {
+      if (!(e instanceof Invalid)) throw e;
+      const label = isObj(entry) && typeof entry.name === 'string' ? ` (${entry.name})` : '';
+      workflowWarnings.push(`workflows[${i}]${label}: ${e.message.replace(/^workflows\[\d+\]\.?/, '') || 'invalid'}`);
+    }
+  });
+  return { workflows, workflowWarnings };
+}
+
+/** One workflow as the catalog's own API answers it (`GetCatalogWorkflowResponse`); null when it breaks the contract. */
+export function parseWorkflowAnswer(raw: unknown): CatalogWorkflow | null {
+  const listed = isObj(raw) && isObj(raw.workflow) ? raw.workflow : undefined;
+  try {
+    return listed ? parseWorkflow(listed.workflow, 'workflow') : null;
+  } catch (e) {
+    if (e instanceof Invalid) return null;
+    throw e;
+  }
+}
+
 /**
  * Checks an untrusted `catalog.json` against the v1 contract. Throws
  * {@link CatalogError} when the catalog itself is unusable (not JSON object,
@@ -409,7 +574,8 @@ export function parseCatalog(raw: unknown): ParsedCatalog {
       warnings.push(`apps[${i}]${label}: ${e.message.replace(/^apps\[\d+\]\.?/, '') || 'invalid'}`);
     }
   });
-  return { catalog: { schema_version: 1, updated_at: raw.updated_at, apps }, warnings, skipped };
+  const { workflows, workflowWarnings } = parseWorkflows(raw.workflows);
+  return { catalog: { schema_version: 1, updated_at: raw.updated_at, apps, workflows }, warnings, skipped, workflowWarnings };
 }
 
 // --- Versions ---

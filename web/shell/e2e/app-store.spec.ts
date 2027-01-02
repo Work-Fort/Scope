@@ -319,7 +319,7 @@ for (const theme of ['dark', 'light'] as const) {
           expect(new Set(links.map((l) => l.left)).size).toBe(1);
           expect(bar.y + bar.height).toBeCloseTo(height, 0);
         }
-        await expect(page.locator('[data-view-link][aria-current="page"]')).toHaveText('Catalog');
+        await expect(page.locator('[data-view-link][aria-current="page"]')).toHaveText('Apps');
         await expect(page.locator('[data-view-link="installed"]')).toHaveText('Installed5');
         await expect(page.locator('.app-store void-tabs, [data-action="catalog-source"]')).toHaveCount(0);
         await expect(page.locator('.app-store')).not.toContainText(CATALOG);
@@ -426,7 +426,7 @@ for (const theme of ['dark', 'light'] as const) {
         await card.locator('[data-app-meta]').click({ position: { x: 5, y: 5 }, force: true });
         await expect(page).toHaveURL(new RegExp(`/forts/${FORT}/apps/uplink$`));
         await expect(view.locator('h1')).toHaveText('Uplink');
-        await expect(page.locator('[data-view-link][aria-current="page"]')).toHaveText('Catalog');
+        await expect(page.locator('[data-view-link][aria-current="page"]')).toHaveText('Apps');
         await expect(install).toHaveText('Install');
         expect(await page.locator('.app-store__main').evaluate((el) => [el.scrollTop, el.scrollWidth - el.clientWidth])).toEqual([0, 0]);
 
@@ -697,7 +697,7 @@ for (const theme of ['dark', 'light'] as const) {
         const phone = width < 768;
         await page.setViewportSize({ width, height });
         await page.goto(`/forts/${FORT}/apps`);
-        await expect(page.locator('[data-view-link]')).toHaveText(['Catalog', 'Installed5', 'Hosted services', 'Sources']);
+        await expect(page.locator('[data-view-link]')).toHaveText(['Apps', 'Workflows', 'Installed5', 'Hosted services', 'Sources']);
         const nav = page.locator('.app-store void-nav-links');
         if (phone) expect(await nav.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeGreaterThan(0);
         const current = page.locator('[data-view-link][aria-current="page"]');
@@ -797,7 +797,7 @@ for (const theme of ['dark', 'light'] as const) {
         await page.goto(`/forts/${FORT}/apps?sources=`);
         await expect(page.locator('[data-catalog-error]')).toContainText('Could not load WorkFort');
         await expect(page.locator('[data-catalog-error]').getByRole('button')).toHaveText(['Retry']);
-        await expect(page.locator('[data-view-link]')).toHaveCount(3);
+        await expect(page.locator('[data-view-link]')).toHaveCount(4);
         await expect(page.locator('[data-view="sources"], [data-action="add-source"]')).toHaveCount(0);
       }
       expect(fort.posts).toEqual([]);
