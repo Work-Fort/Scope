@@ -1,4 +1,4 @@
-import { createMemo, createSignal, Loading, Errored, Show, onCleanup, createEffect, type Component } from 'solid-js';
+import { createMemo, createSignal, Loading, Errored, Show, onCleanup, onSettled, createEffect, untrack, type Component } from 'solid-js';
 import { useLocation, useNavigate, useParams } from '@solidjs/router';
 import { loadedServiceModule, loadServiceModule, type ServiceModule } from '../lib/remotes';
 import {
@@ -8,13 +8,48 @@ import {
   pendingDeepLink,
   stripOneShotParams,
 } from '../lib/deep-link';
+import { ChatShapes, ChatSidebarShapes } from './chat-shapes';
 import LoadingView from './loading-view';
+import ServiceIcon from './service-icon';
+import type { SidebarMount } from './shell-layout';
 import Unavailable from './unavailable';
+
+/** In place of an app while its code loads: Chat's shapes, or the app's icon and name. */
+const AppLoading: Component<{
+  label: string;
+  icon?: string;
+  /** Chat's sidebar shapes go in with this, and out again. */
+  onSidebar?: (update: (current: SidebarMount | undefined) => SidebarMount | undefined) => void;
+  chat: boolean;
+}> = (props) => {
+  const params = useParams<{ service: string }>();
+  if (untrack(() => props.chat)) {
+    const sidebar: SidebarMount = { service: untrack(() => params.service), shapes: ChatSidebarShapes, mount() {}, unmount() {} };
+    onSettled(() => {
+      props.onSidebar?.(() => sidebar);
+    });
+    const update = untrack(() => props.onSidebar);
+    // Unless Chat's own is in its place by then. Later, as a cleanup can't write signals.
+    onCleanup(() => queueMicrotask(() => update?.((current) => (current === sidebar ? undefined : current))));
+  }
+  return (
+    <LoadingView
+      label={props.label}
+      shapes={props.chat ? <ChatShapes /> : undefined}
+      icon={<span class="loading-view__app-icon"><ServiceIcon service={{ icon: props.icon }} /></span>}
+    />
+  );
+};
 
 const ServiceMount: Component<{
   name: string;
   label: string;
   connected: boolean;
+  /** The app's route, such as `/chat`. */
+  route?: string;
+  /** Its icon's key (see `ServiceIcon`). */
+  icon?: string;
+  onSidebar?: (update: (current: SidebarMount | undefined) => SidebarMount | undefined) => void;
   onModule?: (mod: ServiceModule | null) => void;
 }> = (props) => {
   const params = useParams<{ fort: string }>();
@@ -119,7 +154,7 @@ const ServiceMount: Component<{
       {/* `on`: another app's page must not stay up, as if frozen, while this one loads. */}
       <Loading
         on={serviceName()}
-        fallback={<Show when={serviceName()} keyed>{(_name) => <LoadingView label={props.label} />}</Show>}
+        fallback={<Show when={serviceName()} keyed>{(_name) => <AppLoading label={props.label} icon={props.icon} chat={props.route === '/chat'} onSidebar={props.onSidebar} />}</Show>}
       >
         <Show
           when={mod() || props.connected}

@@ -1776,74 +1776,293 @@ void-nav-bar {
 
 /* --- Loading --- */
 
-/* Waits a moment, so that a page that is there at once doesn't flash it first. */
+/* The view waits a moment (its animation-delay), so that a page that is there at once doesn't flash it first. */
 .loading-view {
   box-sizing: border-box;
+  position: relative;
   flex: 1;
   min-height: 0;
   width: 100%;
   display: flex;
   flex-direction: column;
-  padding: var(--void-space-lg) var(--void-space-xl);
-  animation: loading-view-in 200ms ease-out 200ms backwards;
+  align-items: center;
+  justify-content: center;
+  padding: var(--void-space-lg);
+  animation: loading-view-in 200ms ease-out backwards;
 }
 @keyframes loading-view-in {
   from { opacity: 0; }
 }
-.loading-view__head {
-  flex: none;
+.loading-view__center {
+  position: relative;
   display: flex;
-  flex-wrap: wrap;
+  flex-direction: column;
   align-items: center;
-  gap: var(--void-space-md);
-  /* Room for the notice, also over two lines, so that the rows stay where they are when it comes. */
-  min-height: 5.25rem;
+  gap: 20px;
+  width: 100%;
+}
+.loading-view__icon > :is(img, .loading-view__app-icon) {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 72px;
+  height: 72px;
+}
+/* An app's line icon, on a tile like the one it has in the launcher. */
+.loading-view__app-icon {
+  box-sizing: border-box;
+  border: 1px solid var(--void-color-border);
+  border-radius: 15px;
+  background: color-mix(in srgb, var(--void-color-text) 4%, transparent);
+  color: var(--void-color-text);
+}
+.loading-view__app-icon > svg {
+  width: 36px;
+  height: 36px;
 }
 .loading-view__spinner {
   display: inline-flex;
 }
 .loading-view__text {
-  flex: 1 1 14rem;
-  min-width: 0;
-}
-.loading-view__text p {
-  margin: 0;
-  overflow-wrap: anywhere;
+  max-width: 100%;
+  text-align: center;
 }
 .loading-view__label {
-  font-size: var(--void-text-lg);
+  margin: 0;
+  font-size: 20px;
+  line-height: 1.5;
   font-weight: var(--void-weight-semibold);
   color: var(--void-color-text);
+  overflow-wrap: anywhere;
 }
-.loading-view__slow {
+/* Only for screen readers. */
+.loading-view__unseen,
+.loading-view--shapes .loading-view__text {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+/* Below the spinner without moving it, or on top of the shapes. */
+.loading-view__notice {
+  position: absolute;
+  top: calc(100% + 24px);
+  width: min(358px, 100%);
+}
+.loading-view__notice p {
+  margin: 0 0 var(--void-space-md);
   font-size: max(14px, var(--void-text-sm)); /* a sentence, so never smaller */
-  color: var(--void-color-text-secondary);
+  line-height: var(--void-leading-normal);
+  color: var(--void-color-text);
 }
-.loading-view__rows {
+.loading-view__notice void-button {
+  width: 100%;
+}
+@media (max-width: 640px) {
+  .loading-view__notice {
+    --void-button-height: max(44px, 2.75rem);
+  }
+}
+/* At once, without the wait: the page would be empty until then. */
+.loading-view--shapes {
+  padding: 0;
+  animation: none;
+}
+.loading-view__shapes {
+  position: absolute;
+  inset: 0;
+}
+.loading-view--shapes .loading-view__center {
+  position: absolute;
+  inset: 128px 0 auto;
+  padding-inline: var(--void-space-lg);
+  box-sizing: border-box;
+}
+.loading-view--shapes .loading-view__notice {
+  position: static;
+}
+.fort-loading-page {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+/* The bar above is taller than the shell's, which follows it: the icon stays in place then. */
+.fort-loading {
+  display: flex;
   flex: 1;
   min-height: 0;
-  overflow: hidden;
-  margin-top: var(--void-space-md);
-  mask-image: linear-gradient(to bottom, #000 50%, transparent);
+  padding-bottom: 18.5px;
 }
-.loading-view__row {
+
+/* Grey shapes like Chat's (chat-shapes.tsx). Each rule has the sizes of Chat's own element. */
+.chat-shapes {
   display: flex;
+  flex-direction: column;
+  height: 100%;
+  overflow: hidden;
+  --chat-pane-inline: var(--void-space-lg);
+  --chat-pane-end: var(--void-space-md);
+  --chat-header-block: var(--void-space-sm);
+}
+.chat-shapes__header {
+  display: flex;
+  flex: none;
   align-items: center;
   justify-content: space-between;
-  height: 3.5rem;
-  border-bottom: 1px solid var(--void-color-border);
+  padding: var(--chat-header-block) var(--chat-pane-inline);
 }
-.loading-view--compact {
+.chat-shapes__buttons {
+  display: flex;
+  gap: var(--void-space-xs);
+}
+.chat-shapes__buttons > span {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--void-control-height-sm);
+  height: var(--void-control-height-sm);
+}
+/* The newest message is at the bottom; what doesn't fit is cut off at the top. */
+.chat-shapes__messages {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  justify-content: flex-end;
+  gap: calc(var(--void-space-sm) + 2px);
+  min-height: 0;
+  overflow: hidden;
+  padding: 0 var(--chat-pane-inline) var(--chat-pane-end);
+}
+.chat-shapes__message {
+  display: flex;
   flex: none;
-  max-width: 32rem;
-  margin: 4rem auto 0;
-  padding: var(--void-space-lg);
+  gap: var(--void-space-sm);
+  padding-block: var(--void-space-xs);
+  padding-inline: calc(3.5rem - 2.5rem) max(var(--void-space-md), 12px);
 }
-/* In line with the fort bar above it. */
-.fort-loading > .loading-view {
-  max-width: 26rem;
-  margin-top: var(--void-space-sm);
-  padding-inline: var(--void-space-md);
+/* One grey in the sidebar and beside it: a `void-skeleton`'s in the sidebar. It pulses like one too. */
+.chat-shapes__shape {
+  border-radius: var(--void-radius-md);
+  background: color-mix(in srgb, var(--void-color-text) 8%, var(--void-color-bg-aside));
+  animation: chat-shapes-pulse 1.8s ease-in-out infinite;
+}
+@keyframes chat-shapes-pulse {
+  50% { opacity: 0.4; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .chat-shapes__shape {
+    animation: none;
+  }
+}
+.chat-shapes__avatar {
+  flex: none;
+  width: 2.5rem;
+  height: 2.5rem;
+  border-radius: var(--void-radius-full);
+  margin-top: var(--void-space-1);
+}
+.chat-shapes__body {
+  flex: 1;
+  min-width: 0;
+}
+.chat-shapes__name,
+.chat-shapes__text {
+  display: flex;
+  align-items: center;
+  gap: var(--void-space-sm);
+  height: 1.21875rem;
+}
+.chat-shapes__text {
+  height: 1.3125rem;
+  margin-top: 2px;
+}
+.chat-shapes__composer {
+  flex: none;
+  padding: 0 var(--chat-pane-inline) var(--chat-pane-end);
+}
+.chat-shapes__composer > div {
+  box-sizing: border-box;
+  height: calc(var(--void-control-height-sm) + 2 * var(--void-space-sm) + 2.5px);
+  border: 1px solid var(--void-color-border);
+  border-radius: var(--void-radius-lg);
+}
+@media (max-width: 640px) {
+  .chat-shapes {
+    --chat-pane-inline: var(--void-space-md);
+    --chat-pane-end: var(--void-space-sm);
+    --chat-header-block: var(--void-space-xs);
+  }
+}
+.chat-shapes-sidebar {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  overflow: hidden;
+  padding: var(--void-space-sm) var(--void-space-sm) 0;
+}
+.chat-shapes-sidebar > * {
+  flex: none;
+}
+.chat-shapes-sidebar > .chat-shapes__buttons {
+  justify-content: flex-end;
+  padding-inline-end: calc(var(--void-space-3) + var(--void-space-0h));
+}
+.chat-shapes-sidebar__filter {
+  box-sizing: border-box;
+  height: var(--void-control-height-sm);
+  margin-top: var(--void-space-xs);
+  border: 1px solid var(--void-color-border);
+  border-radius: var(--void-radius-md);
+}
+.chat-shapes-sidebar__pages,
+.chat-shapes-sidebar__footer {
+  display: flex;
+  flex-direction: column;
+  gap: var(--void-space-xs);
+}
+.chat-shapes-sidebar__pages {
+  margin-block: var(--void-space-sm);
+}
+.chat-shapes__row {
+  display: flex;
+  align-items: center;
+  gap: var(--void-space-xs);
+  height: var(--void-control-height);
+  padding-inline: var(--void-control-padding);
+}
+.chat-shapes__row > :first-child {
+  flex: none;
+}
+.chat-shapes-sidebar__tabs {
+  display: flex;
+  height: var(--void-control-height-lg);
+}
+.chat-shapes-sidebar__tabs > div {
+  box-sizing: border-box;
+  display: flex;
+  flex: 1 1 0;
+  align-items: center;
+  justify-content: center;
+  border-bottom: 1px solid var(--void-color-border-strong);
+}
+.chat-shapes-sidebar__tabs > :first-child {
+  border: 1px solid var(--void-color-border-strong);
+  border-bottom: 0;
+  border-radius: var(--void-radius-md) var(--void-radius-md) 0 0;
+}
+/* Below "New channel" and the heading of the list. */
+.chat-shapes-sidebar__channels {
+  flex: 0 1 auto;
+  min-height: 0;
+  overflow: hidden;
+  margin-top: calc(2 * var(--void-space-sm) + var(--void-control-height-sm) + var(--void-text-xs) * var(--void-leading-normal) + var(--void-space-xs));
+}
+.chat-shapes-sidebar__footer {
+  margin-top: auto;
 }
 
 /* The link to the deletion page of WorkFort Cloud accounts */

@@ -17,6 +17,23 @@ const MAX_RETRIES = 5;
 /** Well under what the host takes, so that it never refuses a change for its size. */
 const MAX_VALUE_LENGTH = 64 * 1024;
 
+/**
+ * What `index.html` needs before the host can answer. Kept in `sessionStorage` too, for
+ * the next load of the page in this window.
+ */
+const FIRST_PAINT = ['wf-theme', 'wf-void-theme'];
+
+function keepForFirstPaint(key: string): void {
+  if (!FIRST_PAINT.includes(key)) return;
+  try {
+    const value = values!.get(key);
+    if (value === undefined) sessionStorage.removeItem(key);
+    else sessionStorage.setItem(key, value);
+  } catch {
+    // No storage: the next page starts with the default theme.
+  }
+}
+
 /** The host's settings; null while `localStorage` is used. */
 let values: Map<string, string> | null = null;
 /** Changes that the host doesn't have yet; null deletes a key. */
@@ -39,6 +56,8 @@ export async function loadShellStorage(): Promise<void> {
   values = new Map(
     Object.entries(stored?.preferences ?? {}).filter((e): e is [string, string] => typeof e[1] === 'string'),
   );
+  // Without an answer, what is kept stays as it is.
+  if (stored) FIRST_PAINT.forEach(keepForFirstPaint);
   window.addEventListener('pagehide', () => void flush(true));
 }
 
@@ -74,6 +93,7 @@ function change(key: string, value: string | null): void {
   if ((values!.get(key) ?? null) === value) return;
   if (value === null) values!.delete(key);
   else values!.set(key, value);
+  keepForFirstPaint(key);
   unsent.set(key, value);
   void flush();
 }
