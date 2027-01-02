@@ -17,6 +17,8 @@ const ANNOUNCED = 2000;
 /** How long the end of sharing waits until the page is as it was. */
 const CLEAN_UP = 1000;
 const MAX_NODES = 5000;
+/** How many elements are remembered, for a page that makes new ones all the time. */
+const MAX_REFS = 100_000;
 const MAX_NODE_TEXT = 500;
 /** Leaves room for the rest of the answer. */
 const MAX_SNAPSHOT = MAX_RESPONSE - 64 * 1024;
@@ -123,9 +125,15 @@ export class SharedTab implements Performer {
   private readonly watchers = new Set<() => void>();
   /** What must be undone in the page before the debugger goes. */
   private readonly undoing = new Set<Promise<unknown>>();
+  /**
+   * The elements that `refsAgent` knows from its snapshots of the document `refsLoader`. They
+   * outlast a session, as each command of scope-browser is one. No ref is ever used again.
+   */
   private refs = new Map<string, { node: number; loader: string }>();
   private refOf = new Map<number, string>();
   private lastRef = 0;
+  private refsAgent = '';
+  private refsLoader = '';
 
   constructor(
     private readonly debuggee: Debuggee,
@@ -149,13 +157,20 @@ export class SharedTab implements Performer {
     });
   }
 
-  /** A new session, a change of what is allowed, or, with null, no session. */
-  allow(policy: Policy | null, isNew = false): void {
+  /** A new session of this agent, '' if it is unknown. */
+  begin(policy: Policy, agent: string): void {
     this.policy = policy;
-    if (isNew || !policy) {
-      this.release();
-      this.refs.clear();
-      this.refOf.clear();
+    void this.release();
+    // Two unknown agents may be different ones.
+    if (!agent || agent !== this.refsAgent) this.forget();
+    this.refsAgent = agent;
+  }
+
+  /** A change of what is allowed, or, with null, the end of the session. */
+  allow(policy: Policy | null): void {
+    this.policy = policy;
+    if (!policy) {
+      void this.release();
     } else if (policy.allowAnyOrigin && this.held) {
       // Nobody has to decide about it any more.
       const b = this.held;
@@ -166,10 +181,16 @@ export class SharedTab implements Performer {
     }
   }
 
+  private forget(): void {
+    this.refs.clear();
+    this.refOf.clear();
+  }
+
   /** Lets go of the tab. The caller has aborted what ran. */
   async close(): Promise<void> {
     this.closed = true;
     this.policy = null;
+    this.forget();
     // Chrome sends a held request when the debugger goes, so it must fail before that.
     const failed = this.release();
     await Promise.race([Promise.allSettled([failed, ...this.undoing]), sleep(CLEAN_UP)]);
@@ -181,6 +202,7 @@ export class SharedTab implements Performer {
     this.closed = true;
     this.policy = null;
     this.held = null;
+    this.forget();
     this.debuggee.gone();
   }
 
@@ -416,6 +438,10 @@ export class SharedTab implements Performer {
     );
     const { id, loaderId, securityOrigin } = frameTree.frame;
     this.mainFrame = id;
+    if (loaderId !== this.refsLoader) {
+      this.forget();
+      this.refsLoader = loaderId;
+    }
     const { executionContextId: world } = await this.debuggee.send<{ executionContextId: number }>('Page.createIsolatedWorld', {
       frameId: id,
       worldName: WORLD,
@@ -702,6 +728,7 @@ export class SharedTab implements Performer {
     const after = await during(run.signal, this.page());
     // The tree must be of the page that was checked.
     if (after.loader !== page.loader || after.origin !== page.origin) throw gone();
+    if (this.refs.size >= MAX_REFS) this.forget();
     return { case: 'snapshot', value: { targetOrigin: page.origin, title: short(title), ...this.outline(nodes, passwords, page.loader) } };
   }
 

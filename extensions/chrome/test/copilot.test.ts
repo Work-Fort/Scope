@@ -666,7 +666,7 @@ describe('sessions', () => {
     expect(sent('session_ready')).toHaveLength(1);
   });
 
-  it('replays nothing in the next generation, and its refs are new', async () => {
+  it('replays nothing in the next generation', async () => {
     await startSession('7');
     const go = await ref('Go');
     act('a', { wait: { duration_ms: 1000 } });
@@ -675,9 +675,71 @@ describe('sessions', () => {
     await tick(5000);
     expect(inputs()).toEqual([]);
     expect([...answers('a'), ...answers('b')]).toEqual([]);
-    act('c', { click: { element_ref: go } }, '8');
-    await tick(200);
-    expect(answers('c')).toMatchObject([{ error: { code: 'BROWSER_ERROR_CODE_INVALID_REQUEST', not_executed: true } }]);
+  });
+
+  describe('of scope-browser, one for each command', () => {
+    const end = async (session_generation: string) => {
+      say({ session_end: { share_id: shareId, session_generation } });
+      await tick();
+    };
+    const click = async (element_ref: string, generation: string) => {
+      act(`click-${generation}`, { click: { element_ref } }, generation);
+      await tick(200);
+      return answers(`click-${generation}`);
+    };
+    const gone = [{ error: { code: 'BROWSER_ERROR_CODE_INVALID_REQUEST', message: 'The element is gone. Take a new snapshot.', not_executed: true } }];
+
+    it('keep the refs of the same agent', async () => {
+      await startSession('1');
+      const go = await ref('Go', '1');
+      await end('1');
+      for (const generation of ['2', '3']) {
+        await startSession(generation);
+        expect(await click(go, generation)).toMatchObject([{ action_ok: { target_origin: SHOP } }]);
+        await end(generation);
+      }
+      expect(inputs().filter((c) => c.params.type === 'mouseReleased')).toHaveLength(2);
+      await startSession('4');
+      expect(await ref('Go', '4')).toBe(go);
+    });
+
+    it.each([
+      ['another agent', 'pcb-designer', 'someone-else'],
+      ['an unknown agent', 'pcb-designer', ''],
+      ['an unknown agent after another', '', ''],
+    ])('give no ref to %s', async (_, first, second) => {
+      await startSession('1', policy(), first);
+      const go = await ref('Go', '1');
+      await end('1');
+      await startSession('2', policy(), second);
+      expect(await click(go, '2')).toMatchObject(gone);
+      expect(inputs()).toEqual([]);
+      // Nor does the first agent have it again, and its number is not used again.
+      await end('2');
+      await startSession('3', policy(), first);
+      expect(await click(go, '3')).toMatchObject(gone);
+      expect(await ref('Go', '3')).not.toBe(go);
+    });
+
+    it('lose the refs when the page loads another document in between', async () => {
+      await startSession('1');
+      const go = await ref('Go', '1');
+      await end('1');
+      env.page.loader = 'L2';
+      await startSession('2');
+      expect(await click(go, '2')).toMatchObject(gone);
+      expect(inputs()).toEqual([]);
+    });
+
+    it('lose the refs when the tab is shared again', async () => {
+      await startSession('1');
+      const go = await ref('Go', '1');
+      popup.onMessage.fire({ stop: true });
+      await tick();
+      await shareTab();
+      await startSession('2');
+      expect(await click(go, '2')).toMatchObject(gone);
+    });
   });
 
   it('refuses an element of a page that is gone', async () => {
