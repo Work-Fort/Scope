@@ -360,12 +360,11 @@ func TestPlainHTTPFort(t *testing.T) {
 			}
 
 			a.Close()
+			before := f.Exchanged() // while no host runs: the next one's own work may refresh at once
 			a = launch(t, db)
 			if !a.authenticated("default") {
 				t.Fatal("not signed in after a restart")
 			}
-			before := f.Exchanged()
-			// The host's own work may refresh as well.
 			if token := a.account.Token(context.Background(), "default", nil); token == "" || f.Exchanged() <= before {
 				t.Errorf("not refreshed: %d exchanges, then %d", before, f.Exchanged())
 			}

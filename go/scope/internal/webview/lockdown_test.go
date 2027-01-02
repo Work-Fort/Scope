@@ -106,12 +106,38 @@ func (a *answers) take(raw []byte) {
 	}
 }
 
-func (a *answers) loaded(t *testing.T) {
+// expect makes the ID of a report, which comes through the channel.
+func (a *answers) expect() (id string, c chan string) {
+	c = make(chan string, 1)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.next++
+	id = fmt.Sprint(a.next)
+	a.wait[id] = c
+	return id, c
+}
+
+// loaded waits until the page of w has loaded and takes scripts. The page itself tells its
+// server that it has loaded, and the system's WebView may hear of it later: a script that
+// comes before goes to the document that was there until then, and never answers.
+func (a *answers) loaded(t *testing.T, w *Window) {
 	t.Helper()
+	end := time.After(30 * time.Second)
 	select {
 	case <-a.load:
-	case <-time.After(30 * time.Second):
+	case <-end:
 		t.Fatal("the page didn't load")
+	}
+	id, c := a.expect()
+	for {
+		w.eval("report(" + quote(id) + ", '')")
+		select {
+		case <-c:
+			return
+		case <-time.After(500 * time.Millisecond): // lost, or slow: only the first answer counts
+		case <-end:
+			t.Fatal("the page loaded, but takes no scripts")
+		}
 	}
 }
 
@@ -119,12 +145,7 @@ func (a *answers) loaded(t *testing.T) {
 // could, and returns what it returned or "error: …".
 func (a *answers) ask(t *testing.T, w *Window, body string) string {
 	t.Helper()
-	c := make(chan string, 1)
-	a.mu.Lock()
-	a.next++
-	id := fmt.Sprint(a.next)
-	a.wait[id] = c
-	a.mu.Unlock()
+	id, c := a.expect()
 	w.eval("(async()=>{" + body + "})().then(String,e=>'error: '+e).then(answer=>report(" + quote(id) + ",answer))")
 	select {
 	case got := <-c:
@@ -217,7 +238,7 @@ func launch(t *testing.T, database string, openURL func(string) error) *app {
 	t.Cleanup(func() { h.Close() })
 	a.host, a.boot = h, h.Bootstrap()
 	a.window = openWindow(t, Options{Title: "main", Page: a.boot, HourCycle: "h23", Camera: true})
-	a.loaded(t)
+	a.loaded(t, a.window)
 	return a
 }
 
@@ -268,7 +289,7 @@ func openApproval(t *testing.T) *approval {
 	t.Cleanup(func() { s.Close() })
 	a.boot = s.Bootstrap()
 	a.window = openWindow(t, Options{Title: "approval", Width: 500, Height: 400, Page: a.boot})
-	a.loaded(t)
+	a.loaded(t, a.window)
 	return a
 }
 
@@ -277,7 +298,7 @@ func TestReload(t *testing.T) {
 	r := openApproval(t)
 	for range 2 {
 		r.window.Reload()
-		r.loaded(t)
+		r.loaded(t, r.window)
 	}
 	if got := r.ask(t, r.window, "return 1+1"); got != "2" {
 		t.Error(got)
@@ -485,7 +506,7 @@ func TestOtherPortGetsNoSecrets(t *testing.T) {
 	// The server does answer by that name, and another window's visit has no secrets:
 	// each window has its own cookies.
 	w := openWindow(t, Options{Title: "other port", Page: loopback.Bootstrap{Origin: sibling}})
-	in.loaded(t)
+	in.loaded(t, w)
 	in.ask(t, w, "await fetch('/again', {credentials: 'include'}); return ''")
 	seen := got.take()
 	if len(seen) < 2 {
@@ -583,7 +604,7 @@ func TestSecretsOfALaunch(t *testing.T) {
 
 	// A reload keeps the session, without a new boot value.
 	a.window.eval("location.reload()")
-	a.loaded(t)
+	a.loaded(t, a.window)
 	a.want("after a reload", "return (await call('test_poke')).status", "200")
 
 	a.window.Close()
@@ -614,7 +635,7 @@ func TestForeignPage(t *testing.T) {
 	site, _ := foreign(t, strings.Replace(page, "const report = (id, answer) => call('test_report', {id, answer});",
 		"const report = (id, answer) => fetch('/report', {method: 'POST', body: JSON.stringify({id, answer})});", 1), in.take)
 	w := openWindow(t, Options{Title: "foreign", Page: loopback.Bootstrap{Origin: site.URL, Token: a.boot.Token}})
-	in.loaded(t)
+	in.loaded(t, w)
 
 	// On Windows a request sometimes stalls for 5 s before WebView2 goes on with it. Wait
 	// for the real answer: a timeout would fail the script, pass as a refusal elsewhere,
