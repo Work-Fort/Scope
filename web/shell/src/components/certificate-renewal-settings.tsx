@@ -129,11 +129,14 @@ const CertificateRenewalSettings: Component = () => {
                     <void-row-text>
                       <span>{r().name}</span>
                       <Show when={view().installing} fallback={<Show when={view().line}>{(line) => <Line of={line()} />}</Show>}>
-                        <span class="certificate-renewal__install">
-                          <Line of={view().line!} />
-                          <InstallBar />
-                          <Show when={view().note}>{(note) => <span data-void-type="caption" data-renewal-note>{note()}</span>}</Show>
-                          <Show when={view().warning}>{(warning) => <Line of={warning()} />}</Show>
+                        {/* Voidable makes what is directly in the text as wide as the row. The bar stays as wide as its text. */}
+                        <span>
+                          <span class="certificate-renewal__install">
+                            <Line of={view().line!} />
+                            <InstallBar />
+                            <Show when={view().note}>{(note) => <span data-void-type="caption" data-renewal-note>{note()}</span>}</Show>
+                            <Show when={view().warning}>{(warning) => <Line of={warning()} />}</Show>
+                          </span>
                         </span>
                       </Show>
                     </void-row-text>

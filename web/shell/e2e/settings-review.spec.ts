@@ -251,9 +251,13 @@ test('the Forts tab renews the certificates of any Fort, and imports pins from i
   await expect(rows.last()).toContainText('Installing new certificates…');
   await expect(rows.last().locator('void-button')).toHaveJSProperty('disabled', true);
   // The bar is as wide as the text, not as the row.
-  const width = (part: string) => rows.last().locator(part).evaluate((el) => el.getBoundingClientRect().width);
-  expect(await width('void-progress')).toBeGreaterThan(100);
-  expect(Math.abs((await width('void-progress')) - (await width('[data-renewal-note]')))).toBeLessThan(2);
+  const [barWidth, textWidth] = await rows.last().evaluate((row) => {
+    const text = document.createRange(); // the words, not their box
+    text.selectNodeContents(row.querySelector('[data-renewal-note]')!);
+    return [row.querySelector('void-progress')!.getBoundingClientRect().width, text.getBoundingClientRect().width];
+  });
+  expect(barWidth).toBeGreaterThan(100);
+  expect(Math.abs(barWidth - textWidth)).toBeLessThan(2);
 
   await page.evaluate(() => {
     const w = window as any;
