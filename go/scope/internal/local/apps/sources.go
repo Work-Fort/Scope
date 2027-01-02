@@ -17,7 +17,7 @@ import (
 const maxCatalog = 16 << 20
 
 // errPaused has the words of the approved design, as the App Store shows them.
-var errPaused = errors.New("Adding is paused. A serious problem was found in this version. You can add it again when it is fixed.") //nolint:staticcheck // shown as it is
+var errPaused = errors.New("Adding is paused. A serious problem was found in this version. You can add it when it is fixed.") //nolint:staticcheck // shown as it is
 
 // approvedSource is the address of the app's catalog source. It refuses a source
 // that the fort doesn't approve (any more): a page that was open when an admin

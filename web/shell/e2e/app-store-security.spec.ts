@@ -103,7 +103,7 @@ for (const theme of ['dark', 'light'] as const) {
         await expect(page.locator('[data-security-warning]')).toHaveCount(name === 'problem' || name === 'allowed' ? 1 : 0);
         await shot(page, name);
         if (name === 'problem') {
-          await expect(page.locator('[data-security-warning="paused"]')).toContainText('You can add it again when it is fixed.');
+          await expect(page.locator('[data-security-warning="paused"]')).toContainText('You can add it when it is fixed.');
           await expect(page.locator('[data-finding="serious"]')).toContainText('Serious. openssl@3.0.1, /usr/lib/libssl.so.3');
           // What to do about it is for somebody who has it.
           await expect(page.locator('[data-security-findings]')).not.toContainText('What you can do');
@@ -159,7 +159,7 @@ for (const theme of ['dark', 'light'] as const) {
       await dialog.locator('[data-action="cancel"]').click();
       expect(s.changes).toEqual([]);
 
-      // With an exception of the store's admin it can be added, and what was added is kept.
+      // With an exception of the store it can be added, and what was added is kept.
       s.current = app({ security_scan: SCANS.allowed });
       await page.reload();
       await page.locator('[data-action="install"]').click();

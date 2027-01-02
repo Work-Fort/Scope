@@ -10,7 +10,7 @@ import { RESULT_TEXT, foundItem, installsPaused, securityResult, type FoundItem,
 import { formatHostDate, isSameHostDay } from '../lib/time-zone';
 
 export const PAUSED_TITLE = 'Adding is paused';
-export const PAUSED_TEXT = 'A serious problem was found in this version. You can add it again when it is fixed.';
+export const PAUSED_TEXT = 'A serious problem was found in this version. You can add it when it is fixed.';
 const IN_FORT_TEXT = 'It is in your Fort. Nothing was removed or turned off there, so please take a look.';
 
 const TONE: Readonly<Record<SecurityResult, 'good' | 'bad' | 'warn' | 'none'>> = {
@@ -60,7 +60,7 @@ export const SecurityWarning: Component<{ scan?: CatalogSecurityScan; /** This v
       <Show when={result() === 'allowed'}>
         <void-alert color="caution" data-security-warning="allowed">
           <void-alert-title>{RESULT_TEXT.allowed}</void-alert-title>
-          <void-alert-description>An admin of the store made an exception. {props.scan?.waiverDisclosure}</void-alert-description>
+          <void-alert-description>The store made an exception. {props.scan?.waiverDisclosure}</void-alert-description>
         </void-alert>
       </Show>
     </>
