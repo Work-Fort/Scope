@@ -8,15 +8,15 @@ export interface Outcome {
   word: 'Running' | 'Done' | 'Failed' | 'Ended';
   /** What goes after the word, with a comma. */
   more: string;
-  tone: 'default' | 'success' | 'error' | 'warning';
+  tone: 'default' | 'success' | 'error' | 'neutral';
 }
 
 /** Only an end with 0 is "Done", and what isn't known never passes for it. */
 export function outcome(run: SudoRun): Outcome {
   if (run.state === 'running') return { word: 'Running', more: '', tone: 'default' };
-  if (run.state === 'not_run') return { word: 'Failed', more: 'it was approved but not run', tone: 'error' };
-  if (run.timed_out) return { word: 'Failed', more: 'stopped at its time limit', tone: 'error' };
-  if (run.state !== 'completed' || run.exit_code === null) return { word: 'Ended', more: 'exit code unknown', tone: 'warning' };
+  if (run.state === 'not_run') return { word: 'Failed', more: 'the command did not start', tone: 'error' };
+  if (run.timed_out) return { word: 'Failed', more: 'stopped at the time limit', tone: 'error' };
+  if (run.state !== 'completed' || run.exit_code === null) return { word: 'Ended', more: 'result unknown', tone: 'neutral' };
   if (run.exit_code === 0) return { word: 'Done', more: '', tone: 'success' };
   return { word: 'Failed', more: `the command ended with error ${run.exit_code}`, tone: 'error' };
 }

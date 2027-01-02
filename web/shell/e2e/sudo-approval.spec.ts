@@ -783,12 +783,15 @@ test('a command that failed says how, and never looks done', async ({ page }) =>
     await expect(state(page)).toHaveText(text);
     await expect(page.locator('[data-reason]')).toHaveCount(reason ? 1 : 0);
     if (reason) await expect(page.locator('[data-reason]')).toHaveText(reason);
-    await expect(page.locator('[data-no-output]')).toHaveText('(empty)');
+    await expect(page.locator('[data-no-output]')).toHaveText('No output.');
   };
   await show('failed', /^Failed, the command ended with error 1\s*After 0:48$/, null);
-  await show('late', /^Failed, stopped at its time limit\s*After 1:00$/, null);
-  await show('refused', /^Failed, it was approved but not run$/, 'the program changed after the request was made');
-  await show('unknown', /^Ended, exit code unknown\s*After 0:05$/, 'the service stopped while the command ran');
+  await show('late', /^Failed, stopped at the time limit\s*After 1:00$/, null);
+  await show('refused', /^Failed, the command did not start$/, 'the program changed after the request was made');
+  await show('unknown', /^Ended, result unknown\s*After 0:05$/, 'the service stopped while the command ran');
+  // Grey: neither good nor bad.
+  await expect(state(page)).toHaveAttribute('color', 'default');
+  await expect(page.locator('.sudo-run-state')).toHaveAttribute('data-tone', 'neutral');
 });
 
 test('the list has new requests first, then what was approved today', async ({ page }) => {
@@ -837,6 +840,44 @@ test('the output follows its end until the user scrolls up', async ({ page }) =>
   await expect(log(page)).not.toContainText('line 399');
 });
 
+test('a long output fills the window before it scrolls, a short one is as high as its lines', async ({ page }) => {
+  const lines = (n: number) => Array.from({ length: n }, (_, i) => `line ${i}\n`).join('');
+  await open(page, [], review('a'), 'dark', '', [approved('a')]);
+  const measure = () => page.evaluate(() => {
+    const body = document.querySelector('.sudo-body')!;
+    const view = document.querySelector('void-log-view')!.getBoundingClientRect();
+    const inner = document.querySelector('void-log-view-body')!;
+    return {
+      height: view.height,
+      free: body.getBoundingClientRect().bottom - parseFloat(getComputedStyle(body).paddingBottom) - view.bottom,
+      logScrolls: inner.scrollHeight > inner.clientHeight,
+      windowScrolls: body.scrollHeight > body.clientHeight,
+    };
+  });
+  const print = async (n: number) => {
+    await go(page, 'a', {}, { stdout: lines(n) });
+    await page.clock.runFor(1_000);
+    await expect(log(page)).toContainText(`line ${n - 1}`);
+  };
+  await print(3);
+  const short = await measure();
+  expect(short.free).toBeGreaterThan(50);
+  expect(short).toMatchObject({ logScrolls: false, windowScrolls: false });
+  await print(300);
+  const long = await measure();
+  expect(Math.abs(long.free)).toBeLessThan(1);
+  expect(long).toMatchObject({ logScrolls: true, windowScrolls: false });
+  // A higher window shows more of it, a very low one scrolls as a whole.
+  await page.setViewportSize({ width: 680, height: 900 });
+  const high = await measure();
+  expect(high.height - long.height).toBeCloseTo(280, 0);
+  expect(Math.abs(high.free)).toBeLessThan(1);
+  await page.setViewportSize({ width: 680, height: 300 });
+  const low = await measure();
+  expect(low.height).toBeGreaterThan(80);
+  expect(low.windowScrolls).toBe(true);
+});
+
 test('the spinner stands still for those who want no motion', async ({ page }) => {
   await open(page, [], review('a'), 'dark', '', [approved('a')]);
   await expect(page.locator('.sudo-window void-spinner')).toHaveCount(1);
@@ -850,6 +891,10 @@ if (dir) {
   const progress: Record<string, { view: unknown; runs: Fake[]; requests?: Fake[]; output?: object }> = {
     running: { view: review('a'), runs: [approved('a')],
       output: { stdout: 'resolving dependencies...\nPackages (1)  go-2:1.27.5-1\nTotal Download Size:  41.20 MiB\ngo-2:1.27.5-1-x86_64   18.6 MiB   34%' } },
+    'running-long': { view: review('a'), runs: [approved('a')],
+      output: { stdout: `resolving dependencies...\n${Array.from({ length: 40 }, (_, i) => `(${i + 1}/60) installing package-${i + 1}...\n`).join('')}` } },
+    unknown: { view: review('a'), runs: [ended('a', null, 5_000, { reason: 'the service stopped while the command ran' })],
+      output: { stdout: 'resolving dependencies...\n' } },
     done: { view: review('a'), runs: [ended('a', 0, 212_000, { result_read: true })],
       output: { stdout: 'checking package integrity...\nloading package files...\nupgrading go...\nRunning post-transaction hooks...\n' } },
     failed: { view: review('a'), runs: [ended('a', 1, 48_000, { result_read: true })],

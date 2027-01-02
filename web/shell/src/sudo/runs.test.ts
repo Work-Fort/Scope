@@ -13,12 +13,12 @@ describe('outcome', () => {
     expect(outcome(run())).toEqual({ word: 'Done', more: '', tone: 'success' });
     expect(outcome(run({ state: 'running', exit_code: null }))).toMatchObject({ word: 'Running' });
     expect(outcome(run({ exit_code: 1 }))).toMatchObject({ word: 'Failed', more: 'the command ended with error 1' });
-    expect(outcome(run({ state: 'not_run', exit_code: null }))).toMatchObject({ word: 'Failed' });
-    expect(outcome(run({ exit_code: null }))).toMatchObject({ word: 'Ended', tone: 'warning' });
-    expect(outcome(run({ state: 'new' as never }))).toMatchObject({ word: 'Ended', tone: 'warning' });
+    expect(outcome(run({ state: 'not_run', exit_code: null }))).toMatchObject({ word: 'Failed', more: 'the command did not start' });
+    expect(outcome(run({ exit_code: null }))).toMatchObject({ word: 'Ended', more: 'result unknown', tone: 'neutral' });
+    expect(outcome(run({ state: 'new' as never }))).toMatchObject({ word: 'Ended', more: 'result unknown', tone: 'neutral' });
   });
   it('says that a time limit stopped it, and no exit code', () => {
-    expect(outcome(run({ timed_out: true, exit_code: 137 }))).toMatchObject({ word: 'Failed', more: 'stopped at its time limit' });
+    expect(outcome(run({ timed_out: true, exit_code: 137 }))).toMatchObject({ word: 'Failed', more: 'stopped at the time limit' });
   });
 });
 

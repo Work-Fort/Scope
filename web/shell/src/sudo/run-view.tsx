@@ -13,8 +13,6 @@ import { OutputReader, elapsed, outcome, shownOutput, type Outcome } from './run
 /** Between two looks at the output of a command that runs; the second after one that failed. */
 export const OUTPUT_MS = 500;
 const RETRY_MS = 2_000;
-/** Lines of output in view; more are scrolled. */
-const LINES = 12;
 /** Lines that the log keeps. */
 const MAX_LINES = 100_000;
 
@@ -51,13 +49,18 @@ const Icon: Component<{ tone: Outcome['tone'] }> = (props) => (
     <Show when={props.tone !== 'default'} fallback={<Spinner />}>
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
         <circle cx="12" cy="12" r="10" />
-        <Show when={props.tone === 'success'} fallback={<path d="M12 7v6M12 16.5v.01" />}>
-          <path d="M8 12.5l2.7 2.7L16 9.5" />
-        </Show>
+        <Switch>
+          <Match when={props.tone === 'success'}><path d="M8 12.5l2.7 2.7L16 9.5" /></Match>
+          <Match when={props.tone === 'error'}><path d="M12 7v6M12 16.5v.01" /></Match>
+          <Match when={props.tone === 'neutral'}><path d="M8 12h8" /></Match>
+        </Switch>
       </svg>
     </Show>
   </span>
 );
+
+/** Voidable's plain alert is grey. */
+const alertColor = (tone: Outcome['tone']) => (tone === 'neutral' ? 'default' : tone);
 
 /** How it stands, for the list. */
 export const RunState: Component<{ run: SudoRun; now: number }> = (props) => (
@@ -110,7 +113,7 @@ const Output: Component<{ run: SudoRun }> = (props) => {
       </div>
       <Show when={!text()}>
         <p class="sudo-block sudo-muted" data-no-output>
-          {props.run.state === 'running' ? 'No output yet.' : '(empty)'}
+          {props.run.state === 'running' ? 'No output yet.' : 'No output.'}
         </p>
       </Show>
       <void-log-view
@@ -118,7 +121,7 @@ const Output: Component<{ run: SudoRun }> = (props) => {
         max-lines={MAX_LINES}
         aria-label="Output"
         hidden={!text()}
-        style={{ '--void-log-view-height': `calc(${Math.min(Math.max(lines(), 1), LINES)} * 1lh + 3 * var(--void-space-2))` }}
+        style={{ '--void-log-view-height': `calc(${Math.max(lines(), 1)} * 1lh + 3 * var(--void-space-2))` }}
         ref={(el) => (log = el as VoidLogView)}
       >
         <void-log-view-body />
@@ -151,7 +154,7 @@ export const RunView: Component<{ run: SudoRun; connected: boolean; fromList: bo
       </header>
       <div class="sudo-body">
         {/* No live region: its time changes every second. The window announces the word. */}
-        <void-alert color={state().tone} role="group" data-run-state={state().word}>
+        <void-alert color={alertColor(state().tone)} role="group" data-run-state={state().word}>
           <void-alert-description class="sudo-run-line">
             <span class="sudo-run-state" data-tone={state().tone}><Icon tone={state().tone} /></span>
             <span class="sudo-run-word">
