@@ -9,6 +9,7 @@ import type { Journey, Target } from './journeys.ts';
 import { changedPixels, crop, decodePng, summary, type Rect } from './png.ts';
 import { Probe, type ContentState, type FocusState } from './probe.ts';
 import { combine, definesVoidable, federated, type PackageSample, type PackageUse, type ShellBuild } from './shared.ts';
+import { StorageWatch } from './storage.ts';
 import { SHARED_PACKAGES, type Check, type Profile } from './suite.ts';
 
 export interface Problem {
@@ -89,6 +90,7 @@ export class Session {
   readonly context: BrowserContext;
   readonly page: Page;
   readonly probe: Probe;
+  private readonly storage: StorageWatch;
 
   private constructor(input: SessionInput, profile: Profile, context: BrowserContext, page: Page, cdp: CDPSession) {
     this.input = input;
@@ -96,6 +98,7 @@ export class Session {
     this.context = context;
     this.page = page;
     this.probe = new Probe(cdp);
+    this.storage = new StorageWatch(cdp);
   }
 
   static async open(input: SessionInput, profile: Profile): Promise<Session> {
@@ -134,6 +137,7 @@ export class Session {
       const url = script.hasSourceURL ? '' : script.url;
       const path = url.startsWith(`${ORIGIN}/`) ? new URL(url).pathname : '';
       const ours = path !== '' && this.input.shell.has(path.slice(1));
+      this.storage.script(script.scriptId, path, ours);
       const read = cdp
         .send('Debugger.getScriptSource', { scriptId: script.scriptId })
         .then(({ scriptSource }) => {
@@ -146,12 +150,21 @@ export class Session {
     });
     await cdp.send('Debugger.enable');
     await cdp.send('Debugger.setSkipAllPauses', { skip: true });
+    await this.storage.start(this.page, ORIGIN);
   }
 
   private onConsole(m: ConsoleMessage): void {
     // Chromium's line about a failed request: the check of the network counts those.
     if (m.type() !== 'error' || m.text().startsWith('Failed to load resource')) return;
     this.errors.push({ code: 'console_error', message: `${m.text()} (${m.location().url})`.slice(0, 1000) });
+  }
+
+  /** Each kind of browser storage that the app used until now. */
+  async stored(): Promise<Problem[]> {
+    await this.storage.settle();
+    return [...this.storage.uses.values()].map(({ api, from }) => ({
+      code: 'browser_storage', message: `The app uses ${api}, and nothing may be kept in the browser (${from})`.slice(0, 1000),
+    }));
   }
 
   private url(route: string): string {
@@ -161,6 +174,7 @@ export class Session {
   /** Loads a new document. What the one before had loaded says nothing about this one. */
   async goto(route: string): Promise<void> {
     await Promise.all(this.parsing);
+    await this.storage.settle();
     for (const scripts of [this.voidable.shell, this.voidable.app, this.unread]) scripts.clear();
     await this.page.goto(this.url(route), { timeout: LOAD_MS });
   }
@@ -287,6 +301,7 @@ export async function runSuite(input: SessionInput, profile: Profile): Promise<S
   const s = await Session.open(input, profile);
   const checks: SessionResult['checks'] = {};
   let stopped: string | undefined;
+  let stored: Problem[] = [];
   const abort = () => void s.close();
   input.signal.addEventListener('abort', abort, { once: true });
   try {
@@ -343,6 +358,8 @@ export async function runSuite(input: SessionInput, profile: Profile): Promise<S
   } catch (e) {
     stopped = input.signal.aborted ? 'the time ran out' : (e as Error).message.split('\n')[0]!.slice(0, 500);
   } finally {
+    // Before the signal is let go: a page that hangs doesn't answer until it is closed.
+    stored = await s.stored();
     input.signal.removeEventListener('abort', abort);
     await s.close();
   }
@@ -350,10 +367,8 @@ export async function runSuite(input: SessionInput, profile: Profile): Promise<S
   // These cover all that ran, so they count only if everything did.
   const { missingFiles, unanswered, answered, appFiles } = s.traffic;
   const open = [...unanswered];
-  if (s.errors.length > 0 || !stopped) {
-    checks.console_errors = judged(s.errors.slice(0, 20), { errors: s.errors });
-    // An error may come from an answer that the verifier couldn't give.
-    if (open.length > 0 && s.errors.length > 0) checks.console_errors.status = 'inconclusive';
+  if (stored.length > 0 || s.errors.length > 0 || !stopped) {
+    checks.console_errors = withStorage(stored, s.errors.slice(0, 20), open.length > 0 && s.errors.length > 0, { errors: s.errors, browser_storage: stored });
   }
   if (missingFiles.size > 0 || !stopped) {
     checks.network_errors = judged(
@@ -375,6 +390,16 @@ export async function runSuite(input: SessionInput, profile: Profile): Promise<S
     if (duplicates.length === 0 && !measured) checks.shared_packages.status = 'inconclusive';
   }
   return { checks, packages, ...(stopped ? { stopped } : {}) };
+}
+
+/**
+ * The result of a case that also covers the browser's storage. If `unsure`, `problems` may
+ * come from an answer that the verifier couldn't give. A use of the storage is a fault anyway.
+ */
+export function withStorage(stored: Problem[], problems: Problem[], unsure: boolean, measured: unknown, screenshots: CheckResult['screenshots'] = []): CheckResult {
+  if (unsure && stored.length > 0) return judged(stored, measured, screenshots);
+  const result = judged([...stored, ...problems], measured, screenshots);
+  return unsure ? { ...result, status: 'inconclusive' } : result;
 }
 
 /** The shell's bar and its menu stay above the app. */
@@ -593,10 +618,10 @@ export async function runJourney(input: SessionInput, profile: Profile, journey:
     }
     const shot = { name: 'end', png: await s.picture() };
     const open = [...s.traffic.unanswered];
-    const result = judged([...problems, ...s.errors.slice(0, 20)], { steps: done, without_fixture: open, errors: s.errors }, [shot]);
+    const stored = await s.stored();
+    const measured = { steps: done, without_fixture: open, errors: s.errors, browser_storage: stored };
     // Without an answer of its API, neither a failure nor a pass says much.
-    if (open.length > 0) result.status = 'inconclusive';
-    return { ...result, route: app.route };
+    return { ...withStorage(stored, [...problems, ...s.errors.slice(0, 20)], open.length > 0, measured, [shot]), route: app.route };
   } finally {
     input.signal.removeEventListener('abort', abort);
     await s.close();

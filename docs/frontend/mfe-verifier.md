@@ -44,11 +44,20 @@ Every check runs at 1440 × 900 and at 390 × 844, each starting in light and in
 | `unmount` | The app stays, throws, or leaves elements in the page |
 | `navigate_away_and_back` | The app doesn't show again |
 | `deep_link` | The app doesn't open from a notification or from a link |
-| `console_errors` | An error in the console, or one that nobody caught |
+| `console_errors` | An error in the console, or one that nobody caught. Also any use of the [browser's storage](#browser-storage) |
 | `network_errors` | The app asks for a file of its own that it doesn't have |
 | `shared_packages` | The page has a second copy of `@voidable/ui` or `@voidable/theme` in any state in which the app shows: after it opens, after use, after the theme switch, after the way back, from a notification and from a link. If a state can't be measured, the check is inconclusive |
 
 If anything isn't a pass, that profile runs a second time. Only a fault that shows both times is a failure; one that shows once is inconclusive.
+
+### Browser storage
+
+Nothing of an app may stay in the browser: keep it in the service's database. Any use of `localStorage`, `sessionStorage`, `indexedDB`, `caches`, `document.cookie` or `cookieStore`, also only to read or to look whether it is there, is a failure with the code `browser_storage`. It counts from the app's first script to the last page of the run, and in journeys. The message names the script, line and column of the first use of each.
+
+- It belongs to `console_errors`, as `schema_version` 1 fixes the names of the checks, and to the journey that did it. An API without a fixture doesn't make it inconclusive.
+- Catching the error, taking the value away again, a new frame or a worker doesn't hide it.
+- What the shell's own files do isn't the app's.
+- One read is allowed: Module Federation's runtime, which is in each app's build, looks for its debug switch `FEDERATION_DEBUG` in `localStorage`. It can't be turned off and stores nothing. The same code with another key is a failure.
 
 These never change the result:
 
@@ -128,4 +137,4 @@ The verifier measures from outside the app's page: a separate JavaScript world, 
 
 That is no border for hostile code. Run a build that you don't trust, such as a private draft or an external pull request, only in an isolated job without network, credentials or a real fort.
 
-An app can keep an error out of the console by catching it. The verifier can't report what an app hides that way.
+An app can keep an error out of the console by catching it. The verifier can't report what an app hides that way, except a use of the browser's storage.
