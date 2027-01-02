@@ -11,7 +11,7 @@ In the programs:
   filippo.io/hpke v0.4.0
   fyne.io/systray v1.12.3
   github.com/Microsoft/go-winio v0.6.4
-  github.com/Work-Fort/Proto v0.203.0
+  github.com/Work-Fort/Proto v0.209.0
   github.com/Work-Fort/Replicator v0.0.0-20270101170136-a4e3afcc8e6a
   github.com/dustin/go-humanize v1.1.0
   github.com/eclipse/paho.mqtt.golang v1.5.2
@@ -144,7 +144,7 @@ limitations under the License.
 @bufbuild/protobuf 2.17.0
 @workfort/proto 0.137.0
 @workfort/proto 0.208.0
-github.com/Work-Fort/Proto v0.203.0
+github.com/Work-Fort/Proto v0.209.0
 --------------------------------------------------------------------------------
 
                                  Apache License

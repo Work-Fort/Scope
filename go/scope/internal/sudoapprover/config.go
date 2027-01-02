@@ -156,7 +156,7 @@ func ParseConfig(text string) (*Config, error) {
 	c := &Config{
 		AdminGroup:             t.need("admin_group"),
 		AgentAccounts:          t.texts("agent_accounts", true),
-		SocketPath:             optional(t, "socket_path", "/run/workfort-sudo-approver/approver.sock"),
+		SocketPath:             optional(t, "socket_path", DefaultSocket),
 		ExpiresAfterSeconds:    t.number("expires_after_seconds", 0),
 		MaxOpenRequests:        int(t.number("max_open_requests", 5)),
 		MaxRequestsPerWindow:   int(t.number("max_requests_per_window", 10)),
@@ -217,4 +217,48 @@ func (c *Config) rootGroup(groups []string) int {
 	return slices.IndexFunc(groups, func(g string) bool {
 		return g == c.AdminGroup || slices.Contains(rootGroups, g) || slices.Contains(c.ForbiddenGroups, g)
 	})
+}
+
+// DefaultSocket is where the service listens, unless the config says otherwise.
+const DefaultSocket = "/run/workfort-sudo-approver/approver.sock"
+
+// Rights are what an account may do on this machine.
+type Rights struct {
+	// Approves: it can answer sudo requests, here or by signing for the machine.
+	Approves bool
+	// Root: it is root, or can become root without asking anyone.
+	Root bool
+}
+
+// RightsOf looks at the machine now. An error means that they are not known, also when the
+// config can't be read.
+func RightsOf(uid uint32) (Rights, error) {
+	return rightsOf(uid, DefaultConfig, DefaultSocket, 0, SystemAccounts{})
+}
+
+func rightsOf(uid uint32, config, socket string, trusted uint32, accounts Accounts) (Rights, error) {
+	if uid == 0 {
+		return Rights{Approves: true, Root: true}, nil
+	}
+	a, err := accounts.ByUID(uid)
+	if err != nil {
+		return Rights{}, err
+	}
+	if a == nil {
+		return Rights{}, fmt.Errorf("there is no user %d", uid)
+	}
+	groups, err := accounts.Groups(*a)
+	if err != nil {
+		return Rights{}, err
+	}
+	c := &Config{}
+	if _, err := os.Lstat(config); errors.Is(err, os.ErrNotExist) {
+		// No service on this machine, unless one runs with a config that we don't know.
+		if _, err := os.Lstat(socket); !errors.Is(err, os.ErrNotExist) {
+			return Rights{}, errors.New("a sudo approver is here, but not its config")
+		}
+	} else if c, err = LoadConfig(config, trusted); err != nil {
+		return Rights{}, err
+	}
+	return Rights{Approves: c.AdminGroup != "" && slices.Contains(groups, c.AdminGroup), Root: c.rootGroup(groups) >= 0}, nil
 }

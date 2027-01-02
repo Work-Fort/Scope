@@ -83,9 +83,14 @@ export async function changeGrants(
   const others = (await loadGrants(d)).filter((g) => !keys.has(granteeKey(g)));
   const notifyDirect = change === 'add' && !bulk && grantees.every((g) => g.kind === 'agent');
   const saved = await saveGrants(d, change === 'add' ? [...grantees, ...others] : others, notifyDirect);
-  const rank = new Map([...(change === 'add' ? grantees : []), ...shown].map((g, i) => [granteeKey(g), i] as const).reverse());
-  const last = rank.size + grantees.length + shown.length;
-  return saved.sort((a, b) => (rank.get(granteeKey(a)) ?? last) - (rank.get(granteeKey(b)) ?? last));
+  return newestFirst(saved, change === 'add' ? grantees : [], shown);
+}
+
+/** Those that were added come first, and then the others as in `shown`. */
+export function newestFirst(all: Grantee[], added: Grantee[], shown: Grantee[]): Grantee[] {
+  const rank = new Map([...added, ...shown].map((g, i) => [granteeKey(g), i] as const).reverse());
+  const last = added.length + shown.length;
+  return [...all].sort((a, b) => (rank.get(granteeKey(a)) ?? last) - (rank.get(granteeKey(b)) ?? last));
 }
 
 // --- Names -------------------------------------------------------------------

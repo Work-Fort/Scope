@@ -127,7 +127,7 @@ jobs:
           cd release-artifacts
           ls -l
           for arch in amd64 arm64; do
-            for file in "workfort-linux-$arch.xz" "workfort-sudo-approver-linux-$arch.tar.xz" "scope-browser-linux-$arch.tar.xz" workfort-web-shell.tar.xz workfort-third-party-notices.txt; do
+            for file in "workfort-linux-$arch.xz" "workfort-sudo-approver-linux-$arch.tar.xz" "scope-browser-linux-$arch.tar.xz" "scope-shell-linux-$arch.tar.xz" workfort-web-shell.tar.xz workfort-third-party-notices.txt; do
               [ -s "$file" ] || { echo "::error::no $file, so there is no release"; exit 1; }
             done
           done
@@ -138,7 +138,7 @@ jobs:
       - name: Create checksums file
         run: |
           cd release-artifacts
-          sha256sum workfort-* scope-browser-* > SHA256SUMS
+          sha256sum workfort-* scope-browser-* scope-shell-* > SHA256SUMS
 
       - name: Create release notes
         env:
@@ -197,6 +197,16 @@ jobs:
           sudo install -m755 scope-browser-linux-amd64/scope-browser /usr/local/bin/scope-browser
           \`\`\`
 
+          ### scope-shell (Linux, x86_64 and ARM64)
+          The command that an agent uses in its VM or job for a shell of a
+          computer that is shared with it. For ARM64 write \`arm64\` instead of
+          \`amd64\`.
+          \`\`\`bash
+          wget https://github.com/${REPO}/releases/download/${TAG}/scope-shell-linux-amd64.tar.xz
+          tar -xJf scope-shell-linux-amd64.tar.xz
+          sudo install -m755 scope-shell-linux-amd64/scope-shell /usr/local/bin/scope-shell
+          \`\`\`
+
           ### Linux desktop app
           On Arch Linux use the AUR package below. For other systems, such as
           Ubuntu 24.04, unpack \`workfort-desktop-linux-amd64.tar.xz\` (or
@@ -245,6 +255,7 @@ jobs:
             release-artifacts/workfort-web-shell.tar.xz
             release-artifacts/workfort-sudo-approver-linux-*.tar.xz
             release-artifacts/scope-browser-linux-*.tar.xz
+            release-artifacts/scope-shell-linux-*.tar.xz
             release-artifacts/workfort-desktop-*
             release-artifacts/workfort-mfe-verifier*
             release-artifacts/workfort-third-party-notices.txt

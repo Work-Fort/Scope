@@ -27,6 +27,7 @@ import (
 //     has one active stream.
 const (
 	nexus           = "nexus"
+	hive            = "hive"
 	connectPath     = "/v1/remote-devices/connect"
 	maxFramePayload = 256 << 10
 	// maxMessage is far above what Nexus sends.
@@ -331,7 +332,7 @@ func (s *session) publish() {
 		}
 	}
 	s.b.shared.change(func(st *Status) {
-		st.Connection, st.Error, st.Devices = Connected, nil, devices
+		st.Connection, st.Error, st.Devices, st.Shells = Connected, nil, devices, s.b.shellState()
 	})
 }
 
@@ -344,7 +345,7 @@ func (s *session) register() {
 			return o.LocalID == d.LocalID && (o.Busy || o.Lease != nil && o.Lease.Local)
 		})
 		// Not for the fort. A pointer is never equal to the last one, either.
-		d.Browser, d.PageTitle, d.PageOrigin = nil, "", ""
+		d.Browser, d.PageTitle, d.PageOrigin, d.Problem = nil, "", "", ""
 		list = append(list, registerDevice{d, busy})
 	}
 	if s.registered != nil && slices.Equal(list, s.registered) {
@@ -364,7 +365,7 @@ func (s *session) setDevices(devices []LocalDevice) (gone []uint32) {
 	s.devices, s.offered, s.gates = devices, nil, map[string]context.Context{}
 	for _, d := range devices {
 		g := s.b.shared.gate(d.LocalID)
-		if g.Err() != nil {
+		if g.Err() != nil || !d.usable() {
 			continue
 		}
 		if old := before[d.LocalID]; old != nil && old.Err() != nil {
@@ -460,7 +461,13 @@ func (s *session) openStream(f wire.DeviceFrame) {
 		if previous != nil {
 			<-previous // a cancelled claim frees the phone only when it ends
 		}
-		link, err := openDevice(ctx, s.b.transport, local, s.timing.open)
+		var link Link
+		err, limit := errRecipient, time.Now().Add(s.timing.open)
+		asking, done := context.WithDeadline(ctx, limit)
+		if kindOf(local) != ShellKind || s.b.mayUseShell(asking, local, f.Recipient) {
+			link, err = openDevice(ctx, s.b.transport, local, time.Until(limit))
+		}
+		done()
 		if ctx.Err() != nil {
 			// Closed while claiming: nobody waits for the answer.
 			if link != nil {
@@ -502,6 +509,11 @@ func (s *session) drop(id uint32, st *stream, why CloseReason) {
 }
 
 func (s *session) onOpened(e opened) {
+	if errors.Is(e.err, errRecipient) {
+		s.b.log.Warn("device bridge: the shell is leased to somebody that the user didn't allow", "device", e.stream.localID, "stream", e.id)
+		s.drop(e.id, e.stream, StaleBinding)
+		return
+	}
 	if e.err != nil {
 		s.b.log.Warn("device bridge: cannot open", "device", e.stream.localID, "stream", e.id, "error", e.err)
 		s.b.shared.setOpenError(e.stream.localID, e.err)
@@ -603,7 +615,7 @@ func (b *Bridge) showLocal() error {
 		return err
 	}
 	b.shared.attach(devices)
-	b.shared.change(func(st *Status) { st.Devices = plainStatus(devices) })
+	b.shared.change(func(st *Status) { st.Devices, st.Shells = plainStatus(devices), b.shellState() })
 	b.checkHeld(devices)
 	return nil
 }
@@ -633,7 +645,7 @@ func (b *Bridge) supervise(ctx context.Context) {
 				b.log.Debug("device bridge: cannot list the devices", "error", err)
 			}
 			idle := b.timing.poll
-			if b.browsers == nil && !b.shared.kindOn(adbKind) && !b.shared.kindOn(SerialKind) {
+			if b.browsers == nil && !b.shared.kindOn(adbKind) && !b.shared.kindOn(SerialKind) && !b.shared.kindOn(ShellKind) {
 				idle = time.Hour // nothing is listed
 			}
 			sleep(ctx, idle, changed, b.rescan)

@@ -25,6 +25,7 @@ describe('accessTerm', () => {
     expect(of({ kind: 'serial' })).toBe('They can use the serial port whenever you connect and share it, until you remove them.');
     expect(of({ kind: 'serial', session_only: true })).toBe('They can use the serial port until you stop sharing it.');
     expect(of({ kind: 'browser' })).toBe('They can use the browser whenever you share it, until you remove them.');
+    expect(of({ kind: 'shell' })).toBe('They can use this shell whenever you share it, until you remove them.');
     expect(of({ kind: 'browser', session_only: true })).toBe('They can use the tab until you stop sharing it.');
   });
 });

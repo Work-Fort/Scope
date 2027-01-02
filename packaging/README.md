@@ -10,6 +10,7 @@ These are the packages that ship. `.github/workflows/go-packages.yml` builds the
 | `build:go-server` | any | `workfort-server-linux-<amd64\|arm64>`, and the web shell as `workfort-web-shell.tar.xz` and `web-shell/`; all but the archive are for `server/Dockerfile` too | no |
 | `build:go-sudo-approver` | Linux | `workfort-sudo-approver` and `workfort-sudo-approve` ([docs](../docs/sudo-approver.md)), with cgo | no |
 | `build:go-browser` | any | `scope-browser-linux-<amd64\|arm64>.tar.xz`, the agents' side of a shared browser, static; `test-go-browser-package` uses a shared tab with the one for this machine | no |
+| `build:go-shell` | any | `scope-shell-linux-<amd64\|arm64>.tar.xz`, the agents' side of a shared shell, static | no |
 | `build:go-android-play` | any, with the Android SDK | `workfort-play.aab` for Google Play | no |
 | `aur/PKGBUILD` | Arch | the `workfort` package | no |
 

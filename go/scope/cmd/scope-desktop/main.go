@@ -36,6 +36,13 @@ func main() {
 		nativeHost(systemPlaces().config)
 		return
 	}
+	if len(os.Args) > 1 && os.Args[1] == shellHelper {
+		if err := runShellHelper(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, "workfort "+shellHelper+":", err)
+			os.Exit(1)
+		}
+		return
+	}
 	// First: the environment as WorkFort got it, for a restart after an update.
 	launch := update.Record(version == "dev")
 	at := systemPlaces()

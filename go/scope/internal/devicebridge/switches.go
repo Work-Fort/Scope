@@ -22,7 +22,13 @@ const prefsVersion = 2
 // switches are what the owner turned on; everything else is off. Each device has one, and
 // so has each kind; while that is off, those of the devices are remembered.
 type switches struct {
-	phones, serial, browsers bool
+	phones, serial, browsers, shells bool
+	// account is whom commands in shells run as, for all of them; "" until it is chosen.
+	account string
+	// shellFort is the fort that the user shared shells with (Options.FortID), and shellUsers
+	// who may use each, by local ID. Nothing else lets anybody use a shell: see shells.go.
+	shellFort  string
+	shellUsers map[string][]Recipient
 	// enabled has the devices that are turned on, by local ID; the value tells whether
 	// that outlasts this session.
 	enabled map[string]bool
@@ -34,6 +40,8 @@ func kindOf(localID string) string {
 		return SerialKind
 	case strings.HasPrefix(localID, browserPrefix):
 		return BrowserKind
+	case strings.HasPrefix(localID, shellPrefix):
+		return ShellKind
 	}
 	return adbKind
 }
@@ -46,6 +54,8 @@ func (w switches) kind(kind string) bool {
 		return w.serial
 	case BrowserKind:
 		return w.browsers
+	case ShellKind:
+		return w.shells && w.account != "" && w.shellFort != ""
 	}
 	return false
 }
@@ -70,18 +80,23 @@ func (w *switches) shareBrowser(localID string, lasting bool) {
 // prefs is the file. Enabled is for versions that had only this switch, for everything:
 // they must not share what nobody turned on, so it is always off.
 type prefs struct {
-	Version  int      `json:"version"`
-	Enabled  bool     `json:"enabled"`
-	Phones   bool     `json:"phones_enabled"`
-	Serial   bool     `json:"serial_enabled"`
-	Browsers bool     `json:"browsers_enabled"`
-	Devices  []string `json:"enabled_devices,omitempty"`
+	Version  int  `json:"version"`
+	Enabled  bool `json:"enabled"`
+	Phones   bool `json:"phones_enabled"`
+	Serial   bool `json:"serial_enabled"`
+	Browsers bool `json:"browsers_enabled"`
+	// Shells and Account are missing in the files of earlier versions: off.
+	Shells     bool                   `json:"shells_enabled"`
+	Account    string                 `json:"shell_account,omitempty"`
+	ShellFort  string                 `json:"shell_fort,omitempty"`
+	ShellUsers map[string][]Recipient `json:"shell_recipients,omitempty"`
+	Devices    []string               `json:"enabled_devices,omitempty"`
 }
 
 // readSwitches has everything off without a readable file of this version: an earlier one
 // doesn't say what the user chose.
 func readSwitches(dir string) switches {
-	w := switches{enabled: map[string]bool{}}
+	w := switches{enabled: map[string]bool{}, shellUsers: map[string][]Recipient{}}
 	data, err := os.ReadFile(filepath.Join(dir, prefsFile))
 	if err != nil {
 		return w
@@ -91,6 +106,11 @@ func readSwitches(dir string) switches {
 		return w
 	}
 	w.phones, w.serial, w.browsers = p.Phones, p.Serial, p.Browsers
+	if slices.Contains(shellAccounts, p.Account) {
+		w.shells, w.account = p.Shells, p.Account
+	}
+	w.shellFort = p.ShellFort
+	maps.Copy(w.shellUsers, p.ShellUsers)
 	for _, id := range p.Devices {
 		w.enabled[id] = true
 	}
@@ -101,7 +121,8 @@ func writeSwitches(dir string, w switches) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("create %s: %w", dir, err)
 	}
-	p := prefs{Version: prefsVersion, Phones: w.phones, Serial: w.serial, Browsers: w.browsers}
+	p := prefs{Version: prefsVersion, Phones: w.phones, Serial: w.serial, Browsers: w.browsers, Shells: w.shells, Account: w.account,
+		ShellFort: w.shellFort, ShellUsers: w.shellUsers}
 	for _, id := range slices.Sorted(maps.Keys(w.enabled)) {
 		if w.enabled[id] {
 			p.Devices = append(p.Devices, id)
@@ -218,7 +239,9 @@ func (s *shared) update(f func()) {
 func (s *shared) attach(devices []LocalDevice) {
 	var ids []string
 	for _, d := range devices {
-		ids = append(ids, d.LocalID)
+		if d.usable() {
+			ids = append(ids, d.LocalID)
+		}
 	}
 	s.mu.Lock()
 	same := slices.Equal(s.attached, ids)
@@ -236,10 +259,20 @@ func (b *Bridge) set(on bool, edit func(*switches)) (Status, error) {
 	b.shared.mu.Lock()
 	want := b.shared.switches
 	b.shared.mu.Unlock()
-	want.enabled = maps.Clone(want.enabled)
+	want.enabled, want.shellUsers = maps.Clone(want.enabled), maps.Clone(want.shellUsers)
 	edit(&want)
 	apply := func() {
-		b.shared.update(func() { b.shared.switches = want })
+		moved := false
+		b.shared.update(func() {
+			moved = b.shared.switches.account != want.account
+			b.shared.switches = want
+			if moved {
+				b.shared.endShellsLocked()
+			}
+		})
+		if moved && b.shells != nil {
+			b.shells.SetAccount(want.account)
+		}
 		b.Rescan() // the session tells Nexus
 	}
 	if !on {
@@ -257,22 +290,28 @@ func (b *Bridge) set(on bool, edit func(*switches)) (Status, error) {
 // SetEnabled turns phones and serial ports on or off together. The switches of the
 // devices stay as they are.
 func (b *Bridge) SetEnabled(on bool) (Status, error) {
+	if on && b.shellsOnly {
+		return b.Status(), ErrUnsupported
+	}
 	return b.set(on, func(w *switches) { w.phones, w.serial = on, on })
 }
 
-// StopSharing turns off everything and forgets which devices were on.
+// StopSharing turns off everything and forgets which devices were on, and who could use the
+// shells. The account of the shells stays, as it is this computer's and not a fort's.
 func (b *Bridge) StopSharing() error {
-	_, err := b.set(false, func(w *switches) { *w = switches{enabled: map[string]bool{}} })
+	_, err := b.set(false, func(w *switches) {
+		*w = switches{account: w.account, enabled: map[string]bool{}, shellUsers: map[string][]Recipient{}}
+	})
 	return err
 }
 
-// Shares tells whether phones, serial ports or a browser that is there are on: then the
-// fort for them has been chosen.
+// Shares tells whether phones, serial ports, shells or a browser that is there are on: then
+// the fort for them has been chosen.
 func (b *Bridge) Shares() bool {
 	b.shared.mu.Lock()
 	w := b.shared.switches // its map is replaced, never changed
 	b.shared.mu.Unlock()
-	if w.phones || w.serial {
+	if w.phones || w.serial || w.shells {
 		return true
 	}
 	if b.browsers == nil {
@@ -282,9 +321,19 @@ func (b *Bridge) Shares() bool {
 	return slices.ContainsFunc(devices, func(d LocalDevice) bool { return w.shares(d.LocalID) })
 }
 
-// SetKindEnabled turns all phones ("adb"), serial ports ("serial") or browsers ("browser")
-// on or off. The switches of the devices stay as they are.
+// SetKindEnabled turns all phones ("adb"), serial ports ("serial"), browsers ("browser") or
+// shells ("shell") on or off. The switches of the devices stay as they are. Shells only go off
+// here: ShareShells turns them on.
 func (b *Bridge) SetKindEnabled(kind string, on bool) (Status, error) {
+	if kind == ShellKind {
+		if on {
+			return b.Status(), ErrOwnWindow
+		}
+		return b.set(false, func(w *switches) { w.shells = false })
+	}
+	if on && b.shellsOnly {
+		return b.Status(), ErrUnsupported
+	}
 	var of func(*switches) *bool
 	switch kind {
 	case adbKind:
@@ -306,10 +355,13 @@ func (b *Bridge) ShareBrowser(localID string, lasting bool) error {
 	return err
 }
 
-// SetDeviceEnabled turns one device on or off. A phone or serial port is shared only while
-// its kind is on too; a browser turns on its kind. Who may use the device stays as it is in
-// the fort.
+// SetDeviceEnabled turns one device on or off. A phone, serial port or shell is shared only
+// while its kind is on too; a browser turns on its kind. Who may use the device stays as it is in
+// the fort. A shell only goes off here: ShareShell turns it on.
 func (b *Bridge) SetDeviceEnabled(localID string, on bool) (Status, error) {
+	if on && kindOf(localID) == ShellKind {
+		return b.Status(), ErrOwnWindow
+	}
 	s := b.Status()
 	i := slices.IndexFunc(s.Devices, func(d DeviceStatus) bool { return d.LocalID == localID })
 	if i < 0 {
@@ -329,9 +381,11 @@ func (b *Bridge) SetDeviceEnabled(localID string, on bool) (Status, error) {
 }
 
 // Move closes the connection to the fort, runs f, which may choose another fort, and
-// connects again to what is the fort then.
+// connects again to what is the fort then. Shells don't come along.
 func (b *Bridge) Move(f func() error) error {
 	b.shared.update(func() { b.shared.pauses++ })
 	defer b.shared.update(func() { b.shared.pauses-- })
-	return f()
+	err := f()
+	b.CheckShellFort()
+	return err
 }

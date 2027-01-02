@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+#MISE description="Package scope-shell, the agents' side of a lent shell, as static Linux programs; arguments are processors (default: amd64 arm64)"
+set -euo pipefail
+
+source packaging/version.sh
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+# The same files give the same archive. Only GNU tar has these options.
+reproducible=()
+if tar --version | grep GNU > /dev/null; then
+  reproducible=(--sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner --mode=u=rwX,go=rX)
+fi
+
+[ $# -gt 0 ] || set -- amd64 arm64
+for arch in "$@"; do
+  name=scope-shell-linux-$arch
+  mkdir "$work/$name"
+  (cd go/scope && CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -trimpath \
+    -ldflags "-s -w -X main.version=v$version" -o "$work/$name/scope-shell" ./cmd/scope-shell)
+  if [ "$arch" = "$(go env GOHOSTARCH)" ] && [ "$(go env GOHOSTOS)" = linux ]; then
+    test "$("$work/$name/scope-shell" --version)" = "scope-shell v$version"
+  fi
+  cp LICENSE.md THIRD-PARTY-NOTICES.txt "$work/$name/"
+  tar -C "$work" ${reproducible[@]+"${reproducible[@]}"} -cJf "$out/$name.tar.xz" "$name"
+  echo "Built $out/$name.tar.xz"
+done

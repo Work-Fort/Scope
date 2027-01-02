@@ -46,6 +46,7 @@ const PROGRAMS = [
     ['linux', arch, '0', 'embed_web', './cmd/scope-server'],
     ['linux', arch, '1', 'embed_web', './cmd/scope-server'],
     ['linux', arch, '0', '', './cmd/scope-browser'],
+    ['linux', arch, '0', '', './cmd/scope-shell'],
     ['linux', arch, '1', '', './cmd/workfort-sudo-approver', './cmd/workfort-sudo-approve'],
   ]),
   ['windows', 'amd64', '0', 'desktop,embed_web,direct_download', './cmd/scope-desktop'],

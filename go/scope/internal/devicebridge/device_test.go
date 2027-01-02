@@ -343,7 +343,7 @@ func TestSwitchClearsStatusAndLateWritesDoNotUndoIt(t *testing.T) {
 func TestStatusJSON(t *testing.T) {
 	s := newShared(switches{}, nil)
 	got, _ := json.Marshal(s.snapshot())
-	if want := `{"enabled":false,"phones_enabled":false,"serial_enabled":false,"browsers_enabled":false,"connection":"disabled","error":null,"devices":[],"local_listen":null}`; string(got) != want {
+	if want := `{"enabled":false,"phones_enabled":false,"serial_enabled":false,"browsers_enabled":false,"shells_enabled":false,"connection":"disabled","error":null,"devices":[],"local_listen":null}`; string(got) != want {
 		t.Errorf("got %s", got)
 	}
 	b := New(Options{ConfigDir: t.TempDir(), Fort: func() (string, string) { return "team", "Team Fort" }})

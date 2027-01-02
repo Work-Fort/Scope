@@ -26,7 +26,8 @@ func parts(t *testing.T) *app {
 	dir := t.TempDir()
 	a := &app{at: places{config: filepath.Join(dir, "c"), data: filepath.Join(dir, "d"), database: filepath.Join(dir, "scope.db")},
 		web: fstest.MapFS{"index.html": {Data: []byte("shell")}, "sudo-approval.html": {Data: []byte("review")}, "new-browser.html": {Data: []byte("setup")},
-			"browser-request.html": {Data: []byte("request")}, "share-files.html": {Data: []byte("files")}, "printer.html": {Data: []byte("printer")}}}
+			"browser-request.html": {Data: []byte("request")}, "share-files.html": {Data: []byte("files")}, "printer.html": {Data: []byte("printer")},
+			"shells.html": {Data: []byte("shells")}}}
 	if err := a.start(update.Record(true)); err != nil {
 		t.Fatal(err)
 	}
@@ -86,17 +87,25 @@ func TestCommandsReachTheirParts(t *testing.T) {
 	}
 }
 
-// Without the bridge, the page isn't offered any of its commands, and so doesn't show it.
-func TestTheDeviceBridgeIsAllOrNothing(t *testing.T) {
+// Without the rest of the bridge, the page is told that there are only shells, and nothing
+// else can be turned on.
+func TestTheDeviceBridgeIsAllOrShells(t *testing.T) {
 	a := parts(t)
 	for _, command := range devicebridge.Commands {
-		if got := slices.Contains(a.host.Bootstrap().Capabilities, command); got != hasDeviceBridge {
-			t.Errorf("%s offered: %t, want %t", command, got, hasDeviceBridge)
+		if !slices.Contains(a.host.Bootstrap().Capabilities, command) {
+			t.Errorf("%s isn't offered", command)
 		}
 	}
-	_, err := a.answer(context.Background(), "get_device_bridge_status", json.RawMessage("{}"))
-	if (err == nil) != hasDeviceBridge || (a.bridge != nil) != hasDeviceBridge {
-		t.Errorf("answered: %v, bridge %v", err, a.bridge)
+	got, err := a.answer(context.Background(), "get_device_bridge_status", json.RawMessage("{}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := got.(devicebridge.Status); s.ShellsOnly == hasDeviceBridge || s.Shells == nil || s.ShellsEnabled {
+		t.Errorf("%+v", s)
+	}
+	_, err = a.answer(context.Background(), "set_device_kind_enabled", json.RawMessage(`{"kind":"adb","enabled":true}`))
+	if (err == nil) != hasDeviceBridge {
+		t.Errorf("phones: %v", err)
 	}
 }
 

@@ -9,14 +9,16 @@ Rust server before it made.
 | `cmd/scope-android` | the library of the Android app in [`android/`](../../android/README.md): `internal/native` over JNI |
 | `cmd/scope-desktop` | the desktop application; needs `-tags desktop` |
 | `cmd/scope-browser` | the agent's side of `internal/browserbridge`, in its VM or job: one typed action per run, JSON out; `scope-browser --help` |
+| `cmd/scope-shell` | the agent's side of `internal/shellbridge`, in its VM or job: one command per run; `scope-shell --help` |
 | `internal/webview`, `internal/clock` | windows of the system's WebView, locked to one loopback server each; the system's clock format and time zone |
 | `internal/desktop` | tray, preferences, the window's place, single instance and its private channels, log; `toast`: notifications; `update`: new releases and a replaced program |
 | `internal/sudoapproval` | agents' `sudo` requests: the client of the root service's socket, and what the approval window may do |
 | `internal/hardwarekey` | approving, signing and unlocking with a hardware key ([`docs/hardware-key.md`](../../docs/hardware-key.md)): rules and protocols; `device`: the systems' ways to a key; `screen`: native screens |
 | `internal/local` | Local WorkFort: setup, start, stop, updates, keepers; `stack`: container engine, manifest, secrets; `apps`: App Store installs, games, tools |
 | `internal/browserbridge` | an isolated Chrome for agents, in typed steps that the owner allows, over `workfort.scope.v1` |
-| `internal/devicebridge` | phones on USB, serial ports and browsers for the fort's Nexus, and their loans |
+| `internal/devicebridge` | phones on USB, serial ports, browsers and shells for the fort's Nexus, and their loans |
 | `internal/serialbridge` | serial ports: finding and opening them, and RFC 2217 over any byte stream |
+| `internal/shellbridge` | agents' commands in this computer's shells over `workfort.scope.v1`: managed jobs, and the account that they run as, with the helper of the separate one |
 | `internal/nativemessaging` | the desktop app's side of the Chrome co-pilot ([`PROTOCOL.md`](../../extensions/chrome/PROTOCOL.md)): frames, messages, shares and sessions, the relay in the process that the browser starts, and the host manifest for the browsers |
 | `internal/providersignin` | signs an agent account in to ChatGPT for Hive ([`docs/frontend/provider-sign-in.md`](../../docs/frontend/provider-sign-in.md)) |
 | `internal/webdist` | the built shell inside the programs, with the tag `embed_web` |
@@ -29,7 +31,7 @@ Rust server before it made.
 | `internal/oidc`, `internal/account` | sign-in (OIDC with PKCE), and the apps' stored sign-in per fort |
 | `internal/passport` | the web server's check of session cookies at the fort's sign-in service |
 | `internal/discovery`, `internal/notify` | Pylon's service list; notification streams and the bell |
-| `internal/wire` | the shared Proto messages, mapped onto `internal/domain`; nothing else imports Proto; `browserv1`: the messages of the browser bridge |
+| `internal/wire` | the shared Proto messages, mapped onto `internal/domain`; nothing else imports Proto; `browserv1`, `shellv1`: the messages of the browser and shell bridges |
 | `internal/netx`, `internal/httpx` | clients for the adapters; answering callers, for the server and the proxy |
 | `internal/store`, `internal/config` | SQLite or Postgres storage; `config.yaml` |
 | `internal/host`, `internal/loopback` | the apps' private backend, reachable by their own WebView only |
