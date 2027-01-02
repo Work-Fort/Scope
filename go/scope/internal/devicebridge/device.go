@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// Package devicebridge lends phones on this computer's USB, its serial ports and
-// browsers to the fort, without libusb and without adb on this computer.
+// Package devicebridge lends phones on this computer's USB, its serial ports, browsers
+// and shells to the fort, without libusb and without adb on this computer.
 //
 // One outbound WebSocket to Nexus registers the attached devices; Nexus leases
 // them to VMs and jobs and opens byte streams over the same socket (tunnel.go).
@@ -33,10 +33,14 @@ const (
 	// BrowserKind is a browser on this computer: one of its own for agents, or a tab
 	// that the user shares. Nothing that is allowed for another kind counts for it.
 	BrowserKind = "browser"
+	// ShellKind is a shell of this computer, in which agents run commands (shells.go).
+	// Nothing that is allowed for another kind counts for it.
+	ShellKind = "shell"
 	// serialPrefix starts the LocalID of every serial port, and of nothing else;
-	// browserPrefix that of every browser.
+	// browserPrefix that of every browser, and shellPrefix that of every shell.
 	serialPrefix  = "serial:"
 	browserPrefix = "browser:"
+	shellPrefix   = "shell:"
 )
 
 // SerialLocalID is the LocalID of a serial port.
@@ -45,6 +49,9 @@ func SerialLocalID(id string) string { return serialPrefix + id }
 // BrowserLocalID is the LocalID of a browser.
 func BrowserLocalID(id string) string { return browserPrefix + id }
 
+// ShellLocalID is the LocalID of a shell.
+func ShellLocalID(id string) string { return shellPrefix + id }
+
 // noun is what the user calls the device.
 func noun(localID string) string {
 	switch {
@@ -52,11 +59,13 @@ func noun(localID string) string {
 		return "serial port"
 	case strings.HasPrefix(localID, browserPrefix):
 		return "browser"
+	case strings.HasPrefix(localID, shellPrefix):
+		return "shell"
 	}
 	return "phone"
 }
 
-// LocalDevice is a phone, serial port or browser of this computer.
+// LocalDevice is a phone, serial port, browser or shell of this computer.
 type LocalDevice struct {
 	// LocalID is stable; Nexus echoes it in "registered".
 	LocalID string `json:"local_id"`
@@ -73,6 +82,8 @@ type LocalDevice struct {
 	PageTitle string `json:"page_title,omitempty"`
 	// PageOrigin is the website that goes with PageTitle, if it has one. Also for the user only.
 	PageOrigin string `json:"page_origin,omitempty"`
+	// Problem is why a shell can't be used; see ShellUnavailable. Also for the user only.
+	Problem string `json:"problem,omitempty"`
 }
 
 // BrowserAccess is where an isolated browser may go, and for how long.
@@ -197,7 +208,7 @@ type Link interface {
 	Released() <-chan struct{}
 }
 
-// Transport is where devices come from: USB, serial ports, browsers, or a fake in tests.
+// Transport is where devices come from: USB, serial ports, browsers, shells, or a fake in tests.
 type Transport interface {
 	// List returns the attached phones, sorted by LocalID.
 	List() ([]LocalDevice, error)

@@ -331,7 +331,7 @@ func (s *session) publish() {
 		}
 	}
 	s.b.shared.change(func(st *Status) {
-		st.Connection, st.Error, st.Devices = Connected, nil, devices
+		st.Connection, st.Error, st.Devices, st.Shells = Connected, nil, devices, s.b.shellState()
 	})
 }
 
@@ -344,7 +344,7 @@ func (s *session) register() {
 			return o.LocalID == d.LocalID && (o.Busy || o.Lease != nil && o.Lease.Local)
 		})
 		// Not for the fort. A pointer is never equal to the last one, either.
-		d.Browser, d.PageTitle, d.PageOrigin = nil, "", ""
+		d.Browser, d.PageTitle, d.PageOrigin, d.Problem = nil, "", "", ""
 		list = append(list, registerDevice{d, busy})
 	}
 	if s.registered != nil && slices.Equal(list, s.registered) {
@@ -364,7 +364,7 @@ func (s *session) setDevices(devices []LocalDevice) (gone []uint32) {
 	s.devices, s.offered, s.gates = devices, nil, map[string]context.Context{}
 	for _, d := range devices {
 		g := s.b.shared.gate(d.LocalID)
-		if g.Err() != nil {
+		if g.Err() != nil || !d.usable() {
 			continue
 		}
 		if old := before[d.LocalID]; old != nil && old.Err() != nil {
@@ -603,7 +603,7 @@ func (b *Bridge) showLocal() error {
 		return err
 	}
 	b.shared.attach(devices)
-	b.shared.change(func(st *Status) { st.Devices = plainStatus(devices) })
+	b.shared.change(func(st *Status) { st.Devices, st.Shells = plainStatus(devices), b.shellState() })
 	b.checkHeld(devices)
 	return nil
 }
@@ -633,7 +633,7 @@ func (b *Bridge) supervise(ctx context.Context) {
 				b.log.Debug("device bridge: cannot list the devices", "error", err)
 			}
 			idle := b.timing.poll
-			if b.browsers == nil && !b.shared.kindOn(adbKind) && !b.shared.kindOn(SerialKind) {
+			if b.browsers == nil && !b.shared.kindOn(adbKind) && !b.shared.kindOn(SerialKind) && !b.shared.kindOn(ShellKind) {
 				idle = time.Hour // nothing is listed
 			}
 			sleep(ctx, idle, changed, b.rescan)

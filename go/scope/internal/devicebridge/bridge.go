@@ -46,6 +46,11 @@ type Options struct {
 	Serial Transport
 	// Browsers are the browsers; see BrowserLocalID. Optional.
 	Browsers Transport
+	// Shells are the shells; see ShellLocalID. Optional.
+	Shells Shells
+	// ShellsOnly is for a system where the app shares nothing else. Then Transport, Serial
+	// and Browsers aren't used.
+	ShellsOnly bool
 	// Listen is the address of the TCP bridge; ListenEnv by default.
 	Listen string
 	Log    *slog.Logger
@@ -61,6 +66,8 @@ type Bridge struct {
 	log        *slog.Logger
 	transport  Transport
 	browsers   Transport // nil without
+	shells     Shells    // nil without
+	shellsOnly bool
 	shared     *shared
 	timing     timing
 	minBackoff time.Duration
@@ -75,10 +82,13 @@ type Bridge struct {
 
 // New reads the switches; nothing else happens before Run.
 func New(o Options) *Bridge {
-	if o.Transport == nil {
+	switch {
+	case o.ShellsOnly:
+		o.Transport, o.Serial, o.Browsers, o.Listen = nothing{}, nil, nil, ""
+	case o.Transport == nil:
 		o.Transport = NewUSB()
 	}
-	b := &Bridge{browsers: o.Browsers}
+	b := &Bridge{browsers: o.Browsers, shells: o.Shells, shellsOnly: o.ShellsOnly}
 	kindOn := func(kind string) func() bool { return func() bool { return b.shared.kindOn(kind) } }
 	o.Transport = switched{o.Transport, kindOn(adbKind)}
 	if o.Serial != nil {
@@ -87,10 +97,13 @@ func New(o Options) *Bridge {
 	if o.Browsers != nil {
 		o.Transport = withKind{o.Transport, browserPrefix, o.Browsers}
 	}
+	if o.Shells != nil {
+		o.Transport = withKind{o.Transport, shellPrefix, switched{o.Shells, kindOn(ShellKind)}}
+	}
 	if o.Log == nil {
 		o.Log = slog.Default()
 	}
-	if o.Listen == "" {
+	if o.Listen == "" && !o.ShellsOnly {
 		o.Listen = os.Getenv(ListenEnv)
 	}
 	if o.Fort == nil {
@@ -100,7 +113,16 @@ func New(o Options) *Bridge {
 	b.listen, b.log, b.transport = strings.TrimSpace(o.Listen), o.Log, newExclusive(o.Transport)
 	b.timing, b.minBackoff = defaultTiming, minBackoff
 	b.cuts, b.rescan = make(chan cutRequest), make(chan struct{}, 1)
-	b.shared = newShared(readSwitches(o.ConfigDir), func(s Status) {
+	on := readSwitches(o.ConfigDir)
+	if o.ShellsOnly {
+		on.phones, on.serial, on.browsers = false, false, false
+	}
+	if o.Shells == nil {
+		on.shells = false
+	} else {
+		o.Shells.SetAccount(on.account)
+	}
+	b.shared = newShared(on, func(s Status) {
 		s.Fort, s.FortName = o.Fort()
 		if o.Emit != nil {
 			o.Emit(StatusEvent, s)
@@ -109,6 +131,8 @@ func New(o Options) *Bridge {
 			o.OnStatus(s)
 		}
 	})
+	b.shared.status.ShellsOnly, b.shared.status.Shells = o.ShellsOnly, b.shellState()
+	b.shared.settle()
 	return b
 }
 
@@ -177,6 +201,8 @@ var Commands = []string{
 	"take_back_device",
 	"lend_device_locally",
 	"take_back_local_device",
+	"check_shell_account",
+	"set_shell_account",
 }
 
 func (b *Bridge) Invoke(ctx context.Context, command string, args json.RawMessage) (any, error) {
@@ -188,6 +214,7 @@ func (b *Bridge) Invoke(ctx context.Context, command string, args json.RawMessag
 		LeaseID  string `json:"leaseId"`
 		VMID     string `json:"vmId"`
 		JobID    string `json:"jobId"`
+		Account  string `json:"account"`
 		// How long: one of the two.
 		Seconds      uint64 `json:"seconds"`
 		UntilRevoked bool   `json:"untilRevoked"`
@@ -209,7 +236,7 @@ func (b *Bridge) Invoke(ctx context.Context, command string, args json.RawMessag
 		var err error
 		switch command {
 		case "set_device_kind_enabled":
-			s, err = b.SetKindEnabled(a.Kind, *a.Enabled)
+			s, err = b.SetKindEnabled(ctx, a.Kind, *a.Enabled)
 		case "set_device_sharing_enabled":
 			s, err = b.SetDeviceEnabled(a.LocalID, *a.Enabled)
 		default:
@@ -231,6 +258,10 @@ func (b *Bridge) Invoke(ctx context.Context, command string, args json.RawMessag
 			return nil, b.Extend(ctx, a.DeviceID, a.LeaseID, d)
 		}
 		return nil, b.LendLocally(a.LocalID, d)
+	case "check_shell_account":
+		return b.CheckShells(ctx)
+	case "set_shell_account":
+		return b.SetShellAccount(ctx, a.Account)
 	case "take_back_local_device":
 		b.TakeBackLocally(a.LocalID)
 		return nil, nil
