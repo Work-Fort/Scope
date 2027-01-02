@@ -305,7 +305,7 @@ function applyFontSize(resolved: ResolvedTheme): void {
     if (own) style.setProperty(FONT_SIZE, own);
     else style.removeProperty(FONT_SIZE);
   } else {
-    const base = Number.parseFloat(resolved.values[FONT_SIZE]) || 0.875;
+    const base = Number.parseFloat(resolved.values[FONT_SIZE]) || 1;
     style.setProperty(FONT_SIZE, `${(base * scale).toFixed(4)}rem`);
   }
 }

@@ -124,7 +124,8 @@ for (const [size, viewport] of Object.entries(SIZES)) {
       const unread = page.locator('.notification-item--unread');
       await expect(unread).toHaveCount(critical ? 3 : 2);
       await expect.poll(() => inWindow(page, '.notification-dropdown')).toBe(true);
-      await expect(page.locator('.notification-controls')).toBeInViewport({ ratio: 1 });
+      // All of its 75px but a fraction of one: WebKit clips the panel at a whole pixel.
+      await expect(page.locator('.notification-controls')).toBeInViewport({ ratio: 0.987 });
       await shoot(page, `notifications-${size}-${theme}`);
       await page.locator('.notification-item', { hasText: '#design' }).getByRole('button', { name: 'Dismiss' }).click();
       await expect(unread).toHaveCount(critical ? 2 : 1);

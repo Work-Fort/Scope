@@ -198,7 +198,7 @@ const (
 )
 
 // printerHeights are for what each window shows.
-var printerHeights = map[printerTask]int{taskAdd: 640, taskEdit: 520, taskCode: 340, taskReconnect: 400}
+var printerHeights = map[printerTask]int{taskAdd: 680, taskEdit: 520, taskCode: 340, taskReconnect: 400}
 
 // fits fails when there is nothing to ask about the printer.
 func (t printerTask) fits(ask printerbridge.Asked) error {

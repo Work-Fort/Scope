@@ -45,7 +45,7 @@ async function open(page: Page, scheme = 'dark'): Promise<string[]> {
   page.on('pageerror', (e) => problems.push(String(e)));
   await page.addInitScript(installHostMock);
   await page.addInitScript((theme) => Object.assign((window as any).__host.commands, { new_browser_theme: () => theme }), scheme);
-  await page.setViewportSize({ width: 560, height: 620 });
+  await page.setViewportSize({ width: 560, height: 720 });
   await page.goto(origin);
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('New browser for agents');
   return problems;
