@@ -559,12 +559,12 @@ const AppStore: Component = () => {
         <Show
           when={up()}
           fallback={
-            <void-button size="sm" variant="ghost" prop:disabled={disabled() || p.app.state === 'missing'} ref={voidOn('void-button', 'void-click', () => void lifecycle(p.app.name, 'start'))} data-action="start">
+            <void-button size="sm" prop:disabled={disabled() || p.app.state === 'missing'} ref={voidOn('void-button', 'void-click', () => void lifecycle(p.app.name, 'start'))} data-action="start">
               Start
             </void-button>
           }
         >
-          <void-button size="sm" variant="ghost" prop:disabled={disabled()} ref={voidOn('void-button', 'void-click', () => void lifecycle(p.app.name, 'stop'))} data-action="stop">
+          <void-button size="sm" prop:disabled={disabled()} ref={voidOn('void-button', 'void-click', () => void lifecycle(p.app.name, 'stop'))} data-action="stop">
             Stop
           </void-button>
         </Show>

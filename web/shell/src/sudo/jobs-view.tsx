@@ -109,7 +109,7 @@ const JobCard: Component<{
           </For>
         </ul>
         <Show when={props.job.runs.length > FEW_RUNS}>
-          <void-button size="sm" variant="ghost" data-all-runs ref={voidOn('void-button', 'void-click', () => props.onAll())}>
+          <void-button size="sm" data-all-runs ref={voidOn('void-button', 'void-click', () => props.onAll())}>
             {props.all ? 'Show Fewer' : `Show All ${props.job.runs.length}`}
           </void-button>
         </Show>
@@ -218,7 +218,7 @@ const JobsView: Component<{ jobs: SudoJobs; now: number }> = (props) => {
         </Show>
       </div>
       <footer class="sudo-footer">
-        <void-button variant="ghost" ref={voidOn('void-button', 'void-click', () => void showSudoRequest(null))}>
+        <void-button ref={voidOn('void-button', 'void-click', () => void showSudoRequest(null))}>
           All Requests
         </void-button>
       </footer>

@@ -98,7 +98,6 @@ const CopyButton: Component<{ what: 'command' | 'script'; text: string }> = (pro
     <Show when={props.text}>
       <void-button
         size="sm"
-        variant="ghost"
         data-copy={props.what}
         // Only while idle: it would hide the result from screen readers.
         aria-label={result() ? undefined : `Copy ${props.what}`}
@@ -232,7 +231,6 @@ const Review: Component<{ fort?: string; detail: SudoDetail; item: SudoItem; fro
           <p class="sudo-error" role="alert">{error() || props.item.failed}</p>
         </Show>
         <void-button
-          variant="ghost"
           ref={voidOn('void-button', 'void-click', () => void (props.fromList ? showSudoRequest(null) : closeSudoWindow()))}
         >
           {props.fromList ? 'All Requests' : 'Later'}
@@ -269,10 +267,10 @@ const List: Component<{ state: SudoState; now: number }> = (props) => {
         <p class="sudo-meta">
           <span>Agents want to run these as root.</span>
           <Show when={props.state.device}>
-            <void-button size="sm" variant="ghost" data-show-device ref={voidOn('void-button', 'void-click', () => void showSudoDevice())}>
+            <void-button size="sm" data-show-device ref={voidOn('void-button', 'void-click', () => void showSudoDevice())}>
               This Device’s Key
             </void-button>
-            <void-button size="sm" variant="ghost" data-show-jobs ref={voidOn('void-button', 'void-click', () => void showSudoJobs())}>
+            <void-button size="sm" data-show-jobs ref={voidOn('void-button', 'void-click', () => void showSudoJobs())}>
               Fixed Jobs
             </void-button>
           </Show>
@@ -376,7 +374,7 @@ const Device: Component<{ device: SudoDevice }> = (props) => {
         </section>
       </div>
       <footer class="sudo-footer">
-        <void-button variant="ghost" ref={voidOn('void-button', 'void-click', () => void showSudoRequest(null))}>
+        <void-button ref={voidOn('void-button', 'void-click', () => void showSudoRequest(null))}>
           All Requests
         </void-button>
         <span class="sudo-gap sudo-muted" role="status">{copied()}</span>

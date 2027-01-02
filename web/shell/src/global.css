@@ -4,7 +4,7 @@
   /* Fixed: the type scale is in rem, so a root size that followed the text size
      setting would apply it twice (150% drew text at 225%). */
   html {
-    font-size: 87.5%;
+    font-size: 100%;
   }
 
   body, #app {
@@ -1212,6 +1212,9 @@ void-nav-bar {
   display: flex;
   flex-direction: column;
   padding: 0;
+  /* A <void-shell> in here, also a service's, fills the room under the top bar. */
+  container-type: size;
+  --void-shell-height: 100cqh;
 }
 
 .shell-unavailable {
@@ -1992,14 +1995,11 @@ void-nav-bar {
 }
 
 /* --- App Store --- */
-/* A <void-shell> inside the shell: it fills the room under the top bar, and only the page scrolls. */
+/* A <void-shell> inside the shell: .shell-content gives it its height, and only the page scrolls. */
 .app-store {
   flex: 1 1 0;
   min-height: 0;
   align-items: stretch;
-}
-.app-store > void-sidebar {
-  height: auto;
 }
 .app-store__main {
   flex: 1 1 0;
@@ -2071,7 +2071,6 @@ void-nav-bar {
 .app-store__grid {
   --void-card-grid-gap: var(--void-space-6);
   --void-card-padding: var(--void-space-5);
-  --void-card-header-rule: 0;
   grid-template-columns: repeat(auto-fill, minmax(min(max(21.5rem, 300px), 100%), 1fr));
 }
 /* Inside the card's title: the icon beside the name and the tagline. */
