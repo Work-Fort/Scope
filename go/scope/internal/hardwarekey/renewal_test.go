@@ -110,7 +110,9 @@ type issuer struct {
 	// waiting: the install error of a certificate that is uploaded but unused.
 	waiting wire.RenewalErrorCode
 	refuse  int // the next calls, with 401
-	change  func(*wire.RenewalOperation)
+	// answer, if set, is the one to every call.
+	answer http.HandlerFunc
+	change func(*wire.RenewalOperation)
 }
 
 func (s *issuer) operation(key string) {
@@ -191,6 +193,10 @@ func (s *issuer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if s.refuse > 0 {
 		s.refuse--
 		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+	if s.answer != nil {
+		s.answer(w, r)
 		return
 	}
 	body := get(io.ReadAll(r.Body))
@@ -932,10 +938,72 @@ func TestRenewalSendsNoOtherToken(t *testing.T) {
 		t.Errorf("%d sign-ins", b.signIns)
 	}
 	b.issuer.refuse = 99
-	b.finish("service")
+	b.finish("rejected")
 	if b.signIns != 3 {
 		t.Errorf("%d sign-ins", b.signIns)
 	}
+}
+
+// A refusal is an answer: only an issuer that can't be reached, or fails, isn't available.
+func TestRenewalRefusals(t *testing.T) {
+	t.Parallel()
+	const signIn = "The request was refused: the issuer refused the sign-in, so nothing was renewed."
+	const unavailable = "The service didn't answer: the issuer isn't available."
+	const other = "The request was refused: the issuer didn't accept it."
+	for _, c := range []struct {
+		status int
+		code   wire.RenewalErrorCode // 0: the answer isn't the issuer's JSON
+		want   string
+	}{
+		{401, 0, signIn},
+		{401, wire.RenewalUnavailable, signIn},
+		{403, 0, signIn},
+		{403, wire.RenewalPermissionDenied, "The request was refused: you may not renew these certificates."},
+		{400, 0, other},
+		{404, 0, other},
+		{422, wire.RenewalInvalidRequest, other},
+		{409, wire.RenewalInProgress, "The request was refused: another renewal isn't finished yet."},
+		{500, 0, unavailable},
+		{502, 0, unavailable},
+		{503, wire.RenewalUnavailable, unavailable},
+	} {
+		b := newRenewalBench(t)
+		b.issuer.answer = func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(c.status)
+			if c.code == 0 {
+				io.WriteString(w, "<h1>No</h1>")
+				return
+			}
+			w.Write(get(wire.Encode(&wire.RenewalError{Code: c.code})))
+		}
+		if _, _, err := b.Next(t.Context()); err == nil || err.Error() != c.want {
+			t.Errorf("%d with code %d: %v", c.status, c.code, err)
+		}
+	}
+}
+
+func TestRenewalWithARefusedSignIn(t *testing.T) {
+	t.Parallel()
+	refused := func(b *renewalBench, want string) {
+		t.Helper()
+		b.issuer.refuse = 99
+		_, _, err := b.Next(t.Context())
+		b.want(err, "rejected")
+		if err.Error() != want {
+			t.Errorf("%q", err)
+		}
+		b.word("rejected")
+		b.issuer.refuse = 0
+	}
+	const nothing = "The request was refused: the issuer refused the sign-in, so nothing was renewed."
+	b := newRenewalBench(t)
+	refused(b, nothing)
+	b.sign()
+	refused(b, nothing) // one of two certificates is of no use
+	b.sign()
+	// The issuer may have all of them now, so nothing is said about that.
+	refused(b, "The request was refused: the issuer refused the sign-in.")
+	b.finish(nil)
 }
 
 func TestRenewalOfSomeoneElse(t *testing.T) {

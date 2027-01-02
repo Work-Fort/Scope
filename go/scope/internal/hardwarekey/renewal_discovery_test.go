@@ -433,6 +433,14 @@ func TestRenewalFollowsTheInstall(t *testing.T) {
 		follow(b, func(s *issuer) { s.unused = false; s.install(); b.route(nil) })
 		b.word(StatusCompleted)
 	})
+	for _, status := range []int{http.StatusForbidden, http.StatusTooManyRequests} {
+		t.Run(fmt.Sprintf("a proxy that answers %d for a while", status), func(t *testing.T) {
+			b := installing(t)
+			b.route(func(_ http.Handler, w http.ResponseWriter, _ *http.Request) { w.WriteHeader(status) })
+			follow(b, func(s *issuer) { s.unused = false; s.install(); b.route(nil) })
+			b.word(StatusCompleted)
+		})
+	}
 	t.Run("nobody hears of it", func(t *testing.T) {
 		b := installing(t)
 		b.restart() // without a sign-in, nor one that is asked for
