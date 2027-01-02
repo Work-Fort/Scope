@@ -82,6 +82,7 @@ type app struct {
 	shells     shellWindow
 	request    browserRequest
 	fileShare  fileShare
+	computer   thisComputer
 
 	ready    atomic.Bool // the parts are there
 	window   atomic.Pointer[webview.Window]
@@ -95,7 +96,8 @@ func (a *app) route(commands []string, f invoke) {
 	for _, c := range commands {
 		if a.commands[c] != nil || slices.Contains(sudoapproval.ReviewCommands, c) || slices.Contains(newBrowserCommands, c) ||
 			slices.Contains(browserRequestCommands, c) || slices.Contains(shareFilesCommands, c) || slices.Contains(printerWindowCommands, c) ||
-			slices.Contains(shellWindowCommands, c) {
+			slices.Contains(shellWindowCommands, c) ||
+			slices.Contains(enrollCommands, c) || slices.Contains(noticeCommands, c) {
 			panic("command " + c + " can't be the main page's") // a mistake in this program
 		}
 		a.commands[c] = f
@@ -129,6 +131,7 @@ func (a *app) start(launch *update.Launch) error {
 	a.review, a.newBrowser, a.printers, a.shells = review{app: a}, newBrowser{app: a}, printers{app: a}, shellWindow{app: a, openWindow: webview.Open}
 	a.request.init(a)
 	a.fileShare.init(a)
+	a.computer.init(a)
 	paths := stack.NewLocalPaths(a.at.config)
 
 	a.toasts = toast.New(toast.Options{Emit: a.emit, ShowWindow: func() { mainWindow{a}.Show() },
@@ -159,6 +162,7 @@ func (a *app) start(launch *update.Launch) error {
 
 	a.route([]string{"get_host_time_zone"}, func(context.Context, string, json.RawMessage) (any, error) { return clock.ReadZone(), nil })
 	a.route([]string{"local_pick_directory"}, pickFolder)
+	a.route(computerCommands, a.computer.invokeMain)
 	a.route(desktop.Commands, func(ctx context.Context, c string, args json.RawMessage) (any, error) {
 		return a.desk.Invoke(ctx, c, args)
 	})
@@ -380,6 +384,7 @@ func (a *app) open() error {
 		desktop.Heartbeat(a.ctx, "main thread", func(sent, answered func()) { sent(); webview.Do(func() { answered() }) }, a.log.Trace)
 	})
 	a.work.Go(func() { desktop.Heartbeat(a.ctx, "page", w.Ping, a.log.Trace) })
+	a.work.Go(func() { a.computer.run(a.ctx) })
 	a.startSudo()
 	return nil
 }
@@ -463,6 +468,8 @@ func (a *app) stop() {
 		a.shells.end()
 		a.request.end()
 		a.fileShare.end()
+		a.computer.enroll.end()
+		a.computer.notice.end()
 	})
 	phase("host", func() {
 		if err := a.host.Close(); err != nil {

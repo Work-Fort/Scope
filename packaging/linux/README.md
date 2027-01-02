@@ -10,4 +10,6 @@ Install to /usr/local:
 
 This also installs an AppArmor profile where the system uses AppArmor. Ubuntu needs it: without it WebKit can't start its sandbox. Don't switch `kernel.apparmor_restrict_unprivileged_userns` off instead.
 
+To let a Fort manage this computer (Settings > Forts > This computer), the app needs polkit, which desktops have. `workfort-device` in here is the service for that, and off until then.
+
 Start in the background at login: `systemctl --user enable --now workfort`

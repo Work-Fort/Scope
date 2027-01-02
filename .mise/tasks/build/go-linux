@@ -9,13 +9,16 @@ arch=$(go env GOARCH)
 name=workfort-desktop-linux-$arch
 dir=$out/$name
 rm -rf "$dir"
-mkdir -p "$dir"/{bin,apparmor,share/applications,lib/systemd/user}
+mkdir -p "$dir"/{bin,apparmor,polkit,share/applications,lib/systemd/user,lib/systemd/system}
 (cd go/scope && go build -trimpath -buildmode=pie -tags desktop,embed_web,direct_download \
   -ldflags "-s -w -X main.version=v$version $extension_flag" -o "$dir/bin/workfort" ./cmd/scope-desktop)
 bash .mise/tasks/check/go-channel "$dir/bin/workfort" direct "$version"
+(cd go/scope && CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=v$version" -o "$dir/bin/workfort-device" ./cmd/workfort-device)
 
 install -m644 packaging/linux/workfort.desktop "$dir/share/applications/"
 sed 's|^ExecStart=/usr/bin/|ExecStart=/usr/local/bin/|' packaging/linux/workfort.service > "$dir/lib/systemd/user/workfort.service"
+sed 's|/usr/bin/|/usr/local/bin/|' packaging/device/workfort-device.service > "$dir/lib/systemd/system/workfort-device.service"
+sed 's|/usr/bin/|/usr/local/bin/|' packaging/device/app.workfort.device.policy > "$dir/polkit/app.workfort.device.policy"
 install -m644 packaging/linux/workfort.apparmor "$dir/apparmor/workfort"
 install -m644 packaging/linux/README.md LICENSE.md THIRD-PARTY-NOTICES.txt "$dir/"
 install -m755 packaging/linux/install.sh "$dir/"

@@ -81,6 +81,11 @@ func (h *Host) HasService(ctx context.Context, fort, name string) bool {
 	return h.server.HasService(ctx, fort, name)
 }
 
+// ServiceAddress is where a fort says that a service of it is, or "".
+func (h *Host) ServiceAddress(ctx context.Context, fort, name string) string {
+	return h.server.ServiceAddress(ctx, fort, name)
+}
+
 // WSPath is the advertised WebSocket of a fort's service that ends in suffix, or "".
 func (h *Host) WSPath(ctx context.Context, fort, name, suffix string) string {
 	return h.server.WSPath(ctx, fort, name, suffix)

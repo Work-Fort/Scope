@@ -103,6 +103,7 @@ jobs:
       # With cgo, so on a machine of its own architecture.
       - run: bash .mise/tasks/build/go-sudo-approver
       - run: bash .mise/tasks/build/go-browser ${{ matrix.arch }}
+      - run: bash .mise/tasks/build/go-device ${{ matrix.arch }}
       - name: A lent tab with the packaged scope-browser
         run: bash .mise/tasks/test-go-browser-package
       - run: bash .mise/tasks/build/go-shell ${{ matrix.arch }}
@@ -131,6 +132,7 @@ jobs:
             dist/go/workfort-sudo-approver-linux-*.tar.xz
             dist/go/scope-browser-linux-*.tar.xz
             dist/go/scope-shell-linux-*.tar.xz
+            dist/go/workfort-device-linux-*.tar.xz
           if-no-files-found: error
           retention-days: 14
 

@@ -11,6 +11,7 @@ These are the packages that ship. `.github/workflows/go-packages.yml` builds the
 | `build:go-sudo-approver` | Linux | `workfort-sudo-approver` and `workfort-sudo-approve` ([docs](../docs/sudo-approver.md)), with cgo | no |
 | `build:go-browser` | any | `scope-browser-linux-<amd64\|arm64>.tar.xz`, the agents' side of a shared browser, static; `test-go-browser-package` uses a shared tab with the one for this machine | no |
 | `build:go-shell` | any | `scope-shell-linux-<amd64\|arm64>.tar.xz`, the agents' side of a shared shell, static | no |
+| `build:go-device` | any | `workfort-device-linux-<amd64\|arm64>.tar.xz`, the service of a computer that a Fort manages ([docs](../docs/workfort-device.md)), static; the desktop app's tarball and the Arch package have it too | no |
 | `build:go-android-play` | any, with the Android SDK | `workfort-play.aab` for Google Play | no |
 | `aur/PKGBUILD` | Arch | the `workfort` package | no |
 

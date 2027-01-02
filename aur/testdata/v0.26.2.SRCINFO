@@ -29,6 +29,7 @@ pkgbase = workfort
 	depends = xdg-dbus-proxy
 	optdepends = xdg-utils: open sign-in in the default browser
 	optdepends = libnotify: desktop notification daemon client
+	optdepends = polkit: let a Fort manage this computer from the desktop
 	optdepends = sudo: approve the root commands of agents from the desktop
 	options = !lto
 	source = https://github.com/Work-Fort/Scope/archive/refs/tags/v0.26.2.tar.gz

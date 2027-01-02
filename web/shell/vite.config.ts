@@ -55,8 +55,8 @@ export default defineConfig({
   build: {
     target: 'esnext',
     outDir: 'dist',
-    // The desktop app's windows for sudo requests (src/sudo), for a new browser (src/new-browser) for an agent's step to another website (src/browser-request) for sharing files (src/share-files), for a 3D printer (src/printer) and for shells (src/shells) have their own pages.
-    rolldownOptions: { input: ['index.html', 'sudo-approval.html', 'new-browser.html', 'browser-request.html', 'share-files.html', 'printer.html', 'shells.html'] },
+    // The desktop app's windows for sudo requests (src/sudo), for a new browser (src/new-browser) for an agent's step to another website (src/browser-request) for sharing files (src/share-files), for a 3D printer (src/printer), for shells (src/shells), to enroll this computer (src/enroll) and for the notice before a restart (src/restart-notice) have their own pages.
+    rolldownOptions: { input: ['index.html', 'sudo-approval.html', 'new-browser.html', 'browser-request.html', 'share-files.html', 'printer.html', 'shells.html', 'enroll-computer.html', 'restart-notice.html'] },
   },
   // The sudo window's highlighter (src/sudo/highlight-worker.ts) loads one language at a time.
   worker: { format: 'es', plugins: () => [leaveOutGrammars()] },
