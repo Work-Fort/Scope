@@ -32,7 +32,6 @@ export const CopyButton: Component<{ what: 'command' | 'script' | 'output'; text
     <Show when={props.text}>
       <void-button
         size="sm"
-        variant="ghost"
         data-copy={props.what}
         // Only while idle: it would hide the result from screen readers.
         aria-label={result() ? undefined : `Copy ${props.what}`}

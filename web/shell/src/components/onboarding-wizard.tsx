@@ -294,7 +294,6 @@ const OnboardingWizard: Component<OnboardingWizardProps> = (props) => {
   const ProxyButton = (p: { hidden: boolean }) => (
     <void-button
       class="wizard__proxy-btn"
-      variant="ghost"
       size="sm"
       hidden={p.hidden}
       onClick={() => void ctl.openProxy()}
@@ -373,7 +372,6 @@ const OnboardingWizard: Component<OnboardingWizardProps> = (props) => {
       <main class="wizard__main" onKeyDown={submitOnEnter}>
         <div class="wizard__top">
           <void-button
-            variant="ghost"
             size="sm"
             aria-label="Back"
             hidden={!st().canGoBack}

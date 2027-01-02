@@ -154,7 +154,7 @@ export const RunView: Component<{ run: SudoRun; connected: boolean; fromList: bo
       </header>
       <div class="sudo-body">
         {/* No live region: its time changes every second. The window announces the word. */}
-        <void-alert color={alertColor(state().tone)} role="group" data-run-state={state().word}>
+        <void-alert hide-icon color={alertColor(state().tone)} role="group" data-run-state={state().word}>
           <void-alert-description class="sudo-run-line">
             <span class="sudo-run-state" data-tone={state().tone}><Icon tone={state().tone} /></span>
             <span class="sudo-run-word">
@@ -180,7 +180,7 @@ export const RunView: Component<{ run: SudoRun; connected: boolean; fromList: bo
       </div>
       <footer class="sudo-footer">
         <Show when={props.fromList}>
-          <void-button variant="ghost" ref={voidOn('void-button', 'void-click', () => void showSudoRequest(null))}>
+          <void-button ref={voidOn('void-button', 'void-click', () => void showSudoRequest(null))}>
             All Requests
           </void-button>
         </Show>

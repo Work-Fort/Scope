@@ -786,6 +786,9 @@ test('a command that failed says how, and never looks done', async ({ page }) =>
     await expect(page.locator('[data-no-output]')).toHaveText('No output.');
   };
   await show('failed', /^Failed, the command ended with error 1\s*After 0:48$/, null);
+  // One sign, the window's: Voidable's own would be a second one.
+  await expect(state(page).locator('svg')).toHaveCount(1);
+  expect(await state(page).evaluate((el) => getComputedStyle(el, '::before').content)).toBe('none');
   await show('late', /^Failed, stopped at the time limit\s*After 1:00$/, null);
   await show('refused', /^Failed, the command did not start$/, 'the program changed after the request was made');
   await show('unknown', /^Ended, result unknown\s*After 0:05$/, 'the service stopped while the command ran');

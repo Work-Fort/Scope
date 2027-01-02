@@ -43,8 +43,8 @@ PNGs are `<screen>-<dark|light>.png` at 1280x800; `welcome`, `provider` and `con
 
 `screenshots/app/` holds the screens of the wizard built in `web/shell` (`components/onboarding-wizard.tsx`), taken from the
 real app code with the Tauri commands and Flow replaced by fakes, dark and light (`welcome`, `provider` and `connect-key`
-also at 390 px). They follow the app's own type scale (the shell's root font size is 87.5%) and colour theme, so sizes and
-the accent colour differ slightly from the mock-ups above. Retake them from `web/shell`:
+also at 390 px). They follow the app's own type scale and colour theme, so sizes and the accent colour differ slightly from
+the mock-ups above. They were taken with a root font size of 87.5%, which is 100% since Voidable 0.95.0. Retake them from `web/shell`:
 
 ```sh
 mkdir -p ../../docs/design/onboarding-wizard/screenshots/app
