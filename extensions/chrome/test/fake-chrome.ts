@@ -147,8 +147,20 @@ export function fakeChrome() {
   const attached = new Set<number>();
   const hosts: FakePort[] = [];
   const stored: Record<string, unknown> = {};
+  let address: string | undefined;
+  /** Its address is that of the page, unless a test sets another. */
+  const pageTab = {
+    id: 1,
+    active: true,
+    get url() {
+      return address ?? page.url;
+    },
+    set url(url: string) {
+      address = url;
+    },
+  };
   const tabs = new Map<number, { id: number; active: boolean; url: string; title?: string }>([
-    [1, { id: 1, active: true, url: page.url }],
+    [1, pageTab],
     [2, { id: 2, active: false, url: 'https://bank.example/' }],
   ]);
   /** The dots of the toolbar icon, one after the other; null is the icon without one. */

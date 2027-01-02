@@ -58,6 +58,9 @@ async function ref(name: string, generation = '7'): Promise<string> {
   return answers(id)[0].snapshot.nodes.find((n: any) => n.name === name).element_ref;
 }
 
+/** Brings the debugger, as an agent's first look at the page does. */
+const look = (generation?: string) => ref('Go', generation);
+
 beforeEach(async () => {
   vi.useFakeTimers();
   env = fakeChrome();
@@ -74,10 +77,10 @@ afterEach(() => {
 });
 
 describe('one tab', () => {
-  it('attaches only when the user shares, and only to that tab', async () => {
-    expect(env.chrome.debugger.attach).not.toHaveBeenCalled();
+  it('attaches only when an agent works, and only to the shared tab', async () => {
     await shareTab();
     await startSession();
+    expect(env.chrome.debugger.attach).not.toHaveBeenCalled();
     act('a', { click: { element_ref: await ref('Go') } });
     await tick(200);
     expect(answers('a')).toEqual([{ request_id: 'a', session_generation: '7', action_ok: { target_origin: SHOP } }]);
@@ -119,12 +122,16 @@ describe('one tab', () => {
     await shareTab();
     env.tabs.get(2)!.active = true;
     await shareTab(2);
+    expect(sent('share')).toHaveLength(1);
+    await startSession();
+    await look();
     expect([...env.attached]).toEqual([1]);
   });
 
   it('ignores events of other tabs', async () => {
     await shareTab();
     await startSession();
+    await look();
     event('Page.windowOpen', { url: 'https://evil.example/' }, 2);
     copilot.tabRemoved(2);
     copilot.debuggerDetached({ tabId: 2 }, 'target_closed');
@@ -143,7 +150,7 @@ describe('one tab', () => {
 });
 
 describe('a tab that could not be shared', () => {
-  const refuse = () => env.chrome.debugger.attach.mockRejectedValueOnce(new Error('Another debugger is already attached'));
+  const refuse = () => void (env.tabs.get(1)!.active = false);
 
   it('is told to the popup, and to nobody else', async () => {
     refuse();
@@ -156,19 +163,10 @@ describe('a tab that could not be shared', () => {
     expect(openPopup().sent).toEqual([{ status: 'idle' }]);
   });
 
-  it('is let go when the debugger fails after it was attached', async () => {
-    env.page.override = (c) => {
-      if (c === 'Fetch.enable') throw new Error('gone');
-      return undefined;
-    };
-    await shareTab();
-    expect(popup.sent.at(-1)).toEqual({ status: 'failed' });
-    expect([...env.attached]).toEqual([]);
-  });
-
   it('can be shared with the next press', async () => {
     refuse();
     await shareTab();
+    env.tabs.get(1)!.active = true;
     await shareTab();
     expect(popup.sent.at(-1)).toEqual({ status: 'shared', working: false, agent: '', origin: SHOP, access: false });
     popup.onMessage.fire({ stop: true });
@@ -292,6 +290,7 @@ describe('stop sharing', () => {
   it('fails a held form before it detaches, as Chrome would send it then', async () => {
     await shareTab();
     await startSession();
+    await look();
     asks('https://other.example/order', 'POST');
     popup.onMessage.fire({ stop: true });
     await tick();
@@ -326,6 +325,314 @@ describe('stop sharing', () => {
   });
 });
 
+describe('the debugger', () => {
+  const IDLE = 15_000;
+  const attaches = () => env.chrome.debugger.attach.mock.calls.length;
+  const detaches = () => env.chrome.debugger.detach.mock.calls.length;
+  const attached = () => env.attached.has(1);
+  const end = async (session_generation = '7') => {
+    say({ session_end: { share_id: shareId, session_generation } });
+    await tick();
+  };
+  const gone = [{ error: { message: 'The element is gone. Take a new snapshot.', not_executed: true } }];
+  const waiting = { status: 'shared', working: false, agent: '', origin: SHOP, access: false };
+
+  beforeEach(() => shareTab());
+
+  it('stays away while the tab is only shared, and for what needs no page', async () => {
+    expect(popup.sent.at(-1)).toEqual(waiting);
+    await startSession();
+    expect(sent('session_ready')).toEqual([{ share_id: shareId, session_generation: '7', target_origin: SHOP }]);
+    act('caps', { get_capabilities: {} });
+    act('files', { list_approved_files: {} });
+    act('pause', { wait: { duration_ms: 1000 } });
+    act('other', { navigate: { url: 'https://other.example/' } });
+    await tick(1000);
+    expect(answers('caps')[0].capabilities).toBeDefined();
+    expect(answers('files')[0].approved_files).toBeDefined();
+    expect(answers('pause')).toMatchObject([{ action_ok: { target_origin: SHOP } }]);
+    expect(answers('other')).toMatchObject([{ error: { code: 'BROWSER_ERROR_CODE_ORIGIN_APPROVAL_REQUIRED', not_executed: true } }]);
+    await tick(60_000);
+    expect(attaches()).toBe(0);
+    expect(env.commands).toEqual([]);
+  });
+
+  it('does not come for a website that is not approved', async () => {
+    await startSession();
+    env.page.url = 'https://other.example/';
+    act('a', { snapshot: {} });
+    act('b', { wait: { duration_ms: 10 } });
+    await tick(100);
+    for (const id of ['a', 'b']) {
+      expect(answers(id)).toMatchObject([{ error: { code: 'BROWSER_ERROR_CODE_ORIGIN_APPROVAL_REQUIRED', not_executed: true } }]);
+    }
+    await startSession('8');
+    expect(sent('session_ready').at(-1).target_origin).toBe('');
+    expect(attaches()).toBe(0);
+  });
+
+  it.each<[string, object]>([
+    ['snapshot', { snapshot: {} }],
+    ['screenshot', { screenshot: {} }],
+    ['scroll', { scroll: { delta_y: 10 } }],
+    ['navigate', { navigate: { url: `${SHOP}/b` } }],
+    ['click', { click: { element_ref: 'e1' } }],
+    ['type', { type: { element_ref: 'e1', text: 'x' } }],
+    ['select', { select: { element_ref: 'e1', values: ['x'] } }],
+    ['upload', { upload_approved_file: { element_ref: 'e1', file_id: 'bf_shop' } }],
+    ['wait for a text', { wait: { visible_text: 'Shop' } }],
+  ])('comes with %s, and has the gate for navigation before anything else happens', async (_, action) => {
+    await startSession();
+    act('a', action);
+    await tick(200);
+    expect(attaches()).toBe(1);
+    const steps = env.commands.map((c) => c.command);
+    expect(steps.slice(0, 5)).toEqual([
+      'Page.getFrameTree',
+      'Page.enable',
+      'Page.setLifecycleEventsEnabled',
+      'Page.setPrerenderingAllowed',
+      'Fetch.enable',
+    ]);
+    expect(did('Page.setPrerenderingAllowed')).toEqual([{ isAllowed: false }]);
+  });
+
+  it('stays from one command of scope-browser to the next, with the refs', async () => {
+    await startSession('1');
+    const go = await ref('Go', '1');
+    await end('1');
+    for (const generation of ['2', '3', '4']) {
+      await tick(IDLE - 1000); // together far more than the time
+      await startSession(generation);
+      act(`c${generation}`, { click: { element_ref: go } }, generation);
+      await tick(200);
+      expect(answers(`c${generation}`)).toMatchObject([{ action_ok: { target_origin: SHOP } }]);
+      await end(generation);
+    }
+    expect(attaches()).toBe(1);
+    expect(detaches()).toBe(0);
+  });
+
+  it.each([true, false])('goes when nothing happens, and comes back with the next action (session over: %s)', async (over) => {
+    await startSession('1');
+    const go = await ref('Go', '1');
+    if (over) await end('1');
+    await tick(IDLE - 1);
+    expect(attached()).toBe(true);
+    await tick(1);
+    expect(attached()).toBe(false);
+    expect(detaches()).toBe(1);
+    expect(sent('share_ended')).toEqual([]);
+    expect(popup.sent.at(-1)).toMatchObject({ status: 'shared', working: !over });
+    expect(env.dots.at(-1)).not.toBeNull();
+
+    const generation = over ? '2' : '1';
+    if (over) await startSession('2');
+    act('old', { click: { element_ref: go } }, generation);
+    await tick(200);
+    expect(answers('old')).toMatchObject(gone);
+    expect(inputs()).toEqual([]);
+    const again = await ref('Go', generation);
+    expect(again).not.toBe(go);
+    act('new', { click: { element_ref: again } }, generation);
+    await tick(200);
+    expect(answers('new')).toMatchObject([{ action_ok: { target_origin: SHOP } }]);
+    expect(attaches()).toBe(2);
+    expect(did('Fetch.enable')).toHaveLength(2);
+    await tick(IDLE);
+    expect(attached()).toBe(false);
+  });
+
+  it('goes after the time that it was given', async () => {
+    popup.onMessage.fire({ stop: true });
+    await tick();
+    copilot = new Copilot(50);
+    popup = openPopup();
+    host = env.hosts.at(-1)!;
+    say({ hello: { protocol_version: 1 } });
+    await shareTab();
+    await startSession();
+    await look();
+    await tick(49);
+    expect(attached()).toBe(true);
+    await tick(1);
+    expect(attached()).toBe(false);
+  });
+
+  it('stays while an action runs, and the time begins after it', async () => {
+    await startSession();
+    await look();
+    act('a', { timeout_ms: 120_000, wait: { duration_ms: 60_000 } });
+    await tick(59_999);
+    expect(attached()).toBe(true);
+    await tick(1);
+    expect(answers('a')[0].action_ok).toBeDefined();
+    await tick(IDLE - 1);
+    expect(attached()).toBe(true);
+    await tick(1);
+    expect(attached()).toBe(false);
+  });
+
+  it.each([true, false])('stays while the user decides about a website (approved: %s)', async (approved) => {
+    await startSession();
+    await look();
+    asks('https://other.example/order', 'POST');
+    act('a', { snapshot: {} });
+    await tick(10 * IDLE);
+    expect(attached()).toBe(true);
+    expect(did('Fetch.failRequest')).toEqual([]);
+    say({ decision: { share_id: shareId, block_id: sent('blocked')[0].block_id, approved } });
+    expect(did(approved ? 'Fetch.continueRequest' : 'Fetch.failRequest')).toHaveLength(1);
+    await tick(IDLE - 1);
+    expect(attached()).toBe(true);
+    await tick(1);
+    expect(attached()).toBe(false);
+  });
+
+  it.each<[string, () => void]>([
+    ['the session ends', () => say({ session_end: { share_id: shareId, session_generation: '7' } })],
+    ['every website is allowed', () => say({ policy: { share_id: shareId, policy: { ...policy(), allow_any_origin: true } } })],
+  ])('goes some time after %s while the user had to decide', async (_, step) => {
+    await startSession();
+    await look();
+    asks('https://other.example/');
+    await tick(2 * IDLE);
+    step();
+    await tick(IDLE - 1);
+    expect(attached()).toBe(true);
+    await tick(1);
+    expect(attached()).toBe(false);
+  });
+
+  it('ends nothing when it goes by itself, also when the browser tells of it', async () => {
+    await startSession();
+    await look();
+    env.chrome.debugger.detach.mockImplementationOnce(async () => {
+      env.attached.delete(1);
+      copilot.debuggerDetached({ tabId: 1 }, 'target_closed');
+    });
+    await tick(IDLE);
+    copilot.debuggerDetached({ tabId: 1 }, 'target_closed');
+    asks('https://other.example/'); // late: the browser has let it go already
+    expect(sent('share_ended')).toEqual([]);
+    expect(sent('blocked')).toEqual([]);
+    await look();
+    expect(attaches()).toBe(2);
+  });
+
+  it.each([
+    ['canceled_by_user', 'USER_STOPPED'],
+    ['target_closed', 'TAB_CLOSED'],
+  ])('ends sharing at once when the browser takes it away: %s', async (why, reason) => {
+    await startSession();
+    await look();
+    act('a', { wait: { duration_ms: 20_000 } });
+    await tick();
+    env.attached.delete(1);
+    copilot.debuggerDetached({ tabId: 1 }, why);
+    expect(answers('a')[0].error).toBeDefined();
+    expect(sent('share_ended')).toEqual([{ share_id: shareId, reason }]);
+    await tick(2 * IDLE);
+    expect(popup.sent.at(-1)).toEqual({ status: 'idle' });
+    expect(attaches()).toBe(1);
+  });
+
+  it('ends sharing when the user cancels at the moment when it goes by itself', async () => {
+    await startSession();
+    await look();
+    await tick(IDLE);
+    copilot.debuggerDetached({ tabId: 1 }, 'canceled_by_user');
+    expect(sent('share_ended')).toEqual([{ share_id: shareId, reason: 'USER_STOPPED' }]);
+  });
+
+  it('can be refused by the browser: the action fails, the next one tries again', async () => {
+    await startSession();
+    env.chrome.debugger.attach.mockRejectedValueOnce(new Error('Cannot access this tab'));
+    act('a', { snapshot: {} });
+    await tick();
+    expect(answers('a')).toMatchObject([{ error: { code: 'BROWSER_ERROR_CODE_INVALID_REQUEST', not_executed: true } }]);
+    expect(sent('share_ended')).toEqual([]);
+    await look();
+    expect(attached()).toBe(true);
+  });
+
+  it('goes at once when it can not be set up', async () => {
+    await startSession();
+    env.page.override = (c) => {
+      if (c === 'Fetch.enable') throw new Error('gone');
+      return undefined;
+    };
+    act('a', { snapshot: {} });
+    await tick();
+    expect(answers('a')[0].error.not_executed).toBe(true);
+    expect(did('Accessibility.getFullAXTree')).toEqual([]);
+    expect(attached()).toBe(false);
+  });
+
+  it('does not stay when the user stops while it is on its way', async () => {
+    await startSession();
+    let arrive = () => {};
+    env.chrome.debugger.attach.mockImplementationOnce(async () => {
+      await new Promise<void>((done) => (arrive = done));
+      env.attached.add(1);
+    });
+    act('a', { snapshot: {} });
+    await tick();
+    popup.onMessage.fire({ stop: true });
+    await tick();
+    arrive();
+    await tick();
+    expect(attached()).toBe(false);
+    expect(env.commands).toEqual([]);
+  });
+
+  it('goes also when the page hangs at the end of an action', async () => {
+    await startSession();
+    const go = await ref('Go');
+    env.page.onClick = () => (env.page.override = (c) => (c === 'Page.getFrameTree' ? new Promise(() => {}) : undefined));
+    act('a', { timeout_ms: 1000, click: { element_ref: go } });
+    await tick(1000);
+    expect(answers('a')).toMatchObject([{ error: { code: 'BROWSER_ERROR_CODE_TIMEOUT' } }]);
+    await tick(IDLE);
+    expect(attached()).toBe(false);
+  });
+
+  it('brings no navigation that is taken back while it comes', async () => {
+    await startSession();
+    let arrive = () => {};
+    env.chrome.debugger.attach.mockImplementationOnce(async () => {
+      await new Promise<void>((done) => (arrive = done));
+      env.attached.add(1);
+    });
+    act('a', { navigate: { url: `${SHOP}/b` } });
+    await tick();
+    say({ policy: { share_id: shareId, policy: policy([]) } });
+    arrive();
+    await tick();
+    expect(answers('a')).toMatchObject([{ error: { code: 'BROWSER_ERROR_CODE_ORIGIN_APPROVAL_REQUIRED', not_executed: true } }]);
+    expect(did('Page.navigate')).toEqual([]);
+  });
+
+  it('comes back only after it has gone', async () => {
+    await startSession();
+    await look();
+    let leave = () => {};
+    env.chrome.debugger.detach.mockImplementationOnce(async () => {
+      await new Promise<void>((done) => (leave = done));
+      env.attached.delete(1);
+    });
+    await tick(IDLE);
+    act('a', { snapshot: {} });
+    await tick();
+    expect(attaches()).toBe(1);
+    leave();
+    await tick();
+    expect(answers('a')[0].snapshot).toBeDefined();
+    expect(attaches()).toBe(2);
+    expect(attached()).toBe(true);
+  });
+});
+
 describe('a closed tab', () => {
   it('ends the session and never moves it to another tab', async () => {
     await shareTab();
@@ -354,6 +661,7 @@ describe('other websites', () => {
   beforeEach(async () => {
     await shareTab();
     await startSession();
+    await look();
   });
 
   it('refuses to navigate to one, without touching the page', async () => {
@@ -456,6 +764,7 @@ describe('every website', () => {
   beforeEach(async () => {
     await shareTab();
     await startSession();
+    await look();
   });
 
   it('lets the tab go anywhere on the web, without asking', async () => {
@@ -570,6 +879,7 @@ describe('every website', () => {
     await tick();
     await shareTab();
     await startSession('8');
+    await look('8');
     asks(`${OTHER}/`);
     event('Page.windowOpen', { url: `${OTHER}/pop` });
     expect(sent('blocked').map((b) => [b.share_id, b.kind])).toEqual([

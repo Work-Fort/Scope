@@ -14,6 +14,8 @@ const SETTLE = 150;
 const LOAD = 10_000;
 /** How long after Page.windowOpen its tab appears at most. */
 const ANNOUNCED = 2000;
+/** How long the debugger, and with it the browser's bar, stays after the last action. */
+export const IDLE = 15_000;
 /** How long the end of sharing waits until the page is as it was. */
 const CLEAN_UP = 1000;
 const MAX_NODES = 5000;
@@ -121,13 +123,19 @@ export class SharedTab implements Performer {
   private popups = 0;
   private announced: { url: string; at: number } | null = null;
   private acting = false;
+  /** How many actions run. One that was cancelled can still be ending when the next begins. */
+  private active = 0;
   private closed = false;
+  /** Done when the debugger is attached and set up. Null while the tab is only shared. */
+  private ready: Promise<void> | null = null;
+  private idleTimer: ReturnType<typeof setTimeout> | undefined;
   private readonly watchers = new Set<() => void>();
   /** What must be undone in the page before the debugger goes. */
   private readonly undoing = new Set<Promise<unknown>>();
   /**
    * The elements that `refsAgent` knows from its snapshots of the document `refsLoader`. They
-   * outlast a session, as each command of scope-browser is one. No ref is ever used again.
+   * outlast a session, as each command of scope-browser is one, but not the debugger, whose
+   * node numbers they stand for. No ref is ever used again.
    */
   private refs = new Map<string, { node: number; loader: string }>();
   private refOf = new Map<number, string>();
@@ -138,14 +146,32 @@ export class SharedTab implements Performer {
   constructor(
     private readonly debuggee: Debuggee,
     private readonly hooks: TabHooks,
+    private readonly idleTime = IDLE,
   ) {}
 
   get tabId(): number {
     return this.debuggee.tabId;
   }
 
-  async open(): Promise<void> {
+  /** Whether the debugger is on the tab, or on its way there. */
+  get attached(): boolean {
+    return this.ready !== null;
+  }
+
+  /** The debugger comes only with an action that needs it, as the browser shows a bar in every window meanwhile. */
+  private attach(): Promise<void> {
+    if (this.ready) return this.ready;
+    const ready = this.setUp();
+    this.ready = ready;
+    ready.catch(() => {
+      if (this.ready === ready) void this.detach();
+    });
+    return ready;
+  }
+
+  private async setUp(): Promise<void> {
     await this.debuggee.attach();
+    if (this.closed) throw new CommandError('closed');
     const { frameTree } = await this.debuggee.send<{ frameTree: { frame: { id: string } } }>('Page.getFrameTree');
     this.mainFrame = frameTree.frame.id;
     await this.debuggee.send('Page.enable');
@@ -155,6 +181,22 @@ export class SharedTab implements Performer {
     await this.debuggee.send('Fetch.enable', {
       patterns: [{ urlPattern: '*', resourceType: 'Document', requestStage: 'Request' }],
     });
+  }
+
+  /** The debugger goes, the tab stays shared. */
+  private detach(): Promise<void> {
+    clearTimeout(this.idleTimer);
+    this.ready = null;
+    this.loading = false;
+    this.forget();
+    return this.debuggee.detach();
+  }
+
+  /** Starts the time until the debugger goes, unless an action runs or the user still has to decide. */
+  private rest(): void {
+    clearTimeout(this.idleTimer);
+    if (this.closed || !this.ready || this.active > 0 || this.held) return;
+    this.idleTimer = setTimeout(() => void this.detach(), this.idleTime);
   }
 
   /** A new session of this agent, '' if it is unknown. */
@@ -177,6 +219,7 @@ export class SharedTab implements Performer {
       this.held = null;
       this.hooks.blockGone(b.id);
       this.resume(b);
+      this.rest();
       this.changed();
     }
   }
@@ -190,11 +233,12 @@ export class SharedTab implements Performer {
   async close(): Promise<void> {
     this.closed = true;
     this.policy = null;
+    clearTimeout(this.idleTimer);
     this.forget();
     // Chrome sends a held request when the debugger goes, so it must fail before that.
     const failed = this.release();
     await Promise.race([Promise.allSettled([failed, ...this.undoing]), sleep(CLEAN_UP)]);
-    await this.debuggee.detach();
+    await this.detach();
   }
 
   /** The tab, or the debugger on it, is gone already. */
@@ -202,20 +246,24 @@ export class SharedTab implements Performer {
     this.closed = true;
     this.policy = null;
     this.held = null;
+    clearTimeout(this.idleTimer);
+    this.ready = null;
     this.forget();
     this.debuggee.gone();
   }
 
-  /** The origin of the page, only when it is approved. */
+  /** The origin of the tab's address, only when it is approved. It needs no debugger. */
   async origin(): Promise<string> {
-    const page = await this.page().catch(() => null);
-    return page && this.approved(page.origin) ? page.origin : '';
+    const tab = await chrome.tabs.get(this.tabId).catch(() => null);
+    const origin = originOf(tab?.url);
+    return this.approved(origin) ? origin : '';
   }
 
   // Gates
 
   onEvent(method: string, params: Record<string, any>): void {
-    if (this.closed) return;
+    // What comes late, after the debugger went, is no longer held back by anybody.
+    if (this.closed || !this.ready) return;
     switch (method) {
       case 'Fetch.requestPaused':
         this.document(params.requestId, params.frameId, params.request.url, params.request.method);
@@ -267,6 +315,7 @@ export class SharedTab implements Performer {
     } else if (b.request) {
       this.post('Fetch.failRequest', { requestId: b.request, errorReason: 'Aborted' });
     }
+    this.rest();
     this.changed();
   }
 
@@ -325,6 +374,7 @@ export class SharedTab implements Performer {
       const { id, kind, origin, url } = this.held;
       this.hooks.blocked({ id, kind, origin, url });
     }
+    this.rest();
     this.changed();
   }
 
@@ -334,6 +384,7 @@ export class SharedTab implements Performer {
     this.held = null;
     if (!b) return;
     this.hooks.blockGone(b.id);
+    this.rest();
     if (b.request) await this.debuggee.send('Fetch.failRequest', { requestId: b.request, errorReason: 'Aborted' }).catch(() => {});
   }
 
@@ -376,12 +427,37 @@ export class SharedTab implements Performer {
         ? refuse(BrowserErrorCode.POPUP_BLOCKED, 'The user has to decide about another window first.')
         : refuse(BrowserErrorCode.ORIGIN_APPROVAL_REQUIRED, 'The user has to decide about another website first.');
     }
+    this.active++;
+    clearTimeout(this.idleTimer);
+    try {
+      return await this.run(request, run);
+    } finally {
+      this.active--;
+      this.rest();
+    }
+  }
+
+  private async run(request: Request, run: Run): Promise<Result[]> {
+    const { action } = request;
+    // What is refused anyway, and a mere pause, don't bring the debugger.
+    if (action.case === 'navigate') {
+      if (!this.approved(originOf(action.value.url))) throw notApproved();
+    } else if (!this.ready) {
+      if (!(await during(run.signal, this.origin()))) throw notApproved();
+      if (action.case === 'wait' && action.value.until.case === 'durationMs') {
+        await this.wait(run, action.value.until);
+        return [await this.done(run)];
+      }
+    }
+    await during(run.signal, this.attach()).catch((e) => {
+      throw run.signal.aborted ? e : refuse(BrowserErrorCode.INVALID_REQUEST, 'The browser does not let the extension work in this tab now.');
+    });
     this.acting = true;
     try {
       const before = this.blocks;
       if (action.case === 'navigate') {
         await this.navigate(run, action.value.url);
-        return [await this.done()];
+        return [await this.done(run)];
       }
       await this.until(run.signal, () => !this.loading, LOAD);
       if (this.blocks !== before) throw this.blockError;
@@ -394,7 +470,7 @@ export class SharedTab implements Performer {
           return await this.screenshot(run, page, action.value);
         case 'wait':
           await this.wait(run, action.value.until);
-          return [await this.done()];
+          return [await this.done(run)];
         case 'click':
           await this.click(run, page, action.value.elementRef);
           break;
@@ -414,14 +490,16 @@ export class SharedTab implements Performer {
           throw refuse(BrowserErrorCode.INVALID_REQUEST, 'This is not an action.');
       }
       await this.settle(run, before);
-      return [await this.done()];
+      return [await this.done(run)];
     } finally {
       this.acting = false;
     }
   }
 
-  private async done(): Promise<Result> {
-    return { case: 'actionOk', value: { targetOrigin: await this.origin() } };
+  private async done(run: Run): Promise<Result> {
+    if (!this.ready) return { case: 'actionOk', value: { targetOrigin: await this.origin() } };
+    const page = await during(run.signal, this.page()).catch(() => null);
+    return { case: 'actionOk', value: { targetOrigin: page && this.approved(page.origin) ? page.origin : '' } };
   }
 
   /** Waits for what a finished action set off. */
@@ -515,6 +593,7 @@ export class SharedTab implements Performer {
   }
 
   private async navigate(run: Run, url: string): Promise<void> {
+    // Again: the user can have changed it while the debugger came.
     if (!this.approved(originOf(url))) throw notApproved();
     const before = this.blocks;
     run.touched = true;
