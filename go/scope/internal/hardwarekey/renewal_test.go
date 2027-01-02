@@ -398,7 +398,20 @@ func TestRenewalOfTwoCertificates(t *testing.T) {
 func TestRenewalFilesAreForTheUserOnly(t *testing.T) {
 	t.Parallel()
 	b := newRenewalBench(t)
+	// One token for the whole test: each call of jwt makes another one.
+	token := b.token()
+	b.token = func() string { return token }
 	b.sign()
+	b.issuer.mu.Lock()
+	sent := slices.Contains(b.issuer.tokens, token)
+	b.issuer.mu.Unlock()
+	if !sent {
+		t.Fatal("the token wasn't used")
+	}
+	// Not just "eyJ": the Base64 of a certificate has that by chance now and then.
+	parts := strings.Split(token, ".")
+	secrets := []struct{ name, text string }{
+		{"the token", token}, {"the token's header", parts[0]}, {"the token's claims", parts[1]}, {"the token's signature", "." + parts[2]}}
 	files := get(os.ReadDir(b.folder))
 	for _, f := range files {
 		// Windows has no such modes: it reports 0666 for every writable file.
@@ -406,8 +419,13 @@ func TestRenewalFilesAreForTheUserOnly(t *testing.T) {
 			t.Errorf("%s has mode %o", f.Name(), mode)
 		}
 		text := get(os.ReadFile(filepath.Join(b.folder, f.Name())))
-		if strings.Contains(string(text), "eyJ") || strings.Contains(f.Name(), ".tmp") {
-			t.Errorf("%s has a token, or is left over", f.Name())
+		for _, secret := range secrets {
+			if strings.Contains(string(text), secret.text) {
+				t.Errorf("%s has %s in it", f.Name(), secret.name)
+			}
+		}
+		if strings.Contains(f.Name(), ".tmp") {
+			t.Errorf("%s is a temporary file left over", f.Name())
 		}
 	}
 }
