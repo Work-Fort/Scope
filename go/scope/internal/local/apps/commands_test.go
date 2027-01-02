@@ -186,7 +186,9 @@ func TestARefusedProbeEndsTheInstall(t *testing.T) {
 // TestInstallsOnlyFromApprovedSources: the installer asks Pylon itself, so a page
 // that still shows a removed source can't install from it.
 func TestInstallsOnlyFromApprovedSources(t *testing.T) {
-	status, sources := 200, `{"catalog_sources":[{"id":"src_1","name":"Company","url":"http://apps.lan/catalog.json"}]}`
+	catalog := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { answer(w, 200, `{"apps":[]}`) }))
+	defer catalog.Close()
+	status, sources := 200, `{"catalog_sources":[{"id":"src_1","name":"Company","url":"`+catalog.URL+`/catalog.json"}]}`
 	probes := 0
 	pylon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer jwt-1" {
@@ -348,5 +350,61 @@ func TestEveryCommandIsKnown(t *testing.T) {
 		if _, err := a.Invoke(t.Context(), c, json.RawMessage(`{}`)); err != nil && strings.Contains(err.Error(), "unknown command") {
 			t.Errorf("%s: %v", c, err)
 		}
+	}
+}
+
+// TestPausedCatalogInstall: the installer asks the app's source right before it
+// installs, whatever the page showed, and what is installed keeps running.
+func TestPausedCatalogInstall(t *testing.T) {
+	const paused, free = `{"status":"failed","severity_counts":{"critical":1},"installs_paused":true}`, `{"status":"passed","severity_counts":{}}`
+	const waived = `{"status":"failed","severity_counts":{"critical":1},"waived":true,"waiver_disclosure":"Never called."}`
+	entry := func(scan string) string { return `{"id":"acme-notes","name":"notes","security_scan":` + scan + `}` }
+	status, listed, current := 200, free, ""
+	source := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "" {
+			t.Errorf("%s got the user's token", r.URL)
+		}
+		switch {
+		case r.URL.Path == "/catalog.json":
+			// An entry that can't be read is no reason to refuse another one.
+			answer(w, status, `{"apps":[{"name":5},"?",`+entry(listed)+`]}`)
+		case r.URL.Path == "/api/v1/apps/acme-notes" && current != "":
+			answer(w, 200, `{"app":{"app":`+entry(current)+`}}`)
+		default:
+			answer(w, 404, `{}`)
+		}
+	}))
+	defer source.Close()
+	pylon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/catalog-sources" {
+			answer(w, 200, `{"catalog_sources":[{"id":"src_1","name":"Company","url":"`+source.URL+`/catalog.json"}]}`)
+			return
+		}
+		answer(w, 200, `{"connected": true, "status_code": 200}`)
+	}))
+	defer pylon.Close()
+	a := newApp(t)
+	a.setUp(t, portOf(t, pylon.URL))
+	install := `{"spec": ` + jsonOf(t, testSpec(t, false)) + `, "inputs": {"env": {"SMTP_PASSWORD": "pa55word!"}}, "source": "src_1"}`
+
+	status = 503
+	a.refused(t, "local_app_install", install, "did not say whether it can be installed (503)")
+	status, listed = 200, paused
+	a.refused(t, "local_app_install", install, "Adding is paused.")
+	// A cached catalog that is older than what the source knows.
+	listed, current = free, paused
+	a.refused(t, "local_app_install", install, "Adding is paused.")
+	if got := a.call(t, "local_app_list", `{}`); got != "[]" {
+		t.Errorf("installed %s", got)
+	}
+	// Fixed, without an address for one app, and with an exception of an admin.
+	for _, scans := range [][2]string{{free, free}, {free, ""}, {waived, waived}} {
+		listed, current = scans[0], scans[1]
+		a.call(t, "local_app_install", install)
+	}
+	listed, current = paused, paused
+	a.refused(t, "local_app_install", install, "Adding is paused.")
+	if got := a.call(t, "local_app_list", `{}`); !strings.Contains(got, `"state":"running"`) {
+		t.Errorf("after the pause: %s", got)
 	}
 }

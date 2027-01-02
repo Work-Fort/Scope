@@ -27,7 +27,9 @@ import {
   type ListedApp,
   type SourceCatalog,
 } from '../lib/catalog-sources';
-import { catalogInstalls, forgetCatalogInstall, recordCatalogInstall } from '../lib/catalog-installs';
+import { catalogInstalls, forgetCatalogInstall, recordCatalogInstall, type CatalogInstall } from '../lib/catalog-installs';
+import { advisoryItem, fromSource, imageDigest, installedAdvisories, installsChanged, isWaived, pausedNow } from '../lib/advisories';
+import { RESULT_TEXT, securityResult, weightOf } from '../lib/security-check';
 import { SCOPE_VERSION, SHELL_LIBRARIES } from '../lib/version';
 import { refreshServices, services } from '../stores/services';
 import { hostedServices } from '../lib/hosted-services';
@@ -38,6 +40,7 @@ import AppIcon, { GenericAppIcon } from './app-icon';
 import AppDetailPage, { AllAppsLink } from './app-detail-page';
 import AppInstallDialog from './app-install-dialog';
 import HostedServices from './hosted-services';
+import { InstalledProblem } from './security-check';
 import AppSources, { SourceDialog } from './app-sources';
 import CustomAppDialog, { type CustomAppInitial } from './custom-app-dialog';
 
@@ -300,6 +303,47 @@ const AppStore: Component = () => {
     return !listed().some((l) => l.app.name === app.name && installedFrom(install, l.source));
   };
 
+  // --- Known security problems of what is installed ---
+  createEffect(installs, () => untrack(() => installsChanged(params.fort)));
+  const advisories = createMemo(() => installedAdvisories(params.fort));
+  const installOf = (entry: ListedApp) => {
+    const rec = records().find((r) => r.name === entry.app.name);
+    return rec && installs().find((i) => i.service === rec.id && i.id === entry.app.id && fromSource(i, entry.source));
+  };
+  const sameVersion = ({ app }: ListedApp, install: CatalogInstall | undefined) =>
+    !!app.entry_digest && install?.entry_digest === app.entry_digest;
+  /** Serious problems of a release that is installed, not of the one that the catalog has now. */
+  const seriousAdvisories = (service: string | undefined) =>
+    service ? advisories().filter((a) => a.service === service && weightOf(a.severity) !== 'small') : [];
+  /** What the page of `entry` has to add to the check of the listed version. */
+  const otherProblems = (entry: ListedApp) => {
+    const install = installOf(entry);
+    const shown = sameVersion(entry, install) && ['problem', 'allowed'].includes(securityResult(entry.app.security_scan));
+    return shown ? [] : seriousAdvisories(install?.service).map(advisoryItem);
+  };
+  /** An installed app that isn't in the catalog any more, for the page that its notice opens. */
+  const delistedProblem = () => {
+    const install = installs().find((i) => i.id === params.app && (!searchParam('source') || i.source_id === searchParam('source')));
+    const items = seriousAdvisories(install?.service).map(advisoryItem);
+    return install && items.length > 0 ? { label: install.label ?? install.name, items } : undefined;
+  };
+  const rowProblem = (rec: ServiceRecord): 'problem' | 'allowed' | undefined => {
+    const install = installs().find((i) => i.service === rec.id);
+    if (!install) return undefined;
+    const known = seriousAdvisories(rec.id);
+    if (known.some((a) => !isWaived(a))) return 'problem';
+    const entry = listed().find((l) => l.app.id === install.id && fromSource(install, l.source));
+    const result = entry && sameVersion(entry, install) ? securityResult(entry.app.security_scan) : undefined;
+    if (result === 'problem') return 'problem';
+    return known.length > 0 || result === 'allowed' ? 'allowed' : undefined;
+  };
+  /** The registered apps, those with a problem first. */
+  const sortedRecords = createMemo(() => {
+    const rank = { problem: 0, allowed: 1 };
+    const order = (r: ServiceRecord) => { const p = rowProblem(r); return p ? rank[p] : 2; };
+    return [...records()].sort((a, b) => order(a) - order(b));
+  });
+
   // --- An app's page, and its setup window ---
   /** An app by its catalog ID, else by its name, in the source `from` or else the first that has it. */
   const findApp = (id: string | undefined, from: string) => {
@@ -367,8 +411,34 @@ const AppStore: Component = () => {
     return existing ? updateService(params.fort, existing.id, { ...existing, ...spec }) : registerService(params.fort, spec);
   }
 
+  /** Keeps which app of which source was installed, and exactly which release of it. */
+  function recordInstall(app: CatalogApp, record: ServiceRecord) {
+    const source = untrack(setup)?.source;
+    setInstalls(recordCatalogInstall(params.fort, {
+      service: record.id,
+      catalog: source?.url ?? '',
+      id: app.id,
+      name: app.name,
+      source_id: source?.id,
+      entry_digest: app.entry_digest,
+      content_digest: imageDigest(app.container.image),
+      label: app.label,
+      icon_url: app.icon_url,
+    }));
+  }
+
+  /** Asks the source whether new installs are paused now. If so, the page behind the window says it too. */
+  async function isPaused({ app, source }: ListedApp): Promise<boolean> {
+    const scan = await pausedNow(app, source);
+    if (!scan) return false;
+    setCatalogs((cur) => cur && cur.map((c) => (c.source.id !== source.id ? c : {
+      ...c, apps: c.apps.map((l) => (l.app.id === app.id ? { ...l, app: { ...l.app, security_scan: scan } } : l)),
+    })));
+    return true;
+  }
+
   async function installedLocally(app: CatalogApp, url: string) {
-    await registerRunning(app, url);
+    recordInstall(app, await registerRunning(app, url));
     addToast('success', `${app.label} installed on Local WorkFort`);
     setSetup(null);
     await afterChange();
@@ -376,9 +446,7 @@ const AppStore: Component = () => {
   }
 
   async function addFromCatalog(app: CatalogApp, url: string) {
-    const catalog = untrack(setup)?.source.url ?? '';
-    const record = await registerRunning(app, url);
-    setInstalls(recordCatalogInstall(params.fort, { service: record.id, catalog, id: app.id, name: app.name }));
+    recordInstall(app, await registerRunning(app, url));
     addToast('success', `${app.label} added to WorkFort`);
     setSetup(null);
     await afterChange();
@@ -533,10 +601,13 @@ const AppStore: Component = () => {
     </>
   );
 
-  /** An installed app's name, with the badge of a delisted one. */
-  const RowLabel: Component<{ label: string; delisted: boolean }> = (p) => (
+  /** An installed app's name, with the badges of one with a known problem and of a delisted one. */
+  const RowLabel: Component<{ label: string; delisted: boolean; problem?: 'problem' | 'allowed' }> = (p) => (
     <span class="app-store__row-label">
       {p.label}
+      <Show when={p.problem}>
+        {(problem) => <void-badge size="sm" color={problem() === 'problem' ? 'error' : 'caution'} data-security-badge={problem()}>{RESULT_TEXT[problem()]}</void-badge>}
+      </Show>
       <Show when={p.delisted}>
         <void-badge size="sm" color="warning" data-delisted>Delisted</void-badge>
       </Show>
@@ -755,10 +826,17 @@ const AppStore: Component = () => {
                       <div class="app-store__loading"><void-spinner label="Loading the catalog" /></div>
                     </Show>
                     <Show when={catalogs() && !catalogsLoading() && failed().length === 0}>
-                      <void-empty bordered data-app-unknown>
-                        <h3>App not found</h3>
-                        <p>This app is not in the catalog.</p>
-                      </void-empty>
+                      <Show
+                        when={delistedProblem()}
+                        fallback={
+                          <void-empty bordered data-app-unknown>
+                            <h3>App not found</h3>
+                            <p>This app is not in the catalog.</p>
+                          </void-empty>
+                        }
+                      >
+                        {(problem) => <InstalledProblem label={problem().label} items={problem().items} />}
+                      </Show>
                     </Show>
                   </>
                 }
@@ -770,6 +848,8 @@ const AppStore: Component = () => {
                     tags={appTags(entry().app, popularity())}
                     issues={compatibilityIssues(entry().app, currentVersions())}
                     installed={isInstalled(entry())}
+                    sameVersion={sameVersion(entry(), installOf(entry()))}
+                    problems={otherProblems(entry())}
                     ready={recordsLoaded()}
                     onInstall={() => setSetup(entry())}
                   />
@@ -813,7 +893,7 @@ const AppStore: Component = () => {
                 }
               >
                 <void-rows class="app-store__installed">
-                  <For each={records()} keyed={(r) => r.id}>
+                  <For each={sortedRecords()} keyed={(r) => r.id}>
                     {(rec) => {
                       const local = () => localByName().get(rec().name ?? '');
                       const label = () => rec().label || rec().name || rec().id;
@@ -821,8 +901,11 @@ const AppStore: Component = () => {
                       return (
                         <void-row data-installed={rec().id}>
                           <void-row-text>
-                            <RowLabel label={label()} delisted={!!delisted()} />
+                            <RowLabel label={label()} delisted={!!delisted()} problem={rowProblem(rec())} />
                             <span data-void-type="caption" class="app-store__row-meta">{[rec().name, rec().url].filter(Boolean).join(' · ')}</span>
+                            <Show when={rowProblem(rec())}>
+                              <span data-void-type="caption" data-security-note>Nothing was removed, please take a look.</span>
+                            </Show>
                             <DelistedNote text={delisted()} />
                           </void-row-text>
                           <void-actions>
@@ -919,6 +1002,7 @@ const AppStore: Component = () => {
             installed={isInstalled(entry()) || localByName().has(entry().app.name)}
             canManage={canManage()}
             onClose={() => setSetup(null)}
+            isPaused={() => isPaused(entry())}
             onAdd={addFromCatalog}
             onLocalInstalled={installedLocally}
           />

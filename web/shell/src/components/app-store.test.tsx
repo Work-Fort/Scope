@@ -734,7 +734,7 @@ describe('App Store', () => {
         await settle();
       }
       expect(JSON.parse(savedSettings.getItem(INSTALLS)!)).toEqual([
-        { service: 'svc_1', catalog: DEFAULT_CATALOG_URL, id: 'example-app', name: 'example-app' },
+        { service: 'svc_1', catalog: DEFAULT_CATALOG_URL, id: 'example-app', name: 'example-app', source_id: 'workfort-official', label: 'Example App' },
       ]);
       expect(flagged()).toBe(0);
 
@@ -1479,6 +1479,7 @@ describe('App Store deep links', () => {
       [...d.querySelectorAll('a, [data-app-tag]')].map((e) => e.textContent).join(' ') || d.lastElementChild!.textContent,
     ]);
     expect(rows).toEqual([
+      ['Security check', 'Not checked yet'],
       ['Source', 'WorkFort'],
       ['Version', '1.2.3'],
       ['Made by', 'Example Org'],

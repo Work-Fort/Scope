@@ -6,6 +6,8 @@
  * which so has no SSRF surface) and is untrusted: {@link parseCatalog} checks
  * every field strictly and drops app entries that break the contract.
  */
+import type { CatalogSecurityScan } from '@workfort/proto';
+import { parseSecurityScan } from './security-check';
 
 /**
  * Default catalog, published alongside the WorkFort documentation. Only for a
@@ -89,12 +91,27 @@ export interface CatalogApp {
   /** Slash commands the app provides (preview only; optional). */
   commands?: CatalogCommand[];
   container: CatalogContainer;
+  /** Which catalog entry this is, `sha256:...`; only an Armory writes it. */
+  entry_digest?: string;
+  /** The security check of this version. Missing means that there was none, never that it passed. */
+  security_scan?: CatalogSecurityScan;
+}
+
+/** What the shell reads of a listed workflow so far. */
+export interface CatalogWorkflow {
+  id: string;
+  name: string;
+  label: string;
+  entry_digest?: string;
+  security_scan?: CatalogSecurityScan;
 }
 
 export interface Catalog {
   schema_version: 1;
   updated_at: string;
   apps: CatalogApp[];
+  /** Missing when the catalog has no list of them. */
+  workflows?: CatalogWorkflow[];
 }
 
 export interface ParsedCatalog {
@@ -333,6 +350,28 @@ export function appTags(app: Tagged, popularity: ReadonlyMap<string, number>): s
   return [category!, ...rest].map(([, tag]) => tag);
 }
 
+const DIGEST = /^sha256:[0-9a-f]{64}$/;
+
+/** What only an Armory writes into an entry. Forgiving: a broken one is missing, and never drops the entry. */
+function parseChecked(raw: Obj): Pick<CatalogApp, 'entry_digest' | 'security_scan'> {
+  const security_scan = parseSecurityScan(raw.security_scan);
+  return {
+    ...(typeof raw.entry_digest === 'string' && DIGEST.test(raw.entry_digest) && { entry_digest: raw.entry_digest }),
+    ...(security_scan && { security_scan }),
+  };
+}
+
+function parseWorkflows(raw: unknown): CatalogWorkflow[] {
+  if (!Array.isArray(raw)) return [];
+  const out = new Map<string, CatalogWorkflow>();
+  for (const w of raw) {
+    if (!isObj(w) || ![w.id, w.name, w.label].every((v) => typeof v === 'string' && v.trim())) continue;
+    const { id, name, label } = w as Record<'id' | 'name' | 'label', string>;
+    if (!out.has(id)) out.set(id, { id, name, label, ...parseChecked(w) });
+  }
+  return [...out.values()];
+}
+
 function parseApp(raw: unknown, path: string): CatalogApp {
   if (!isObj(raw)) throw new Invalid(`${path} must be an object`);
   const name = str(raw, 'name', path);
@@ -367,7 +406,7 @@ function parseApp(raw: unknown, path: string): CatalogApp {
   if (commands.length) app.commands = commands;
   const tags = parseCatalogTags(raw.tags);
   if (tags.length) app.tags = tags;
-  return app;
+  return Object.assign(app, parseChecked(raw));
 }
 
 /**
@@ -409,7 +448,8 @@ export function parseCatalog(raw: unknown): ParsedCatalog {
       warnings.push(`apps[${i}]${label}: ${e.message.replace(/^apps\[\d+\]\.?/, '') || 'invalid'}`);
     }
   });
-  return { catalog: { schema_version: 1, updated_at: raw.updated_at, apps }, warnings, skipped };
+  const workflows = raw.workflows === undefined ? undefined : parseWorkflows(raw.workflows);
+  return { catalog: { schema_version: 1, updated_at: raw.updated_at, apps, ...(workflows && { workflows }) }, warnings, skipped };
 }
 
 // --- Versions ---

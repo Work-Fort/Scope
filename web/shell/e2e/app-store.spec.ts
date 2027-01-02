@@ -106,6 +106,8 @@ async function stub(page: Page, fort: Fort, theme: 'dark' | 'light') {
   await page.route(CATALOG, (r) =>
     fort.offline ? r.abort() : r.fulfill({ json: { schema_version: 1, updated_at: '2026-12-18T06:20:00Z', apps: fort.apps }, headers: { 'access-control-allow-origin': '*' } }),
   );
+  // A source that has only files.
+  await page.route(/^https:\/\/docs\.workfort\.dev\/(api\/|advisories\.json)/, (r) => r.fulfill({ status: 404 }));
   await page.route('https://apps.example.org/icon.svg', (r) => r.fulfill({ body: ICON, contentType: 'image/svg+xml' }));
   await page.route('https://apps.example.org/workfort/*.svg', (r) =>
     r.fulfill({ body: iconOf(new URL(r.request().url()).pathname.split('/').pop()!.replace('.svg', '')), contentType: 'image/svg+xml' }),
@@ -449,7 +451,7 @@ for (const theme of ['dark', 'light'] as const) {
           expect(Math.abs(info.y - about.y)).toBeLessThanOrEqual(1);
           expect(button.x + button.width).toBeCloseTo(info.x + info.width, 0);
         }
-        await expect(view.locator('[data-info] .app-page__label')).toHaveText(['Source', 'Version', 'Made by', 'License', 'Links', 'Tags']);
+        await expect(view.locator('[data-info] .app-page__label')).toHaveText(['Security check', 'Source', 'Version', 'Made by', 'License', 'Links', 'Tags']);
         await expect(view.locator('[data-info="links"] a')).toHaveText(['Code', 'Documentation']);
         await expect(view).not.toContainText('ghcr.io');
         await expect(view).not.toContainText('\u2014');

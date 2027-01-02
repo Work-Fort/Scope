@@ -1,7 +1,9 @@
 import { For, Show, type Component } from 'solid-js';
 import { compatibilityIssueText, type CatalogApp, type CompatibilityIssue } from '../lib/app-catalog';
 import { voidOn } from '../lib/void-events';
+import { installsPaused, type FoundItem } from '../lib/security-check';
 import AppIcon from './app-icon';
+import { InstalledProblem, SecurityFindings, SecurityResultLabel, SecurityWarning, checkedAt, findingsOf } from './security-check';
 
 /** The way back to the catalog, above an app's page. */
 export const AllAppsLink: Component<{ href: string }> = (props) => (
@@ -21,6 +23,10 @@ interface Props {
   source?: string;
   issues: CompatibilityIssue[];
   installed: boolean;
+  /** Whether exactly this version is installed; false when that isn't known. */
+  sameVersion: boolean;
+  /** Known problems of the installed release that this page's own check doesn't show. */
+  problems: FoundItem[];
   /** False until it is known what the user may do in this fort. */
   ready: boolean;
   /** Opens the setup window. */
@@ -44,7 +50,7 @@ const AppDetailPage: Component<Props> = (props) => (
         </Show>
         <void-button
           variant={props.installed ? 'outline' : 'filled'}
-          prop:disabled={!props.ready || props.issues.length > 0}
+          prop:disabled={!props.ready || props.issues.length > 0 || installsPaused(props.app.security_scan)}
           ref={voidOn('void-button', 'void-click', () => props.onInstall())}
           data-action="install"
         >
@@ -52,6 +58,9 @@ const AppDetailPage: Component<Props> = (props) => (
         </void-button>
       </div>
     </header>
+
+    <SecurityWarning scan={props.app.security_scan} installed={props.sameVersion} />
+    <InstalledProblem label={props.app.label} items={props.problems} />
 
     <void-split ratio="2:1">
       <void-stack gap="group">
@@ -63,6 +72,7 @@ const AppDetailPage: Component<Props> = (props) => (
             </void-alert>
           )}
         </For>
+        <SecurityFindings items={findingsOf(props.app.security_scan)} remedies={props.sameVersion} />
         <void-section data-app-about>
           <void-section-head><h2>About</h2></void-section-head>
           <p class="app-page__description">{props.app.description}</p>
@@ -87,6 +97,10 @@ const AppDetailPage: Component<Props> = (props) => (
       <void-card variant="bordered" class="app-page__info" data-app-info>
         <void-card-body>
           <void-rows>
+            <void-row data-info="security"><void-row-text><span class="app-page__label">Security check</span></void-row-text><SecurityResultLabel scan={props.app.security_scan} /></void-row>
+            <Show when={checkedAt(props.app.security_scan)}>
+              {(time) => <void-row data-info="checked"><void-row-text><span class="app-page__label">Checked</span></void-row-text><span>{time()}</span></void-row>}
+            </Show>
             <Show when={props.source}>
               <void-row data-info="source"><void-row-text><span class="app-page__label">Source</span></void-row-text><span>{props.source}</span></void-row>
             </Show>
