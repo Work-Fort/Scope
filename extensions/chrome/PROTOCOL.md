@@ -46,8 +46,8 @@ Within one version, the host sends nothing that isn't in this file.
 | Message | Fields | When |
 | --- | --- | --- |
 | `hello` | `protocol_version`, `extension_version` | first |
-| `share` | `share_id`, `target_origin` | the user pressed **Share this tab**, and the debugger is attached |
-| `session_ready` | `share_id`, `session_generation`, `target_origin` | answer to `session_start`; the origin is empty if it isn't approved |
+| `share` | `share_id`, `target_origin` | the user pressed **Share this tab**; the debugger isn't attached yet |
+| `session_ready` | `share_id`, `session_generation`, `target_origin` | answer to `session_start`; the origin of the tab's address, empty if it isn't approved |
 | `response` | a `BrowserBridgeResponse` | |
 | `blocked` | `share_id`, `block_id`, `kind`, `origin`, `url` | a step to another website waits for the user |
 | `block_gone` | `share_id`, `block_id` | nobody has to decide about it any more |
@@ -129,9 +129,9 @@ share can have several sessions, one after the other.
   one of the share, and any message with another `share_id`.
 - `session_start` ends the session before it, without answers. Nothing is replayed.
 - `element_ref`s outlast a session, as each command of `scope-browser` is one of its own.
-  They are gone when the page loads another document, when the share ends, and when a
-  session starts with another `agent_name` than the one before. Without an `agent_name`
-  the agent counts as another one each time.
+  They are gone when the page loads another document, when the debugger detaches, when the
+  share ends, and when a session starts with another `agent_name` than the one before.
+  Without an `agent_name` the agent counts as another one each time.
 - Requests that arrive without a session get no answer. The host has been told already,
   or has ended the session itself.
 - `target_origin` of `session_ready` goes into the agent's `BrowserBridgeHello`. The
@@ -141,6 +141,15 @@ share can have several sessions, one after the other.
   `request_id`s are never forgotten. `cancel` still works. The host then starts a new
   generation; the user's grant isn't affected.
 - Without a session the page is left alone: nothing is blocked.
+
+**The debugger** isn't attached by a share or a session, as the browser shows a bar in every
+window while it is. It attaches with the first action that needs the page, and detaches after
+15 seconds without an action. The tab stays shared, the host isn't told, and the next action
+attaches it again. It stays while an action runs, and while a `blocked` step waits for its
+`decision`. `get_capabilities`, `list_approved_files` and, while it is detached, a `wait` with
+`duration_ms` don't need it, nor does an action that is refused because the website of the tab
+isn't approved. If the browser doesn't let it attach, the action fails with `INVALID_REQUEST`
+and `not_executed`.
 
 **End of a share.** On **Stop sharing**, Cancel in the browser's own bar, or a closed
 tab, the extension sends, in this order: an error for each open request (`CANCELLED` or
@@ -171,9 +180,10 @@ As in `browser_bridge.proto`. What this extension decides itself:
 
 ## Other websites and popups
 
-While a session is live, the main frame can go only to approved origins. That is checked
-before a request leaves, for redirects too, and whoever caused it, the user included.
-Otherwise:
+While a session is live and the debugger is attached, the main frame can go only to approved
+origins. That is checked before a request leaves, for redirects too, and whoever caused it,
+the user included. While the debugger is detached nothing is held back, but no action is done
+on a page whose origin isn't approved. If the main frame may not go somewhere:
 
 1. The page stays where it is, and the host gets `blocked`. Its `url` is for the user:
    never pass it on to the agent, or log it.

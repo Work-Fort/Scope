@@ -35,19 +35,30 @@ export class CommandError extends Error {}
 /** The debugger on one tab. The tab is chosen once and never changes. */
 export class Debuggee {
   private attached = false;
+  /** Attaching and detaching, one after the other, so that none overtakes another. */
+  private changing: Promise<void> = Promise.resolve();
 
   constructor(readonly tabId: number) {}
 
-  async attach(): Promise<void> {
-    await chrome.debugger.attach({ tabId: this.tabId }, '1.3');
-    this.attached = true;
+  attach(): Promise<void> {
+    const attaching = this.changing.then(async () => {
+      await chrome.debugger.attach({ tabId: this.tabId }, '1.3');
+      this.attached = true;
+    });
+    this.changing = attaching.catch(() => {});
+    return attaching;
   }
 
-  /** Nothing is sent after this, whatever still runs. */
-  async detach(): Promise<void> {
-    if (!this.attached) return;
+  /** Nothing is sent after this, whatever still runs. Also undoes an attach that is on its way. */
+  detach(): Promise<void> {
+    const was = this.attached;
     this.attached = false;
-    await chrome.debugger.detach({ tabId: this.tabId }).catch(() => {}); // the tab is gone
+    this.changing = this.changing.then(async () => {
+      if (!was && !this.attached) return;
+      this.attached = false;
+      await chrome.debugger.detach({ tabId: this.tabId }).catch(() => {}); // the tab is gone
+    });
+    return this.changing;
   }
 
   /** The browser has detached already. */

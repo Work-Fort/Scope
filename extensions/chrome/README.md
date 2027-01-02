@@ -22,7 +22,7 @@ unpacked** and select `extensions/chrome/dist`.
 | `src/protocol.ts` | the messages, and the strict reader for those of the desktop app |
 | `src/copilot.ts` | the one shared tab, the connection and the popup |
 | `src/session.ts` | the requests of one session: order, cancel, timeout, stale generations |
-| `src/tab.ts` | the actions, and the gates for navigation and popups |
+| `src/tab.ts` | the actions, the gates for navigation and popups, and when the debugger comes and goes |
 | `src/debuggee.ts` | the only place that sends debugger commands, from a fixed list |
 | `src/popup.ts`, `src/popup.css` | the popup, made of stock Voidable with the Aurora theme; its texts are approved, so change none on your own |
 | `src/toolbar.ts` | the dot in the toolbar icon: blue while a shared tab waits for an agent, green while one is connected |

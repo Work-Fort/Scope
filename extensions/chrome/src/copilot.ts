@@ -15,7 +15,7 @@ import {
   type ShareEndReason,
 } from './protocol';
 import { ActionError, Session } from './session';
-import { SharedTab, type FileInfo } from './tab';
+import { IDLE, SharedTab, type FileInfo } from './tab';
 import { Toolbar } from './toolbar';
 
 /** What the popup shows. */
@@ -82,7 +82,8 @@ export class Copilot {
   /** Whatever must be over before another tab can be shared. */
   private settled: Promise<unknown>;
 
-  constructor() {
+  /** `idleTime`: how long the debugger stays on the tab after the last action, in ms. */
+  constructor(private readonly idleTime = IDLE) {
     // The browser keeps the icon of a worker that has ended.
     this.toolbar.show(null);
     // A worker that has ended can't go on with its tab: let go of it.
@@ -149,11 +150,15 @@ export class Copilot {
       agent: '',
       origin: '',
       title: '',
-      tab: new SharedTab(new Debuggee(tabId), {
-        blocked: ({ id, kind, origin, url }) => this.send({ blocked: { share_id: share.id, block_id: id, kind, origin, url } }),
-        blockGone: (id) => this.send({ block_gone: { share_id: share.id, block_id: id } }),
-        file: (request, fileId, origin, signal, take) => this.file(request, fileId, origin, signal, take),
-      }),
+      tab: new SharedTab(
+        new Debuggee(tabId),
+        {
+          blocked: ({ id, kind, origin, url }) => this.send({ blocked: { share_id: share.id, block_id: id, kind, origin, url } }),
+          blockGone: (id) => this.send({ block_gone: { share_id: share.id, block_id: id } }),
+          file: (request, fileId, origin, signal, take) => this.file(request, fileId, origin, signal, take),
+        },
+        this.idleTime,
+      ),
     };
     this.share = share;
     try {
@@ -163,9 +168,8 @@ export class Copilot {
       share.title = tab.title ?? '';
       if (!tab.active || !share.origin) throw new Error('not a tab that can be shared');
       if (this.share !== share) return;
+      // The debugger comes later, with the first action that needs it.
       await chrome.storage.session.set({ [ATTACHED]: tabId });
-      if (this.share !== share) return;
-      await share.tab.open();
     } catch {
       // Not `end`: the desktop app doesn't know of it yet.
       if (this.share === share) {
@@ -252,9 +256,12 @@ export class Copilot {
   }
 
   debuggerDetached(source: chrome.debugger.Debuggee, reason: string): void {
-    if (source.tabId === undefined || source.tabId !== this.share?.tab.tabId) return;
-    // The user can also stop in the browser's own bar.
-    this.end(reason === 'canceled_by_user' ? 'USER_STOPPED' : 'TAB_CLOSED', true);
+    const { share } = this;
+    if (source.tabId === undefined || source.tabId !== share?.tab.tabId) return;
+    // The user can also stop in the browser's own bar, even at the moment when the debugger goes by itself.
+    if (reason === 'canceled_by_user') this.end('USER_STOPPED', true);
+    // Otherwise, if it went by itself, the tab is still shared.
+    else if (share.tab.attached) this.end('TAB_CLOSED', true);
   }
 
   // The desktop app
