@@ -4,7 +4,10 @@
     <!-- HardwareKeyActivity -->
     <string name="hardware_key_loading">Loading the request…</string>
     <string name="hardware_key_key">Hardware key</string>
-    <string name="hardware_key_pin">PIN of the key</string>
+    <string name="hardware_key_pin_piv">PIV PIN</string>
+    <string name="hardware_key_pin_piv_hint">Not the FIDO2 PIN you use to sign in.</string>
+    <string name="hardware_key_pin_fido2">FIDO2 PIN</string>
+    <string name="hardware_key_pin_fido2_hint">Not the PIV PIN.</string>
     <string name="hardware_key_connect">Hold your key to the back of the phone, or plug it in.</string>
     <string name="hardware_key_connect_usb">Plug in your key. To use NFC instead, turn it on in Android\'s settings.</string>
     <string name="hardware_key_touch">Keep the key in place. If it blinks, touch it.</string>

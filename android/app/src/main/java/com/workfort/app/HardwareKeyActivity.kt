@@ -163,7 +163,7 @@ class HardwareKeyActivity : AppCompatActivity(), NfcAdapter.ReaderCallback {
         }
         content.addView(keys)
         val entry = EditText(this).apply {
-            hint = getString(R.string.hardware_key_pin)
+            id = View.generateViewId()
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
             imeOptions = EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING or EditorInfo.IME_ACTION_DONE
             isSaveEnabled = false
@@ -171,7 +171,10 @@ class HardwareKeyActivity : AppCompatActivity(), NfcAdapter.ReaderCallback {
                 importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
             }
         }
+        // Above the field, not in it: there it would be gone once someone types.
+        addText(getString(review.pinLabel), size = 13f, top = 12).labelFor = entry.id
         content.addView(entry)
+        addText(getString(review.pinHint), size = 13f, dim = true)
         addButton(review.title) {
             if (entry.text.isEmpty()) return@addButton
             val chars = CharArray(entry.length()).also { entry.text.getChars(0, it.size, it, 0) }
@@ -278,15 +281,16 @@ class HardwareKeyActivity : AppCompatActivity(), NfcAdapter.ReaderCallback {
         }
     }
 
-    private fun addText(text: String, size: Float, top: Int = 0) {
-        content.addView(
-            TextView(this).apply {
-                this.text = text
-                textSize = size
-                setTextColor(if (MainActivity.isLight()) Color.BLACK else Color.WHITE)
-                setPadding(0, dp(top), 0, 0)
-            },
-        )
+    private fun addText(text: String, size: Float, top: Int = 0, dim: Boolean = false): TextView {
+        val view = TextView(this).apply {
+            this.text = text
+            textSize = size
+            setTextColor(if (MainActivity.isLight()) Color.BLACK else Color.WHITE)
+            if (dim) alpha = 0.7f
+            setPadding(0, dp(top), 0, 0)
+        }
+        content.addView(view)
+        return view
     }
 
     private fun addButton(label: String, onClick: () -> Unit) {

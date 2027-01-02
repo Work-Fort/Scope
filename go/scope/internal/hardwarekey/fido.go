@@ -264,7 +264,7 @@ func pinToken(t CTAPTransport, protocol pinProtocol, permissions bool, pin *PIN,
 	}
 	err = ctapCall(t, ctapClientPIN, request, &given, cancel)
 	if known(err, errUnreadable).Code == codeWrongPIN && err != nil {
-		return nil, WrongPIN(pinRetries(t, protocol, cancel))
+		return nil, WrongPIN(FIDO2PIN, pinRetries(t, protocol, cancel))
 	}
 	if err != nil {
 		return nil, err
@@ -317,9 +317,9 @@ func ctapCall(t CTAPTransport, code byte, parameters, out any, cancel *Cancel) e
 	case 0x2f, 0x3a:
 		return ErrTouchTimeout
 	case 0x31:
-		return WrongPIN(-1)
+		return WrongPIN(FIDO2PIN, -1)
 	case 0x32, 0x34:
-		return ErrPINBlocked
+		return PINBlocked(FIDO2PIN)
 	case 0x35:
 		return Unsupported("a FIDO2 key without a PIN")
 	default:

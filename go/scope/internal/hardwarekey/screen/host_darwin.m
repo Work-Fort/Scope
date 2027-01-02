@@ -16,7 +16,7 @@ static NSString *text(const char *s) { return [NSString stringWithUTF8String:s] 
 
 // HKReview is a review being put together.
 @interface HKReview : NSObject
-@property(nonatomic, copy) NSString *title, *agree, *intro, *keyLabel, *pinLabel;
+@property(nonatomic, copy) NSString *title, *agree, *intro, *keyLabel, *pinLabel, *pinHint;
 @property(nonatomic) BOOL brief;
 @property(nonatomic, strong) NSMutableArray<NSString *> *names, *values, *keys;
 @property(nonatomic, strong) NSMutableArray<NSNumber *> *codes, *aparts; // of each line: whether its value is monospaced, and whether it has more space above
@@ -201,7 +201,7 @@ static void show(HKWindow *w, BOOL front) {
 	}
 }
 
-hk_review *hk_review_new(const char *title, const char *agree, int brief, const char *intro, const char *key_label, const char *pin_label) {
+hk_review *hk_review_new(const char *title, const char *agree, int brief, const char *intro, const char *key_label, const char *pin_label, const char *pin_hint) {
 	HKReview *r = [HKReview new];
 	r.title = text(title);
 	r.agree = text(agree);
@@ -209,6 +209,7 @@ hk_review *hk_review_new(const char *title, const char *agree, int brief, const 
 	r.intro = text(intro);
 	r.keyLabel = text(key_label);
 	r.pinLabel = text(pin_label);
+	r.pinHint = text(pin_hint);
 	r.names = [NSMutableArray array];
 	r.values = [NSMutableArray array];
 	r.keys = [NSMutableArray array];
@@ -235,7 +236,12 @@ static void ask(uintptr_t number, HKReview *r, int key, BOOL asks_pin, BOOL fron
 		intro = label(r.intro, WIDTH - 2 * MARGIN, NO, NO, &height);
 		top = MARGIN + height;
 	}
-	CGFloat fields = ((r.keys.count > 0) + asks_pin) * (FIELD + ROW_GAP);
+	CGFloat fields = ((r.keys.count > 0) + asks_pin) * (FIELD + ROW_GAP), hintHeight = 0;
+	NSTextField *hint = nil;
+	if (asks_pin) {
+		hint = label(r.pinHint, VALUES, YES, NO, &hintHeight);
+		fields += hintHeight + ROW_GAP;
+	}
 	HKWindow *w = make(number, r.title, WIDTH, top + shown + MARGIN + fields + BUTTON + 2 * MARGIN);
 	w.key = key;
 	NSView *content = w.window.contentView;
@@ -262,6 +268,7 @@ static void ask(uintptr_t number, HKReview *r, int key, BOOL asks_pin, BOOL fron
 		w.pin = [[NSSecureTextField alloc] initWithFrame:NSZeroRect];
 		w.pin.delegate = w;
 		place(content, w.pin, x, y, VALUES, FIELD);
+		place(content, hint, x, y + FIELD + ROW_GAP, VALUES, hintHeight);
 		w.window.initialFirstResponder = w.pin;
 	}
 	// On macOS the action is on the right.

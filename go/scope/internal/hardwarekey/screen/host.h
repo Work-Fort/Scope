@@ -9,9 +9,9 @@ enum { HK_CLOSED, HK_AGREED, HK_OTHER_KEY };
 
 // A review being put together. hk_ask takes it over.
 typedef struct hk_review hk_review;
-// intro: a sentence above the lines, or empty.
+// intro: a sentence above the lines, or empty. pin_hint: a line below the PIN field.
 // agree: the label of the button that agrees. brief: a low window, where more of the lines scroll.
-hk_review *hk_review_new(const char *title, const char *agree, int brief, const char *intro, const char *key_label, const char *pin_label);
+hk_review *hk_review_new(const char *title, const char *agree, int brief, const char *intro, const char *key_label, const char *pin_label, const char *pin_hint);
 void hk_review_line(hk_review *review, const char *name, const char *value, int code, int apart); // code: monospaced; apart: more space above
 void hk_review_key(hk_review *review, const char *label);
 // Without keys there is no list of them.

@@ -4,6 +4,7 @@ package screen
 
 import (
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -35,10 +36,13 @@ type script struct {
 	failed          bool // the last report was about a failure
 	noKey           error
 	key             hardwarekey.Key
+	pin             hardwarekey.PINKind // that the last review named
+	waiting         string              // the last text while the key is used
 }
 
 func (s *script) Ask(r hardwarekey.Review, asksPIN, front bool) Answer {
 	line := r.Title + ", " + r.Keys[r.Key]
+	s.pin = r.PIN
 	if !asksPIN {
 		line += ", no PIN"
 	}
@@ -56,6 +60,7 @@ func (s *script) Wait(step Step, cancel *hardwarekey.Cancel, work func(uintptr))
 	if step.Working || step.Text == "" || step.Note != keepText {
 		s.shown = append(s.shown, "not for the person")
 	}
+	s.waiting = step.Text
 	if s.cancels {
 		cancel.Cancel()
 	}
@@ -118,6 +123,12 @@ func TestTheStepsOfARequest(t *testing.T) {
 			shown, status := play(t, &x.script)
 			if !slices.Equal(shown, x.shown) || status != x.status {
 				t.Errorf("%q, %s", shown, status)
+			}
+			if x.script.pin != hardwarekey.FIDO2PIN {
+				t.Errorf("an approval asks for the %q", x.script.pin)
+			}
+			if x.script.system && !strings.HasPrefix(x.script.waiting, "Windows now asks for your hardware key, its FIDO2 PIN and a touch.") {
+				t.Errorf("waits with %q", x.script.waiting)
 			}
 		})
 	}

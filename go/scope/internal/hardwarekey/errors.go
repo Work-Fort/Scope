@@ -7,6 +7,15 @@ import (
 	"fmt"
 )
 
+// PINKind is one of a key's PINs, by the name that people read. A YubiKey has both, each
+// with tries of its own.
+type PINKind string
+
+const (
+	PIVPIN   PINKind = "PIV PIN"
+	FIDO2PIN PINKind = "FIDO2 PIN"
+)
+
 // Error says why an operation stopped. It never holds a PIN, key material or
 // decrypted data, so it can be logged and shown. Errors can be compared with ==.
 type Error struct {
@@ -14,6 +23,8 @@ type Error struct {
 	Code string
 	// Why is a constant text of the program.
 	Why string
+	// PIN is which of the key's PINs was wrong or is blocked. Only for these two.
+	PIN PINKind
 	// Retries is how many tries the PIN has left, or -1. Only for a wrong PIN.
 	Retries int
 	// Status is what the key answered. 0: something that can't be read.
@@ -33,8 +44,6 @@ var (
 	ErrNoPermission = Error{Code: "no_permission"}
 	// ErrWrongKey: this isn't the key the request names.
 	ErrWrongKey = Error{Code: "wrong_key"}
-	// ErrPINBlocked: the key accepts no PIN any more until it is unblocked.
-	ErrPINBlocked = Error{Code: "pin_blocked"}
 	// ErrOutcomeUnknown: the key may have acted, but the result is unknown. Only the
 	// authenticated status of the request can settle it.
 	ErrOutcomeUnknown = Error{Code: "outcome_unknown"}
@@ -49,6 +58,7 @@ var (
 const (
 	codeUnsupported = "unsupported"
 	codeWrongPIN    = "wrong_pin"
+	codePINBlocked  = "pin_blocked"
 	codeStale       = "stale"
 	codeRejected    = "rejected"
 	codeService     = "service"
@@ -59,7 +69,12 @@ const (
 func Unsupported(what string) Error { return Error{Code: codeUnsupported, Why: what} }
 
 // WrongPIN: the key refused the PIN. It is never sent a second time.
-func WrongPIN(retries int) Error { return Error{Code: codeWrongPIN, Retries: retries} }
+func WrongPIN(pin PINKind, retries int) Error {
+	return Error{Code: codeWrongPIN, PIN: pin, Retries: retries}
+}
+
+// PINBlocked: the key accepts this PIN no more until it is unblocked.
+func PINBlocked(pin PINKind) Error { return Error{Code: codePINBlocked, PIN: pin} }
 
 // Stale: the request expired, or changed after it was shown.
 func Stale(why string) Error { return Error{Code: codeStale, Why: why} }
@@ -90,12 +105,15 @@ func (e Error) Error() string {
 	case ErrWrongKey.Code:
 		return "This isn't the key that the request names."
 	case codeWrongPIN:
-		if e.Retries >= 0 {
-			return fmt.Sprintf("Wrong PIN. %d tries left.", e.Retries)
+		switch {
+		case e.Retries == 1:
+			return fmt.Sprintf("Wrong %s. 1 try left.", e.PIN)
+		case e.Retries >= 0:
+			return fmt.Sprintf("Wrong %s. %d tries left.", e.PIN, e.Retries)
 		}
-		return "Wrong PIN."
-	case ErrPINBlocked.Code:
-		return "The key's PIN is blocked."
+		return fmt.Sprintf("Wrong %s.", e.PIN)
+	case codePINBlocked:
+		return fmt.Sprintf("The %s is blocked.", e.PIN)
 	case codeStale:
 		return "The request is out of date: " + e.Why + "."
 	case codeRejected:

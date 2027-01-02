@@ -254,7 +254,7 @@ func (c card) verify(pin *PIN) error {
 	// PIV PINs are 6 to 8 characters, padded with 0xff. A PIN of another length would
 	// only use up a try.
 	if pin == nil || len(pin.bytes) < 6 || len(pin.bytes) > 8 {
-		return WrongPIN(-1)
+		return WrongPIN(PIVPIN, -1)
 	}
 	padded := bytes.Repeat([]byte{0xff}, 8)
 	defer clear(padded)
@@ -266,9 +266,9 @@ func (c card) verify(pin *PIN) error {
 	e := known(err, ErrRemoved)
 	switch {
 	case e == Device(0x63c0) || e == Device(0x6983):
-		return ErrPINBlocked
+		return PINBlocked(PIVPIN)
 	case e.Code == codeDevice && e.Status > 0x63c0 && e.Status <= 0x63cf:
-		return WrongPIN(int(e.Status & 0x0f))
+		return WrongPIN(PIVPIN, int(e.Status&0x0f))
 	}
 	return e
 }
