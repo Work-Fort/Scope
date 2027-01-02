@@ -13,7 +13,7 @@ import SettingsDialog, { type SettingsTab } from './settings-dialog';
 const CHECK_AFTER_MS = 1_500;
 
 /**
- * Above the pages in front of a fort (loading, sign-in, setup), which have no top bar:
+ * Above the pages in front of a fort (sign-in, setup), which have no top bar:
  * which fort it is, the way to the others, and a menu with Settings. A fort that doesn't answer keeps nobody.
  */
 const FortBar: Component<{ fort: string; onRetry: () => void }> = (props) => {

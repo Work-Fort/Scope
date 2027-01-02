@@ -27,9 +27,8 @@ import ServiceMount from './components/service-mount';
 import Unavailable from './components/unavailable';
 import HostedNotice from './components/hosted-notice';
 import FortBar from './components/fort-bar';
-import FortDown from './components/fort-down';
+import FortDown, { FortLoading } from './components/fort-down';
 import FortPicker from './components/fort-picker';
-import { FortLoading } from './components/cloud-account-deletion';
 import SetupForm from './components/setup-form';
 import { FortNoticeSetup } from './components/fort-notices';
 import { showsFortNotices } from './lib/fort-notices';
@@ -116,6 +115,12 @@ const FortShell: Component<{ children?: JSX.Element }> = (props) => {
     },
   );
 
+  /** Whether the page that loads is Chat, whose sidebar has a button in the top bar on phones. */
+  const opensChat = () => {
+    const route = location.pathname.replace(/^\/forts\/[^/]+\/?/, '/');
+    return /^\/chat(?=[/?#]|$)/.test(route === '/' ? (savedSubRoute(params.fort) ?? '') : route);
+  };
+
   const shellReady = createMemo(
     () => isSessionChecked() && !isAuthRequired() && !isSetupMode() && services().length > 0,
   );
@@ -182,14 +187,19 @@ const FortShell: Component<{ children?: JSX.Element }> = (props) => {
               }} />
             </>
           }>
-            <Show when={isSessionChecked()} fallback={<div class="fort-loading-page"><FortBar fort={params.fort} onRetry={() => void pollFort(params.fort)} /><FortLoading fort={params.fort} /></div>}>
-              <Show when={!isAuthRequired()} fallback={
-                <>
-                  <FortBar fort={params.fort} onRetry={() => void pollFort(params.fort)} />
-                  <SignInForm fort={params.fort} onComplete={() => { clearAuthRequired(); void pollFort(params.fort); }} />
-                </>
-              }>
-                <ShellLayout sidebar={sidebarMount()}>{props.children}</ShellLayout>
+            {/* One layout while the fort loads and after, so that its top bar stays as it is. */}
+            <Show when={!isSessionChecked() || !isAuthRequired()} fallback={
+              <>
+                <FortBar fort={params.fort} onRetry={() => void pollFort(params.fort)} />
+                <SignInForm fort={params.fort} onComplete={() => { clearAuthRequired(); void pollFort(params.fort); }} />
+              </>
+            }>
+              <ShellLayout sidebar={sidebarMount()} loading={!isSessionChecked()} sidebarComes={opensChat()}>
+                <Show when={isSessionChecked()} fallback={<FortLoading fort={params.fort} onRetry={() => void pollFort(params.fort)} />}>
+                  {props.children}
+                </Show>
+              </ShellLayout>
+              <Show when={isSessionChecked()}>
                 <CeremonyDialog fort={params.fort} />
               </Show>
             </Show>

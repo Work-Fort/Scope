@@ -13,12 +13,12 @@ import {
   CONSENT_VERSION, NotOffered, explainReport, getTelemetry, getUpdateNotices, setTelemetry, setUpdateNotices,
   type Destination, type Report, type Telemetry, type UpdateNotices,
 } from '../lib/fort-notices';
-import { fortLabel, forts } from '../lib/forts';
+import { fortLabel, fortState, forts } from '../lib/forts';
 import { openExternalUrl } from '../lib/mobile';
 import { formatHostDate } from '../lib/time-zone';
 import { voidOn } from '../lib/void-events';
 import SettingsGroup from './settings-group';
-import { FortLoading } from './cloud-account-deletion';
+import LoadingView from './loading-view';
 
 const errorText = (e: unknown) => (e instanceof Error && e.message) || 'Something went wrong.';
 const when = (t: Timestamp) => formatHostDate(timestampDate(t), { dateStyle: 'medium', timeStyle: 'short' });
@@ -369,7 +369,10 @@ export const FortNoticeSetup: Component<{ fort: string; onDone: () => void }> = 
   const saving = () => notices.updates.saving() || notices.usage.saving();
   createEffect(() => settled() && !usable(), (skip) => { if (skip) props.onDone(); });
   return (
-    <Show when={settled() && usable()} fallback={<FortLoading fort={props.fort} />}>
+    <Show when={settled() && usable()} fallback={
+      // The bar above says when the fort can't be reached, with "Try again".
+      <LoadingView label={fortLabel(props.fort)} atOnce slowNotice={fortState(props.fort) !== 'unreachable'} />
+    }>
       <div class="fort-notices fort-notices--setup" data-fort-notice-setup>
         <h1>Before you start</h1>
         <p>

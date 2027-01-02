@@ -8,7 +8,7 @@ import ExternalLinkIcon from './external-link-icon';
 import FortButton from './fort-button';
 import FortList from './fort-list';
 import ServiceIcon from './service-icon';
-import { services } from '../stores/services';
+import { fortName, services } from '../stores/services';
 import { closeSidebar } from '../stores/theme';
 import { voidOn } from '../lib/void-events';
 import { formatBadgeCount, serviceBadge, totalServiceBadges } from '../stores/service-badges';
@@ -20,7 +20,10 @@ export const TILES_SHOWN = 24;
 /** From more apps than this on, the menu has a search field. */
 export const APP_SEARCH_MIN = 12;
 
-const AppLauncher: Component = () => {
+const AppLauncher: Component<{
+  /** The fort still loads: the menu has only the way to the other forts. */
+  loading?: boolean;
+}> = (props) => {
   const navigate = useNavigate();
   const location = useLocation();
   const params = useParams<{ fort: string }>();
@@ -66,6 +69,9 @@ const AppLauncher: Component = () => {
     if (total <= 0) return 'Open app launcher';
     return `Open app launcher, ${total} open ${total === 1 ? 'action' : 'actions'}`;
   };
+
+  // The fort's name from its address until it answers, so that the bar doesn't change then.
+  const brand = () => brandLabel(fortName() || (props.loading ? params.fort : ''));
 
   const isActive = (svc: ServiceInfo) => isAppPath(svc, location.pathname);
 
@@ -152,7 +158,7 @@ const AppLauncher: Component = () => {
             <circle cx="8" cy="13" r="1.4" />
             <circle cx="13" cy="13" r="1.4" />
           </svg>
-          <span class="shell-nav__brand">{brandLabel()}</span>
+          <span class="shell-nav__brand">{brand()}</span>
           <Show when={badgeTotal() > 0}>
             <span class="app-launcher__trigger-badge" aria-hidden="true" />
           </Show>
@@ -163,8 +169,9 @@ const AppLauncher: Component = () => {
         <div class="app-launcher__menu">
         <Show when={!showForts()} fallback={<FortList current={params.fort} onBack={closeForts} onDone={() => setOpen(false)} />}>
         <FortButton fort={params.fort} ref={(el) => (fortRow = el)} onOpen={() => setShowForts(true)} />
+        <Show when={!props.loading}>
         <div class="app-launcher__header">
-          <span class="app-launcher__title">{brandLabel()} Apps</span>
+          <span class="app-launcher__title">{brand()} Apps</span>
           <Show when={appServices().length > 0}>
             <span class="app-launcher__count">
               {onlineCount()}/{appServices().length} online
@@ -280,6 +287,7 @@ const AppLauncher: Component = () => {
             Service status
           </void-button>
         </div>
+        </Show>
         </Show>
         </div>
       </void-popover-content>

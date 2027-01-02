@@ -33,6 +33,10 @@ export interface SidebarMount {
 
 const ShellLayout: Component<{
   sidebar?: SidebarMount;
+  /** The fort still loads: the top bar has only what works without a session. */
+  loading?: boolean;
+  /** The page that loads has a sidebar: its button is in the top bar already. */
+  sidebarComes?: boolean;
   children: JSX.Element;
 }> = (props) => {
   let sidebarRef!: HTMLDivElement;
@@ -128,7 +132,7 @@ const ShellLayout: Component<{
           )}
         </For>
       </void-toast-container>
-      <NavBar hasSidebar={Boolean(props.sidebar)} />
+      <NavBar hasSidebar={Boolean(props.sidebar) || (props.loading && props.sidebarComes)} loading={props.loading} />
       <Show when={props.sidebar}>
         <aside
           ref={sidebarSwipe({

@@ -1,9 +1,8 @@
 import { Show, onCleanup, type Component } from 'solid-js';
 import { isNativeApp, openExternalUrl } from '../lib/mobile';
 import type { FortInfo } from '../lib/api';
-import { fortInRoute, fortLabel, fortState, forts } from '../lib/forts';
+import { fortInRoute, forts } from '../lib/forts';
 import ExternalLinkIcon from './external-link-icon';
-import LoadingView from './loading-view';
 import SettingsGroup from './settings-group';
 
 /**
@@ -85,18 +84,6 @@ export const CloudAccountDeletionLink: Component<{ class?: string }> = (props) =
     </a>
   );
 };
-
-/** While a fort is asked for its services. One that is down can keep people here for long. */
-export const FortLoading: Component<{ fort: string }> = (props) => (
-  <div class="fort-loading">
-    <LoadingView
-      label={fortLabel(props.fort)}
-      atOnce
-      // The bar above says then that the fort can't be reached, with "Try again".
-      slowNotice={fortState(props.fort) !== 'unreachable'}
-    />
-  </div>
-);
 
 /** Settings > General, for WorkFort Cloud only: no empty group is left for other forts. */
 export const CloudAccountSettings: Component = () => (

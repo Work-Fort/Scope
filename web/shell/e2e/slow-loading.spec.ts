@@ -173,13 +173,13 @@ test("Chat's shapes don't pulse for people who turned motion off", async ({ page
 });
 
 for (const [theme, background] of [['dark', 'rgb(0, 0, 0)'], ['light', 'rgb(255, 255, 255)']]) {
-  test(`a page starts with the ${theme} background, then the fort's bar, icon and name at once`, async ({ page }) => {
+  test(`a page starts with the ${theme} background, then the full top bar, icon and name at once`, async ({ page }) => {
     await page.addInitScript((t) => {
       localStorage.setItem('wf-theme', t);
       // What each painted frame shows of the first screen, and how clearly.
       const frames: string[] = ((globalThis as any).__frames = []);
       const look = () => {
-        const shown = ['.fort-bar', '.loading-view__icon', '.loading-view__label'].filter((s) => document.querySelector(s));
+        const shown = ['.fort-bar', 'void-nav-bar', '.loading-view__icon', '.loading-view__label'].filter((s) => document.querySelector(s));
         const view = document.querySelector('[data-loading-view]');
         if (shown.length) frames.push(`${shown.join(' ')} ${view && getComputedStyle(view).opacity}`);
         requestAnimationFrame(look);
@@ -197,7 +197,89 @@ for (const [theme, background] of [['dark', 'rgb(0, 0, 0)'], ['light', 'rgb(255,
     await expect(view(page).getByRole('status')).toHaveText(`Loading ${FORT}`);
     await page.clock.runFor(400);
     expect(await page.evaluate(() => [...new Set((globalThis as any).__frames as string[])])).toEqual([
-      '.fort-bar .loading-view__icon .loading-view__label 1',
+      'void-nav-bar .loading-view__icon .loading-view__label 1',
     ]);
   });
 }
+
+for (const [size, viewport] of [['desktop', { width: 1440, height: 900 }], ['phone', { width: 390, height: 844 }]] as const) {
+  test(`the top bar of a fort that loads is the one of the loaded shell (${size})`, async ({ page }, info) => {
+    await page.setViewportSize(viewport);
+    const shell = new ShellHarness(page, 'web');
+    await shell.install();
+    await page.addInitScript(() => {
+      (globalThis as any).__syntheticRemoteSidebar = true;
+    });
+    const session = await hold(page, `/forts/${FORT}/api/session`);
+    await page.goto(CHAT_PATH);
+    await expect(view(page).getByRole('status')).toHaveText(`Loading ${FORT}`);
+    const bar = page.locator('void-nav-bar');
+    /** What the bar shows, and where. */
+    const look = () => bar.evaluate((el) =>
+      [el, ...el.querySelectorAll('.shell-sidebar-toggle, .app-launcher__trigger, .shell-nav__brand, .notification-bell, void-button[aria-label="Menu"]')]
+        .map((e) => {
+          const { x, y, width, height } = e.getBoundingClientRect();
+          return [e.className, e.matches('.shell-nav__brand') ? e.textContent : '', x, y, width, height];
+        }));
+    const loading = await look();
+    expect(loading).toHaveLength(6);
+    await bar.evaluate((el) => void ((globalThis as any).__bar = el));
+    await shot(page, `fort-loading-${size}`, info.project.name);
+
+    await session.release();
+    await shell.waitForShell();
+    await expect(page.locator('.synthetic-remote')).toBeVisible();
+    expect(await look()).toEqual(loading);
+    expect(await bar.evaluate((el) => el === (globalThis as any).__bar)).toBe(true);
+  });
+
+  test(`a fort that doesn't answer says so, and the top bar leads to another one (${size})`, async ({ page }, info) => {
+    await page.setViewportSize(viewport);
+    const shell = new ShellHarness(page, 'web');
+    shell.otherForts = [{ name: 'acme', label: 'Acme', local: false }];
+    await shell.install();
+    const services = await hold(page, `/forts/${FORT}/api/services`);
+    await page.goto(CHAT_PATH);
+    await expect(view(page).getByRole('status')).toHaveText(`Loading ${FORT}`);
+
+    // Only what works without a session.
+    await page.getByRole('button', { name: 'Menu', exact: true }).click();
+    await expect(page.getByRole('menuitem')).toHaveText(['Settings…', 'About…']);
+    await page.keyboard.press('Escape');
+
+    await page.clock.runFor(10_000);
+    const down = page.locator('[data-fort-down]');
+    await expect(down).toContainText(`Can't connect to ${FORT}`);
+    await expect(view(page)).toHaveCount(0);
+    if (SHOTS) await page.screenshot({ path: `${SHOTS}/${info.project.name}/fort-down-${size}.png` });
+    const asked = services.asked();
+    await down.getByRole('button', { name: 'Try again' }).click();
+    await expect.poll(services.asked).toBeGreaterThan(asked);
+    await expect(view(page)).toBeVisible();
+
+    await page.locator('.app-launcher__trigger').click();
+    await expect(page.locator('.app-launcher__header, .app-launcher__footer')).toHaveCount(0);
+    await page.clock.runFor(500);
+    if (SHOTS) await page.screenshot({ path: `${SHOTS}/${info.project.name}/fort-loading-menu-${size}.png` });
+    await page.locator('.app-launcher [data-action="forts"]').click();
+    await page.clock.runFor(500);
+    if (SHOTS) await page.screenshot({ path: `${SHOTS}/${info.project.name}/fort-loading-forts-${size}.png` });
+    await page.locator('.fort-list__row[data-fort="acme"] .fort-list__open').click();
+    await page.waitForURL(/\/forts\/acme/);
+  });
+}
+
+test('on a phone the sidebar button is there from the start, also when the fort opens where it was left', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await new ShellHarness(page, 'web').install();
+  await page.addInitScript((fort) => {
+    localStorage.setItem('wf-last-location-v1', JSON.stringify({ version: 1, lastFort: fort, perFort: { [fort]: '/chat?channel=A' } }));
+  }, FORT);
+  await hold(page, `/forts/${FORT}/api/session`);
+  await page.goto(`/forts/${FORT}`);
+  await expect(view(page).getByRole('status')).toHaveText(`Loading ${FORT}`);
+  await expect(page.locator('.shell-sidebar-toggle')).toBeVisible();
+  await page.goto(`/forts/${FORT}/status`);
+  await expect(view(page).getByRole('status')).toHaveText(`Loading ${FORT}`);
+  await expect(page.locator('.shell-sidebar-toggle')).toHaveCount(0);
+});
