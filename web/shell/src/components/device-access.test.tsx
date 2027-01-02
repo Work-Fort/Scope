@@ -8,10 +8,12 @@ import type { DeviceBridgeDevice } from '../lib/mobile';
 
 const HIVE = '/forts/default/api/hive/v1';
 const GRANTS = `${HIVE}/me/devices/adb/SER1/grants`;
+const SESSION = '/forts/default/api/nexus/v1/remote-devices/rdev_t/session-grants';
 const phone: DeviceBridgeDevice = {
   enabled: true,
   local_id: 'usb:A', kind: 'adb', serial: 'SER1', label: 'Pixel 5', device_id: 'rdev_1', lease: null, streaming: false, last_error: null, busy: false,
 };
+const tab: DeviceBridgeDevice = { ...phone, local_id: 'browser:T', kind: 'browser', serial: 'tab_1', session_only: true, device_id: 'rdev_t' };
 const onLoaded = vi.fn();
 const onClose = vi.fn();
 type Grant = { kind: string; id: string };
@@ -37,10 +39,10 @@ describe('DeviceAccessDialog', () => {
   const settle = async () => {
     for (let i = 0; i < 4; i += 1) { await new Promise((r) => setTimeout(r, 0)); flush(); }
   };
-  const mount = async () => {
+  const mount = async (device = phone) => {
     const root = document.createElement('div');
     document.body.append(root);
-    dispose = render(() => <DeviceAccessDialog device={phone} onLoaded={onLoaded} onClose={onClose} />, root);
+    dispose = render(() => <DeviceAccessDialog device={device} onLoaded={onLoaded} onClose={onClose} />, root);
     await settle();
   };
   const pane = (tab: string) => document.querySelector(`[data-access-pane="${tab}"]`)!;
@@ -71,7 +73,7 @@ describe('DeviceAccessDialog', () => {
       const no = refuse[`${method} ${url}`];
       if (no) return new Response(JSON.stringify(no[1]), { status: no[0] });
       if (method === 'GET') reads.push(url);
-      if (url === GRANTS) {
+      if (url === GRANTS || url === SESSION) {
         if (method !== 'GET') writes.push({ method, ...(init.body ? { body: JSON.parse(init.body as string) } : {}) });
         if (method === 'DELETE') { grants = []; return new Response(null, { status: 204 }); }
         if (method === 'PUT') grants = JSON.parse(init.body as string).grants;
@@ -146,6 +148,56 @@ describe('DeviceAccessDialog', () => {
     expect(writes).toEqual([{ method: 'DELETE' }]);
     expect(text('none', pane('allowed'))).toBe('None. Only you can use this phone.');
     expect(onLoaded).toHaveBeenLastCalledWith([]);
+  });
+
+  describe('notices to the agents that are added', () => {
+    const notified = () => writes.map((w) => (w.body as { notify_direct?: boolean }).notify_direct);
+    const selectAll = () => fire(all(), 'void-change', { checked: true });
+
+    it('asks for them when agents are ticked one by one', async () => {
+      await mount(tab);
+      await showTab('agent');
+      await tick('agent', 'agent:a0');
+      await press(save());
+      expect(writes).toEqual([{ method: 'PUT', body: { grants: [{ kind: 'agent', id: 'a0' }, { kind: 'agent', id: 'a1' }, { kind: 'team', id: 't2' }], notify_direct: true } }]);
+    });
+
+    it('asks for none after “Select all”, even if it is one agent or only one stays ticked', async () => {
+      await mount(tab);
+      await showTab('agent');
+      await search('agent', 'agent 1499');
+      await selectAll();
+      await press(save());
+      await search('agent', 'agent 149');
+      await selectAll();
+      for (const key of keys('agent').slice(1)) await tick('agent', key!, false);
+      expect(save().textContent!.trim()).toBe('Add 1');
+      await press(save());
+      expect(notified()).toEqual([undefined, undefined]);
+    });
+
+    it('asks for them again once what “Select all” ticked is cleared', async () => {
+      await mount(tab);
+      await showTab('agent');
+      await search('agent', 'agent 149');
+      await selectAll();
+      await fire(all(), 'void-change', { checked: false });
+      await tick('agent', 'agent:a149');
+      await press(save());
+      expect(notified()).toEqual([true]);
+    });
+
+    it('asks for none for teams and removals', async () => {
+      await mount(tab);
+      await showTab('team');
+      await tick('team', 'team:t0');
+      await press(save());
+      await showTab('allowed');
+      await tick('allowed', 'agent:a1');
+      await press(save());
+      expect(writes).toHaveLength(2);
+      expect(notified()).toEqual([undefined, undefined]);
+    });
   });
 
   it('keeps the ticks and says why when saving fails', async () => {

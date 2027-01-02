@@ -53,11 +53,14 @@ export async function loadGrants(d: Shared, signal?: AbortSignal): Promise<Grant
   return listIn(await accepted(res, d), d);
 }
 
-/** Replaces the whole list; without anyone in it, clears it. Returns the list as the fort has it now. */
-export async function saveGrants(d: Shared, grantees: Grantee[]): Promise<Grantee[]> {
+/**
+ * Replaces the whole list; without anyone in it, clears it. Returns the list as the fort has it now.
+ * `notifyDirect`: Nexus tells the agents that are new in the list. Hive has no such notice.
+ */
+export async function saveGrants(d: Shared, grantees: Grantee[], notifyDirect = false): Promise<Grantee[]> {
   const grants = grantees.map(({ kind, id }) => ({ kind, id }));
   if (d.session_only) {
-    const body = create(PutRemoteDeviceSessionGrantsRequestSchema, { grants });
+    const body = create(PutRemoteDeviceSessionGrantsRequestSchema, { grants, notifyDirect });
     return listIn(await accepted(await request('PUT', sessionUrl(d), toWireJson(PutRemoteDeviceSessionGrantsRequestSchema, body)), d), d);
   }
   if (!grants.length) {
@@ -71,11 +74,15 @@ export async function saveGrants(d: Shared, grantees: Grantee[]): Promise<Grante
 /**
  * Adds or removes these, and leaves alone what somebody changed elsewhere meanwhile.
  * Returns the whole list: new ones first, and then as in `shown`.
+ * Agents that are added are told so, unless a team is among them or they were picked in `bulk` ("Select all").
  */
-export async function changeGrants(d: Shared, change: 'add' | 'remove', grantees: Grantee[], shown: Grantee[]): Promise<Grantee[]> {
+export async function changeGrants(
+  d: Shared, change: 'add' | 'remove', grantees: Grantee[], shown: Grantee[], { bulk = false } = {},
+): Promise<Grantee[]> {
   const keys = new Set(grantees.map(granteeKey));
   const others = (await loadGrants(d)).filter((g) => !keys.has(granteeKey(g)));
-  const saved = await saveGrants(d, change === 'add' ? [...grantees, ...others] : others);
+  const notifyDirect = change === 'add' && !bulk && grantees.every((g) => g.kind === 'agent');
+  const saved = await saveGrants(d, change === 'add' ? [...grantees, ...others] : others, notifyDirect);
   const rank = new Map([...(change === 'add' ? grantees : []), ...shown].map((g, i) => [granteeKey(g), i] as const).reverse());
   const last = rank.size + grantees.length + shown.length;
   return saved.sort((a, b) => (rank.get(granteeKey(a)) ?? last) - (rank.get(granteeKey(b)) ?? last));
