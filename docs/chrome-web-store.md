@@ -35,6 +35,47 @@ tag that isn't on `master`.
 | `publish_mode` = `upload_only` | The default. Uploads a draft; somebody submits it in the dashboard |
 | `publish_mode` = `staged` | Also submits it for review. Once approved, it waits until somebody publishes it in the dashboard |
 | `publish_mode` = `default` | Also submits it for review. Once approved, it goes live by itself |
+| `only_if_changed` | Off by default. Leaves the store alone unless the extension changed since the version it has |
+
+### What a release does
+
+"Release CLI" starts the workflow for each release with `publish_mode` = `default` and
+`only_if_changed` on. Nobody has to click anything in the dashboard:
+
+- **The extension changed:** the new version is uploaded and submitted. It goes live once
+  Google approves it.
+- **It didn't change:** the store is left alone, so that there is no needless review. The zip
+  is still attached to the GitHub Release.
+
+The comparison is with the release tag of the version that the store has: the one in review,
+approved but not yet published, or rejected, else the published one. It covers what goes into
+the zip: `extensions/chrome` without its tests and docs, `LICENSE.md`, and the build tasks.
+Drafts and cancelled submissions don't count, so the next release makes up for a run that failed.
+
+If an older version is still in review, `staged` and `default` cancel that review before they
+upload the newer one. `upload_only` never cancels a review.
+
+To submit a release even though nothing changed, run the workflow by hand on its tag with
+`dry_run` off, `publish_mode` = `default` and `only_if_changed` off. The store takes only a
+version newer than the one it has. A tag pushed by hand only uploads a draft.
+
+### What is live, and what is in review
+
+- **In GitHub:** the summary of each
+  [run](https://github.com/Work-Fort/Scope/actions/workflows/chrome-extension-publish.yml)
+  that isn't a dry run lists the published and the submitted version with their states as the
+  run found them, and then what it did.
+- **In the [dashboard](https://chrome.google.com/webstore/devconsole):** the current state,
+  and the reason if a version was rejected. A release without changes to the extension doesn't
+  submit a rejected version again; the run warns about it.
+
+| State | Meaning |
+|---|---|
+| `PUBLISHED` | Live |
+| `PENDING_REVIEW` | Waiting for Google's review |
+| `STAGED` | Approved, and waits until somebody publishes it (`staged`) |
+| `REJECTED` | Refused; the dashboard says why |
+| `CANCELLED` | Taken out of review, by a newer version or by hand |
 
 ### Variables
 
@@ -46,7 +87,7 @@ There are no secrets: the workflow signs in through Workload Identity Federation
 | `CHROME_PUBLISH_SERVICE_ACCOUNT` | `chrome-publish` environment | Email address of the service account |
 | `CHROME_PUBLISHER_ID` | `chrome-publish` environment | Dashboard > Publisher > Settings |
 | `CHROME_EXTENSION_ID` | **repository** | The 32 letters that the store gives the extension. Not secret |
-| `CHROME_PUBLISH_WORKLOAD_IDENTITY_PROVIDER` | **repository** | Turns on the upload for every release. Same value as `GCP_WORKLOAD_IDENTITY_PROVIDER` |
+| `CHROME_PUBLISH_WORKLOAD_IDENTITY_PROVIDER` | **repository** | Turns on [publishing by releases](#what-a-release-does). Same value as `GCP_WORKLOAD_IDENTITY_PROVIDER` |
 
 `CHROME_EXTENSION_ID` must be on the repository because the desktop builds need it, and
 they don't use the environment. With it, the released desktop programs for Linux and
@@ -80,7 +121,8 @@ Every step works in a browser.
       service account.
 3. **GitHub**, in the [environments](https://github.com/Work-Fort/Scope/settings/environments):
    create `chrome-publish`. Allow only tags that match `v*` to deploy to it, and add required
-   reviewers if each upload needs an approval. Set the first three variables of the table.
+   reviewers only if each run should wait for an approval, also those of releases. Set the
+   first three variables of the table.
 4. **First upload.** The API can't create an item, so this one is by hand.
    1. Under [Actions](https://github.com/Work-Fort/Scope/actions/workflows/chrome-extension-publish.yml),
       choose **Run workflow**, a release tag that contains the workflow, and leave `dry_run`
@@ -95,7 +137,7 @@ Every step works in a browser.
 6. **Check.** Run the workflow on the next release tag with `dry_run` off and
    `publish_mode` = `upload_only`, and look at the draft in the dashboard.
 7. **Turn it on.** Add `CHROME_PUBLISH_WORKLOAD_IDENTITY_PROVIDER` to the repository's
-   variables. "Release CLI" then starts the workflow for each release, with `upload_only`.
+   variables. Releases then [publish the extension](#what-a-release-does) when it changed.
    Delete the variable to turn it off again.
 
 Always run it on a tag: the environment refuses branches, so the `tag` input only helps
@@ -166,7 +208,8 @@ Check this again when a release adds a permission or a new kind of data.
   [service accounts](https://developer.chrome.com/docs/webstore/service-accounts)
 - [`upload`](https://developer.chrome.com/docs/webstore/api/reference/rest/v2/media/upload),
   [`publish`](https://developer.chrome.com/docs/webstore/api/reference/rest/v2/publishers.items/publish),
-  [`fetchStatus`](https://developer.chrome.com/docs/webstore/api/reference/rest/v2/publishers.items/fetchStatus)
+  [`fetchStatus`](https://developer.chrome.com/docs/webstore/api/reference/rest/v2/publishers.items/fetchStatus),
+  [`cancelSubmission`](https://developer.chrome.com/docs/webstore/api/reference/rest/v2/publishers.items/cancelSubmission)
 - [Privacy tab](https://developer.chrome.com/docs/webstore/cws-dashboard-privacy) and
   [user data FAQ](https://developer.chrome.com/docs/webstore/program-policies/user-data-faq)
 - [Images](https://developer.chrome.com/docs/webstore/images)

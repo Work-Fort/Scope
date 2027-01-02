@@ -427,4 +427,4 @@ jobs:
           TAG: ${{ needs.tag.outputs.new_tag }}
         run: |
           gh workflow run chrome-extension-publish.yml --ref "$TAG" \
-            -f publish_mode=upload_only -f dry_run=false
+            -f publish_mode=default -f only_if_changed=true -f dry_run=false
