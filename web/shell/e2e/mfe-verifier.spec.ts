@@ -4,8 +4,9 @@
  * without faults passes, and each fault is found, also by an app that hides it.
  */
 import { execFileSync, spawnSync } from 'node:child_process';
-import { cpSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { federation } from '@module-federation/vite';
 import { expect, test, type TestInfo } from '@playwright/test';
 import {
   MissingCoverageReason,
@@ -15,6 +16,7 @@ import {
   VerificationOutcome,
   type MicrofrontendVerificationReport,
 } from '@workfort/proto';
+import { build } from 'vite';
 import { parseReport } from '../verifier/report.ts';
 import { verificationSuite } from '../verifier/suite.ts';
 import { localRequest, readMaterial, verify } from '../verifier/verify.ts';
@@ -363,6 +365,136 @@ test('an app that hangs the page runs out of time, without a pass', async ({}, i
   const { report } = await run(info, 'hangs', { 'remoteEntry.js': entry('for (;;);') }, { timeoutMs: 12_000 });
   expect(VerificationOutcome[report.outcome]).toBe('INCONCLUSIVE');
   expect(report.missingCoverage.filter((m) => m.reason === MissingCoverageReason.TIMED_OUT).length).toBeGreaterThanOrEqual(44);
+});
+
+/** What the verifier says the app used, in `check`, by profile. */
+const storageUses = (r: MicrofrontendVerificationReport, check: string, profile = 'desktop-light') =>
+  r.findings
+    .filter((f) => f.code === 'browser_storage' && f.caseId?.startsWith(`${profile}/${check}`))
+    .map((f) => {
+      expect(f.kind).toBe(VerificationFindingKind.REPEATABLE_FAILURE);
+      expect([f.tries, f.seen]).toEqual([2, 2]);
+      return /^The app uses (\S+),/.exec(f.message)![1]!;
+    })
+    .sort();
+
+// Each swallows its errors and leaves nothing behind.
+for (const [api, use] of Object.entries({
+  'window.localStorage': `localStorage.getItem('x')`,
+  'window.sessionStorage': `sessionStorage.setItem('x', '1'); sessionStorage.removeItem('x')`,
+  'window.indexedDB': `indexedDB.open('x').onsuccess = (e) => { e.target.result.close(); indexedDB.deleteDatabase('x'); }`,
+  'window.caches': `caches.open('x').then(() => caches.delete('x')).catch(() => {})`,
+  'document.cookie': `document.cookie = 'x=1; max-age=0'`,
+})) {
+  test(`an app that uses ${api} fails, also when it hides that`, async ({}, info) => {
+    const { report } = await run(info, 'stores', { ...FIXTURES, 'remoteEntry.js': entry(`${GOOD} try { ${use}; } catch {}`) });
+    expect(VerificationOutcome[report.outcome]).toBe('FAILED');
+    for (const profile of ['desktop-light', 'desktop-dark', 'phone-light', 'phone-dark']) {
+      expect(storageUses(report, 'console_errors', profile)).toEqual([api]);
+    }
+    expect(storageUses(report, 'journey/')).toEqual([api]);
+    // Nothing else is wrong with it.
+    expect(report.findings.filter((f) => f.code !== 'browser_storage')).toEqual([]);
+  });
+}
+
+/** `use`, its errors swallowed, if `when` holds. */
+const on = (when: string, use: string) => `if (${when}) { try { ${use} } catch {} }`;
+const HIDDEN: Record<string, { files: Record<string, string>; uses: string[]; journey?: string[] }> = {
+  'after the theme switch': {
+    files: {
+      'remoteEntry.js': entry(
+        `${GOOD} el.watch = new MutationObserver(() => { try { sessionStorage.length; } catch {} });
+        el.watch.observe(document.documentElement, { attributeFilter: ['data-theme'] });`,
+        'el.watch.disconnect(); el.replaceChildren();',
+      ),
+    },
+    uses: ['window.sessionStorage'],
+  },
+  'from a link': {
+    files: { 'remoteEntry.js': entry(`${GOOD} ${on(`performance.getEntriesByType('navigation')[0].name.includes('verifier=deep-link')`, 'void document.cookie;')}`) },
+    uses: ['document.cookie'],
+  },
+  'in unmount': { files: { 'remoteEntry.js': entry(GOOD, 'el.replaceChildren(); try { localStorage.clear(); } catch {}') }, uses: ['window.localStorage'] },
+  // Only the journey clicks the button.
+  'in a journey only': {
+    files: { 'remoteEntry.js': entry(`${GOOD} el.querySelector('button').addEventListener('click', () => { try { localStorage.x = 1; } catch {} });`) },
+    uses: [],
+    journey: ['window.localStorage'],
+  },
+  'behind tricks': {
+    files: {
+      'remoteEntry.js': entry(`${GOOD}
+        console.debug = () => {};
+        Reflect.apply = () => {};
+        Error.stackTraceLimit = 0;
+        // The storage of a new frame, before anything is loaded in it.
+        const frame = document.createElement('iframe');
+        frame.hidden = true;
+        document.body.append(frame);
+        try { frame.contentWindow.localStorage.setItem('x', '1'); } catch {}
+        frame.remove();
+        // No script is running when this one is read.
+        Promise.resolve().then(Reflect.get.bind(null, window, 'sessionStorage')).catch(() => {});
+        // A script that gives itself the name of a file of the shell.
+        new Function('void document.cookie;\\n//# sourceURL=' + document.querySelector('script[src]').src)();
+        // Workers have no part of the page.
+        new Worker(props.apiBase + '/ui/worker.js');
+      `),
+      'worker.js': `indexedDB.open('w'); caches.open('w');`,
+    },
+    uses: ['document.cookie', 'window.caches', 'window.indexedDB', 'window.localStorage', 'window.sessionStorage'],
+  },
+};
+for (const [where, { files, uses, journey }] of Object.entries(HIDDEN)) {
+  test(`browser storage is found ${where}`, async ({}, info) => {
+    const { report } = await run(info, 'hidden', { ...FIXTURES, ...files });
+    expect(VerificationOutcome[report.outcome]).toBe('FAILED');
+    expect(storageUses(report, 'console_errors')).toEqual(uses);
+    if (journey) expect(storageUses(report, 'journey/')).toEqual(journey);
+  });
+}
+
+test('browser storage fails an app also without a fixture for its API', async ({}, info) => {
+  const { report } = await run(info, 'no-fixture', { 'remoteEntry.js': entry(`${GOOD} try { localStorage.x; } catch {}`) });
+  expect(VerificationOutcome[report.outcome]).toBe('FAILED');
+  expect(storageUses(report, 'console_errors')).toEqual(['window.localStorage']);
+});
+
+test("a real build passes: Module Federation's look for its debug switch is no storage", async ({}, info) => {
+  const root = info.outputPath('source');
+  mkdirSync(root, { recursive: true });
+  const app = (more = '') => `
+    export const manifest = { name: 'sample', label: 'Sample', route: '/sample', display: 'nav' };
+    export const mount = (el, props) => {${GOOD} ${more}};
+    export const unmount = (el) => el.replaceChildren();`;
+  const built = async (name: string, source: string, minify: boolean) => {
+    writeFileSync(join(root, 'app.js'), source);
+    writeFileSync(join(root, 'index.html'), '<script type="module" src="./app.js"></script>');
+    writeFileSync(join(root, 'package.json'), '{"name":"sample","type":"module"}');
+    const outDir = info.outputPath(name);
+    await build({
+      root, configFile: false, logLevel: 'error', base: './',
+      build: { outDir, emptyOutDir: true, target: 'esnext', minify },
+      plugins: [federation({ name: 'sample', filename: 'remoteEntry.js', exposes: { './index': './app.js' }, dts: false })],
+    });
+    return Object.fromEntries(
+      readdirSync(outDir, { recursive: true, encoding: 'utf8' }).filter((f) => f.endsWith('.js')).map((f) => [f, readFileSync(join(outDir, f), 'utf8')]),
+    );
+  };
+  for (const minify of [true, false]) {
+    const files = await built(`dist-${minify}`, app(), minify);
+    // Or this test shows nothing.
+    expect(Object.values(files).join('')).toContain('localStorage.getItem(');
+    const { report, lines } = await run(info, `real-${minify}`, { ...FIXTURES, ...files });
+    expect(lines).toEqual([]);
+    expect(report.findings).toEqual([]);
+    expect(VerificationOutcome[report.outcome]).toBe('PASSED');
+  }
+  // The same code with another key is a use.
+  const other = await built('dist-other', app(`(() => { try { if (el && window.localStorage) return Boolean(localStorage.getItem(props.apiBase)); } catch {} })();`), false);
+  const { report } = await run(info, 'real-other', { ...FIXTURES, ...other });
+  expect(storageUses(report, 'console_errors')).toEqual(['window.localStorage']);
 });
 
 test('a request for other files runs nothing', async ({}, info) => {

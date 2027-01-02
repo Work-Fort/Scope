@@ -14,8 +14,9 @@ import { isDigest } from './digest.ts';
 import { readDeclaration } from './journeys.ts';
 import { changedPixels, crop, decodePng, difference, summary } from './png.ts';
 import type { FocusState } from './probe.ts';
-import { Session, type CheckResult, type Warning } from './session.ts';
+import { Session, withStorage, type CheckResult, type Warning } from './session.ts';
 import { combine, definesVoidable, federated, satisfies, type PackageSample } from './shared.ts';
+import { isDebugRead, offsetOf } from './storage.ts';
 import { judge, repeatedWarnings } from './verify.ts';
 
 const files = (entries: Record<string, unknown>) =>
@@ -81,6 +82,35 @@ describe('warnings', () => {
     expect(repeatedWarnings([undefined])).toEqual([]);
   });
   it('leave the status alone', () => expect(judge([run(a)])?.status).toBe(VerificationCaseStatus.PASSED));
+});
+
+describe('browser storage', () => {
+  const [use, error] = [{ code: 'browser_storage', message: 'u' }, { code: 'console_error', message: 'e' }];
+  it('fails a case whatever else is unsure', () => {
+    expect(withStorage([use], [error], true, null)).toMatchObject({ status: 'failed', problems: [use] });
+    expect(withStorage([use], [error], false, null)).toMatchObject({ status: 'failed', problems: [use, error] });
+    expect(withStorage([], [error], true, null)).toMatchObject({ status: 'inconclusive', problems: [error] });
+    expect(withStorage([], [], true, null).status).toBe('inconclusive');
+    expect(withStorage([], [], false, null).status).toBe('passed');
+  });
+
+  const reads = (source: string) => [...source.matchAll(/localStorage/g)].map((m) => isDebugRead(source, m.index));
+  it.each([
+    'if (isBrowserEnv() && window.localStorage) return Boolean(localStorage.getItem(BROWSER_LOG_KEY));',
+    'try{if(s()&&window.localStorage)return!!localStorage.getItem(a)}catch{}',
+    'return s()&&window.localStorage?!!localStorage.getItem("FEDERATION_DEBUG"):!1',
+  ])("knows Module Federation's look for its debug switch: %s", (source) => expect(reads(source)).toEqual([true, true]));
+  it.each([
+    'if (window.localStorage) return localStorage.getItem(a)',
+    'if (window.localStorage) localStorage.setItem(a, b)',
+    'const s = window.localStorage; return !!s.getItem(a)',
+  ])('takes nothing else for it: %s', (source) => expect(reads(source)).not.toContain(true));
+  it('knows only that place of a script', () => {
+    const source = 'localStorage.x = 1;\nif(s()&&window.localStorage)return!!localStorage.getItem(a)';
+    expect(reads(source)).toEqual([false, true, true]);
+    expect(isDebugRead(source, offsetOf(source, 1, 16))).toBe(true);
+    expect(isDebugRead(source, offsetOf(source, 0, 0))).toBe(false);
+  });
 });
 
 describe('contrast', () => {
