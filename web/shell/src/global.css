@@ -2195,7 +2195,7 @@ void-nav-bar {
   flex: 1;
   min-height: 0;
 }
-/* The warning's icon and text. Goes when Voidable's warning alert has an icon of its own (#workfort-design#473). */
+/* The warning's yellow sign and text. */
 .service-status__warning {
   display: flex;
   align-items: flex-start;
