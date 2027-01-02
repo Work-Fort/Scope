@@ -32,18 +32,37 @@ export type Command =
 /** The browser refused a command, for example because the element is gone. */
 export class CommandError extends Error {}
 
-/** The debugger on one tab. The tab is chosen once and never changes. */
+/** The debugger on one tab. The tab is chosen once; only its number changes, when the browser replaces it. */
 export class Debuggee {
-  private attached = false;
+  private on = false;
+  private id: number;
   /** Attaching and detaching, one after the other, so that none overtakes another. */
   private changing: Promise<void> = Promise.resolve();
 
-  constructor(readonly tabId: number) {}
+  constructor(tabId: number) {
+    this.id = tabId;
+  }
+
+  get tabId(): number {
+    return this.id;
+  }
+
+  /** Whether the debugger is on the tab now, and not only on its way. */
+  get attached(): boolean {
+    return this.on;
+  }
+
+  /** The browser has given the tab another number. The debugger doesn't come along. */
+  move(tabId: number): void {
+    void this.detach();
+    this.id = tabId;
+  }
 
   attach(): Promise<void> {
+    const { tabId } = this;
     const attaching = this.changing.then(async () => {
-      await chrome.debugger.attach({ tabId: this.tabId }, '1.3');
-      this.attached = true;
+      await chrome.debugger.attach({ tabId }, '1.3');
+      this.on = true;
     });
     this.changing = attaching.catch(() => {});
     return attaching;
@@ -51,23 +70,23 @@ export class Debuggee {
 
   /** Nothing is sent after this, whatever still runs. Also undoes an attach that is on its way. */
   detach(): Promise<void> {
-    const was = this.attached;
-    this.attached = false;
+    const { tabId, on: was } = this;
+    this.on = false;
     this.changing = this.changing.then(async () => {
-      if (!was && !this.attached) return;
-      this.attached = false;
-      await chrome.debugger.detach({ tabId: this.tabId }).catch(() => {}); // the tab is gone
+      if (!was && !this.on) return;
+      this.on = false;
+      await chrome.debugger.detach({ tabId }).catch(() => {}); // the tab is gone
     });
     return this.changing;
   }
 
   /** The browser has detached already. */
   gone(): void {
-    this.attached = false;
+    this.on = false;
   }
 
   async send<T = unknown>(command: Command, params: object = {}): Promise<T> {
-    if (!this.attached) throw new CommandError('not attached');
+    if (!this.on) throw new CommandError('not attached');
     try {
       return (await chrome.debugger.sendCommand({ tabId: this.tabId }, command, params as Record<string, unknown>)) as T;
     } catch {

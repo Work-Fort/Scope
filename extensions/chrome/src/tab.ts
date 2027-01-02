@@ -51,6 +51,10 @@ export interface TabHooks {
    * content in base64, one part after the other.
    */
   file(request: Request, fileId: string, origin: string, signal: AbortSignal, take: (part: string) => Promise<void>): Promise<FileInfo>;
+  /** The tab is still open after the browser replaced it or took the debugger away. */
+  found(tab: chrome.tabs.Tab): void;
+  /** It is not. */
+  closed(): void;
 }
 
 interface Held extends Blocked {
@@ -89,6 +93,8 @@ interface DOMNode {
 
 const refuse = (code: BrowserErrorCode, message: string) => new ActionError(code, message);
 const gone = () => refuse(BrowserErrorCode.INVALID_REQUEST, 'The element is gone. Take a new snapshot.');
+const interrupted = () =>
+  refuse(BrowserErrorCode.INVALID_REQUEST, 'The browser interrupted the action. The tab is still shared. Take a new snapshot, then try again.');
 const notApproved = () => refuse(BrowserErrorCode.ORIGIN_APPROVAL_REQUIRED, 'The user has not approved this website.');
 
 /** Rejects when the signal is aborted, without waiting for the promise. */
@@ -129,6 +135,10 @@ export class SharedTab implements Performer {
   /** Done when the debugger is attached and set up. Null while the tab is only shared. */
   private ready: Promise<void> | null = null;
   private idleTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Interrupts the actions that run, for when the debugger is lost. */
+  private readonly interrupts = new Set<AbortController>();
+  /** Done when it is known whether the tab outlived the loss of the debugger. */
+  private checked: Promise<void> = Promise.resolve();
   private readonly watchers = new Set<() => void>();
   /** What must be undone in the page before the debugger goes. */
   private readonly undoing = new Set<Promise<unknown>>();
@@ -151,11 +161,6 @@ export class SharedTab implements Performer {
 
   get tabId(): number {
     return this.debuggee.tabId;
-  }
-
-  /** Whether the debugger is on the tab, or on its way there. */
-  get attached(): boolean {
-    return this.ready !== null;
   }
 
   /** The debugger comes only with an action that needs it, as the browser shows a bar in every window meanwhile. */
@@ -250,6 +255,45 @@ export class SharedTab implements Performer {
     this.ready = null;
     this.forget();
     this.debuggee.gone();
+  }
+
+  /** The browser has taken the debugger away, but not because of the user. While the tab is open it stays shared. */
+  debuggerLost(): void {
+    // Otherwise it went by itself, or `setUp` fails.
+    if (this.closed || !this.debuggee.attached) return;
+    this.debuggee.gone();
+    this.interrupt();
+    this.checked = this.check(() => true);
+  }
+
+  /** The browser has put another tab in the place of this one, such as a page that it loaded ahead. */
+  replaced(tabId: number): void {
+    if (this.closed) return;
+    this.interrupt(); // first, as what is held must fail while the debugger is there
+    this.debuggee.move(tabId);
+    this.checked = this.check((tab) => originOf(tab.url || tab.pendingUrl) !== '');
+  }
+
+  /** Forgets all that hangs on the debugger. */
+  private interrupt(): void {
+    clearTimeout(this.idleTimer);
+    this.ready = null;
+    this.loading = false;
+    this.forget();
+    void this.release();
+    for (const i of this.interrupts) i.abort();
+  }
+
+  private async check(valid: (tab: chrome.tabs.Tab) => boolean): Promise<void> {
+    let tabId: number;
+    let tab: chrome.tabs.Tab | null;
+    do {
+      ({ tabId } = this);
+      tab = await chrome.tabs.get(tabId).catch(() => null);
+    } while (tabId !== this.tabId); // replaced meanwhile
+    if (this.closed) return;
+    if (tab && valid(tab)) this.hooks.found(tab);
+    else this.hooks.closed();
   }
 
   /** The origin of the tab's address, only when it is approved. It needs no debugger. */
@@ -429,9 +473,29 @@ export class SharedTab implements Performer {
     }
     this.active++;
     clearTimeout(this.idleTimer);
+    const lost = new AbortController();
+    this.interrupts.add(lost);
+    // A mere pause goes on without the debugger.
+    const pause = action.case === 'wait' && action.value.until.case === 'durationMs';
+    const signal = pause ? run.signal : AbortSignal.any([run.signal, lost.signal]);
     try {
-      return await this.run(request, run);
+      await during(run.signal, this.checked);
+      return await this.run(request, {
+        signal,
+        get touched() {
+          return run.touched;
+        },
+        set touched(touched) {
+          run.touched = touched;
+        },
+      });
+    } catch (e) {
+      if (!lost.signal.aborted || run.signal.aborted) throw e;
+      // If the tab is closed, the end of the share answers first.
+      await during(run.signal, this.checked);
+      throw interrupted();
     } finally {
+      this.interrupts.delete(lost);
       this.active--;
       this.rest();
     }
@@ -497,8 +561,8 @@ export class SharedTab implements Performer {
   }
 
   private async done(run: Run): Promise<Result> {
+    const page = this.ready && (await during(run.signal, this.page()).catch(() => null));
     if (!this.ready) return { case: 'actionOk', value: { targetOrigin: await this.origin() } };
-    const page = await during(run.signal, this.page()).catch(() => null);
     return { case: 'actionOk', value: { targetOrigin: page && this.approved(page.origin) ? page.origin : '' } };
   }
 
