@@ -27,6 +27,9 @@ type Ports struct {
 	// of its keys, which an app on another server needs. keys is "" when the issuer
 	// doesn't tell.
 	TokenSettings func(ctx context.Context, fortURL string) (issuer, keys string, err error)
+	// DismissMaintenanceNotice checks the shell's request to dismiss a notice, and is the
+	// body for Pylon.
+	DismissMaintenanceNotice func(request []byte) ([]byte, error)
 	// PreviewRequest is the body with which Pylon opens a preview, and Preview reads the
 	// answer. Without parentOrigin the preview is read through Pylon's relay.
 	PreviewRequest func(ref, parentOrigin string) ([]byte, error)
@@ -60,10 +63,13 @@ type Proxy interface {
 }
 
 // Discovery finds and holds one fort's services. The fort-wide ones are the same
-// for every caller; hosted ones are only ever those of the token's user.
+// for every caller; what ForCaller gives is only ever for the token's user.
 type Discovery interface {
 	Services() []domain.TrackedService
-	Hosted(ctx context.Context, f domain.Fort, token string) []domain.TrackedService
+	// ForCaller are the hosted services and the maintenance notices of the token's user.
+	ForCaller(ctx context.Context, f domain.Fort, token string) domain.CallerCatalog
+	// Recheck: the next ForCaller for token asks Pylon again.
+	Recheck(token string)
 	// Refresh reads the services now. signIn comes with DiscoveryAuthRequired.
 	Refresh(ctx context.Context, f domain.Fort, token string) (changed bool, outcome domain.DiscoveryOutcome, signIn string)
 	// PreviewSource is the CSP source of the fort's previews that its Pylon declared, or "".

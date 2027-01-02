@@ -144,6 +144,20 @@
   font-weight: var(--void-weight-normal);
 }
 
+/* The operator's own line breaks; a long text scrolls, as there is nowhere else to read it. */
+.maintenance-notice__text {
+  display: block;
+  max-height: 40vh;
+  overflow-y: auto;
+  white-space: pre-line;
+}
+
+.maintenance-notice__time {
+  display: block;
+  margin-top: var(--void-space-1);
+  font-weight: var(--void-weight-medium);
+}
+
 /* The buttons of a toast sit at its end; on a phone, two share the whole row. */
 .toast-dismiss {
   margin-inline-start: auto;

@@ -25,12 +25,13 @@ import (
 
 // testPorts has the real adapters.
 var testPorts = Ports{
-	Proxy:           proxy.New(proxy.DefaultLimits),
-	NewDiscovery:    func() Discovery { return discovery.New() },
-	Notifications:   func(s domain.Store) Subscriber { return &notify.Subscriber{Store: s} },
-	CeremonyOrigins: wire.CeremonyOrigins,
-	TokenSettings:   oidc.New().TokenSettings,
-	PreviewRequest:  wire.PreviewRequest, Preview: wire.Preview,
+	Proxy:                    proxy.New(proxy.DefaultLimits),
+	NewDiscovery:             func() Discovery { return discovery.New() },
+	Notifications:            func(s domain.Store) Subscriber { return &notify.Subscriber{Store: s} },
+	CeremonyOrigins:          wire.CeremonyOrigins,
+	DismissMaintenanceNotice: wire.DismissMaintenanceNotice,
+	TokenSettings:            oidc.New().TokenSettings,
+	PreviewRequest:           wire.PreviewRequest, Preview: wire.Preview,
 }
 
 func setup(t *testing.T) (*testfort.Fort, *CookieAuth, *Server) {

@@ -57,12 +57,13 @@ func launchWith(t *testing.T, db string, change func(*Options)) *app {
 	}
 	o := Options{Web: fstest.MapFS{"index.html": {Data: []byte("shell")}}, Store: st, Identity: oidc.New(),
 		Ports: server.Ports{
-			Proxy:           proxy.New(proxy.DefaultLimits),
-			NewDiscovery:    func() server.Discovery { return discovery.New() },
-			Notifications:   func(s domain.Store) server.Subscriber { return &notify.Subscriber{Store: s} },
-			CeremonyOrigins: wire.CeremonyOrigins,
-			TokenSettings:   oidc.New().TokenSettings,
-			PreviewRequest:  wire.PreviewRequest, Preview: wire.Preview,
+			Proxy:                    proxy.New(proxy.DefaultLimits),
+			NewDiscovery:             func() server.Discovery { return discovery.New() },
+			Notifications:            func(s domain.Store) server.Subscriber { return &notify.Subscriber{Store: s} },
+			CeremonyOrigins:          wire.CeremonyOrigins,
+			DismissMaintenanceNotice: wire.DismissMaintenanceNotice,
+			TokenSettings:            oidc.New().TokenSettings,
+			PreviewRequest:           wire.PreviewRequest, Preview: wire.Preview,
 		},
 		SignedIn: func(_ string, err error) { a.signed <- err }, OpenURL: func(string) error { return nil }}
 	change(&o)

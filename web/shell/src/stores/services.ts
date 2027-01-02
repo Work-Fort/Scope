@@ -4,6 +4,7 @@ import { isRemoteLoaded, registerNewRemotes } from '../lib/remotes';
 import { decodeServiceEntries } from '../lib/wire';
 import { addBanner, removeBanner, banners } from './banners';
 import { addToast, dismissToast } from './toasts';
+import { applyMaintenanceNotices, clearMaintenanceNotices, requestMaintenanceNotices } from './maintenance-notices';
 import { clearServiceBadges, replaceServiceBadges, setServiceBadge } from './service-badges';
 import { setFortTheme } from './theme-knobs';
 import { addNotification, applyNotificationsRead, fetchNotifications, isUrgencySuppressed, setBellFort } from './notifications';
@@ -237,6 +238,14 @@ function handlePollResult(res: ServicesResponse): void {
   handleServiceUpdate(services, res.fort);
 }
 
+/** Fetches the fort's services, with the caller's own hosted services and notices, and applies them. */
+async function loadServices(fort: string): Promise<void> {
+  const notices = requestMaintenanceNotices(fort);
+  const res = await fetchServices(fort);
+  handlePollResult(res);
+  applyMaintenanceNotices(notices, res.maintenance_notices ?? []);
+}
+
 // --- Shell WebSocket ---
 
 let shellWs: WebSocket | null = null;
@@ -324,12 +333,15 @@ async function reconnectShellWs(fort: string): Promise<void> {
     const session = await checkSession(fort);
     if (wsActiveFort !== fort) return;
     if (!session.authenticated) {
+      clearMaintenanceNotices();
       wsReconnectTimer = setTimeout(() => void reconnectShellWs(fort), WS_SIGNED_OUT_DELAY);
       return;
     }
     // What arrived in between, or the bell of the user who signed in since.
     fetchNotifications().catch(() => {});
   }
+  // The notices too, which the socket doesn't bring.
+  loadServices(fort).catch(() => {});
   connectShellWs(fort);
 }
 
@@ -383,6 +395,8 @@ export function startPolling(fort: string, info?: FortInfo): void {
     clearServiceBadges();
   }
   activeFort = fort;
+  // Also for the same fort: this runs after a sign-in, maybe as somebody else.
+  clearMaintenanceNotices();
   setBellFort(fort);
   if (info) setFortInfo(info);
   // After the reset above, the same fort keeps its info when none is given.
@@ -395,9 +409,7 @@ export function startPolling(fort: string, info?: FortInfo): void {
   if (pylon) loadFortTheme(fort);
 
   // Initial HTTP fetch for services + conflicts
-  fetchServices(fort).then((res) => {
-    handlePollResult(res);
-
+  loadServices(fort).then(() => {
     // Probe for existing session if not in setup mode.
     if (!setupMode()) {
       checkSession(fort).then(async (session) => {
@@ -411,7 +423,7 @@ export function startPolling(fort: string, info?: FortInfo): void {
             setSessionRole(role);
             setNeedsAuth(false);
             if (isAdminRole(role)) {
-              fetchServices(fort).then(handlePollResult).catch(() => {});
+              loadServices(fort).catch(() => {});
             }
             if (isAndroid()) {
               const creds = await getMobileServiceCredentials(fort).catch(() => null);
@@ -429,7 +441,7 @@ export function startPolling(fort: string, info?: FortInfo): void {
           setSessionRole(role);
           setNeedsAuth(false);
           if (isAdminRole(role)) {
-            fetchServices(fort).then(handlePollResult).catch(() => {});
+            loadServices(fort).catch(() => {});
           }
           startLiveUpdates(fort);
         } else {
@@ -454,7 +466,7 @@ export function startPolling(fort: string, info?: FortInfo): void {
 
   // Keep HTTP polling at a slower interval as fallback for conflict detection
   intervalId = setInterval(() => {
-    fetchServices(fort).then(handlePollResult).catch(console.error);
+    loadServices(fort).catch(console.error);
   }, pollInterval);
 }
 
@@ -474,7 +486,7 @@ function loadFortTheme(fort: string): void {
  */
 export async function refreshServices(fort: string = activeFort ?? currentFort()): Promise<void> {
   if (!fort) return;
-  handlePollResult(await fetchServices(fort));
+  await loadServices(fort);
 }
 
 export function stopPolling(): void {
@@ -483,6 +495,7 @@ export function stopPolling(): void {
     intervalId = null;
   }
   activeFort = null;
+  clearMaintenanceNotices();
   disconnectShellWs();
   resetConnectionTracking();
 }

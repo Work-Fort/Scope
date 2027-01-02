@@ -23,8 +23,8 @@
     "@voidable/highlight": "0.95.0",
     "@voidable/theme": "0.95.0",
     "@voidable/ui": "0.95.0",
-    "@workfort/proto": "^0.208.0",
-    "@workfort/ui": "0.80.0",
+    "@workfort/proto": "^0.223.0",
+    "@workfort/ui": "0.83.0",
     "age-encryption": "0.4.0",
     "solid-js": "^2.0.6"
   },

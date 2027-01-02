@@ -23,20 +23,21 @@ import (
 )
 
 const (
-	// hostedTTL is how long a caller's hosted services are served without asking
-	// Pylon again; hostedMaxAge how long while Pylon does not answer.
-	hostedTTL    = 10 * time.Second
-	hostedMaxAge = 60 * time.Second
+	// callerTTL is how long a caller's own part of the catalog is served without asking
+	// Pylon again; callerMaxAge how long while Pylon does not answer.
+	callerTTL    = 10 * time.Second
+	callerMaxAge = 60 * time.Second
 	maxCatalog   = 16 << 20
 )
 
-type hosted struct {
-	at       time.Time
-	services []domain.TrackedService
+type callerCatalog struct {
+	at    time.Time
+	stale bool // ask Pylon again, whatever at says
+	domain.CallerCatalog
 }
 
 // Discovery holds one fort's services. The fort-wide ones are the same for every
-// caller; hosted ones are kept per token and never shared.
+// caller; hosted ones and maintenance notices are kept per token and never shared.
 type Discovery struct {
 	Log    *slog.Logger // nil: slog.Default()
 	client *http.Client
@@ -46,11 +47,13 @@ type Discovery struct {
 	services []domain.TrackedService
 	previews string // see PreviewSource
 	defaults domain.TokenDefaults
-	hosted   map[string]hosted
+	callers  map[string]callerCatalog
+	// rechecks counts the calls of Recheck: an answer that Pylon gave before one isn't kept.
+	rechecks uint64
 }
 
 func New() *Discovery {
-	return &Discovery{client: netx.Client(5 * time.Second), hosted: map[string]hosted{}}
+	return &Discovery{client: netx.Client(5 * time.Second), callers: map[string]callerCatalog{}}
 }
 
 func (d *Discovery) log() *slog.Logger { return cmp.Or(d.Log, slog.Default()) }
@@ -95,7 +98,8 @@ func (d *Discovery) Set(services []domain.TrackedService) bool {
 func (d *Discovery) Clear() {
 	d.Set(nil)
 	d.mu.Lock()
-	clear(d.hosted)
+	clear(d.callers)
+	d.rechecks++
 	d.previews = ""
 	d.defaults = domain.TokenDefaults{}
 	d.mu.Unlock()
@@ -112,12 +116,12 @@ func (d *Discovery) Refresh(ctx context.Context, f domain.Fort, token string) (c
 			return d.Set(found), domain.DiscoveryOK, ""
 		}
 	}
-	services, outcome, signIn := d.catalog(ctx, f, token)
+	services, _, outcome, signIn := d.catalog(ctx, f, token)
 	if outcome != domain.DiscoveryOK && !f.Local {
 		return false, outcome, signIn
 	}
 	for _, s := range services {
-		// Hosted services are for this token's user alone (see Hosted).
+		// Hosted services are for this token's user alone (see ForCaller).
 		if !s.Hosted() && !slices.ContainsFunc(found, func(x domain.TrackedService) bool { return x.Name == s.Name }) {
 			found = append(found, s)
 		}
@@ -125,50 +129,69 @@ func (d *Discovery) Refresh(ctx context.Context, f domain.Fort, token string) (c
 	return d.Set(found), outcome, signIn
 }
 
-// Hosted lists the hosted services Pylon has for the caller token belongs to.
-// Pylon decides which those are. None without a token.
-func (d *Discovery) Hosted(ctx context.Context, f domain.Fort, token string) []domain.TrackedService {
+// ForCaller is what Pylon lists for the caller token belongs to, and for nobody else.
+// Pylon decides what that is. Nothing without a token.
+func (d *Discovery) ForCaller(ctx context.Context, f domain.Fort, token string) domain.CallerCatalog {
 	if token == "" || f.PylonURL() == "" {
-		return nil
+		return domain.CallerCatalog{}
 	}
 	d.mu.RLock()
-	known, ok := d.hosted[token]
+	known, ok := d.callers[token]
+	rechecks := d.rechecks
 	d.mu.RUnlock()
-	if ok && time.Since(known.at) < hostedTTL {
-		return known.services
+	if ok && !known.stale && time.Since(known.at) < callerTTL {
+		return known.CallerCatalog
 	}
-	services, outcome, _ := d.catalog(ctx, f, token)
+	services, notices, outcome, _ := d.catalog(ctx, f, token)
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	switch outcome {
 	case domain.DiscoveryOK:
-		services = slices.DeleteFunc(services, func(s domain.TrackedService) bool { return !s.Hosted() })
-		for k, h := range d.hosted {
-			if time.Since(h.at) >= hostedMaxAge {
-				delete(d.hosted, k)
+		own := domain.CallerCatalog{
+			Hosted:  slices.DeleteFunc(services, func(s domain.TrackedService) bool { return !s.Hosted() }),
+			Notices: notices,
+		}
+		for k, c := range d.callers {
+			if time.Since(c.at) >= callerMaxAge {
+				delete(d.callers, k)
 			}
 		}
-		d.hosted[token] = hosted{time.Now(), services}
-		return services
+		if d.rechecks == rechecks {
+			d.callers[token] = callerCatalog{at: time.Now(), CallerCatalog: own}
+		}
+		return own
 	case domain.DiscoveryFailed:
-		if ok && time.Since(known.at) < hostedMaxAge {
-			return known.services
+		// As it is now: a notice may have been dismissed meanwhile.
+		if known, ok = d.callers[token]; ok && time.Since(known.at) < callerMaxAge {
+			return known.CallerCatalog
 		}
 	default:
-		delete(d.hosted, token)
+		delete(d.callers, token)
 	}
-	return nil
+	return domain.CallerCatalog{}
 }
 
-func (d *Discovery) catalog(ctx context.Context, f domain.Fort, token string) ([]domain.TrackedService, domain.DiscoveryOutcome, string) {
-	fail := func(why string, err error) ([]domain.TrackedService, domain.DiscoveryOutcome, string) {
+// Recheck makes ForCaller ask Pylon again, after the caller dismissed a notice. Until
+// Pylon answers there are no notices, so that one doesn't come back.
+func (d *Discovery) Recheck(token string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.rechecks++
+	if c, ok := d.callers[token]; ok {
+		c.stale, c.Notices = true, nil
+		d.callers[token] = c
+	}
+}
+
+func (d *Discovery) catalog(ctx context.Context, f domain.Fort, token string) ([]domain.TrackedService, []domain.MaintenanceNotice, domain.DiscoveryOutcome, string) {
+	fail := func(why string, err error) ([]domain.TrackedService, []domain.MaintenanceNotice, domain.DiscoveryOutcome, string) {
 		d.errors.Add(1)
 		d.log().Warn("pylon services: "+why, "fort", f.Name, "error", err)
-		return nil, domain.DiscoveryFailed, ""
+		return nil, nil, domain.DiscoveryFailed, ""
 	}
 	base := f.PylonURL()
 	if base == "" {
-		return nil, domain.DiscoveryFailed, ""
+		return nil, nil, domain.DiscoveryFailed, ""
 	}
 	status, body, err := d.get(ctx, base+"/api/services", token)
 	if err != nil {
@@ -176,14 +199,14 @@ func (d *Discovery) catalog(ctx context.Context, f domain.Fort, token string) ([
 	}
 	if status == http.StatusUnauthorized {
 		d.log().Info("pylon refused the token", "fort", f.Name)
-		return nil, domain.DiscoveryExpired, ""
+		return nil, nil, domain.DiscoveryExpired, ""
 	}
 	o, err := wire.ParseObject(body)
 	if err != nil {
 		return fail("unreadable answer", err)
 	}
 	if u := o.String("passport_url"); u != "" {
-		return nil, domain.DiscoveryAuthRequired, strings.TrimRight(u, "/")
+		return nil, nil, domain.DiscoveryAuthRequired, strings.TrimRight(u, "/")
 	}
 	if status/100 != 2 {
 		return fail("refused", errStatus(status))
@@ -196,7 +219,7 @@ func (d *Discovery) catalog(ctx context.Context, f domain.Fort, token string) ([
 	d.previews = wire.PreviewSource(o)
 	d.defaults = wire.TokenDefaults(o)
 	d.mu.Unlock()
-	return services, domain.DiscoveryOK, ""
+	return services, wire.MaintenanceNotices(o), domain.DiscoveryOK, ""
 }
 
 type errStatus int
