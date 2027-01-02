@@ -60,6 +60,8 @@ export interface ServicesResponse {
   passport_url?: string;
   oidc_audience?: string;
   oidc_jwks_url?: string;
+  /** `workfort.pylon.v1.FortIconInfo`, for signed-in callers; see `applyFortIcon`. */
+  fort_icon?: unknown;
   /** What the fort's operator announces to this caller, without what they dismissed. */
   maintenance_notices?: MaintenanceNotice[];
 }

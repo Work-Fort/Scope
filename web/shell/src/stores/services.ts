@@ -13,6 +13,7 @@ import { alertNewNotification } from '../lib/desktop-bridge';
 import { registerLinkServices } from '../lib/deep-link';
 import { playNotificationSound, registerSoundSources } from '../lib/notification-sounds';
 import { withFort } from '../lib/forts';
+import { applyFortIcon, forgetFortIcon } from '../lib/fort-icon';
 import { registerPreferenceSources } from '../lib/preferences';
 import { installAndroidSoundModeSync, syncAndroidNotificationSounds } from '../lib/android-sounds';
 import {
@@ -236,6 +237,7 @@ function handlePollResult(res: ServicesResponse): void {
 
   registerNewRemotes(res.fort, services, isLocalFort());
   if (res.fort) setCurrentFort(res.fort);
+  applyFortIcon(res.fort, res.fort_icon);
   handleServiceUpdate(services, res.fort);
 }
 
@@ -266,8 +268,13 @@ export function handleShellWsMessage(fort: string, msg: any): void {
         : pushed;
       registerNewRemotes(fort, services, isLocalFort());
       handleServiceUpdate(services, fort);
+      applyFortIcon(fort, msg.fort_icon, true);
       break;
     }
+    // `workfort.pylon.v1.FortIconUpdated`, should Pylon's own event be passed on.
+    case 'fort_icon.updated':
+      applyFortIcon(fort, { sha256: msg.data?.sha256, sizes: msg.data?.sizes }, true);
+      break;
     case 'notification':
       addNotification(msg.data);
       // Android's notification service plays by itself.
@@ -334,6 +341,7 @@ async function reconnectShellWs(fort: string): Promise<void> {
     const session = await checkSession(fort);
     if (wsActiveFort !== fort) return;
     if (!session.authenticated) {
+      forgetFortIcon(fort);
       clearMaintenanceNotices();
       wsReconnectTimer = setTimeout(() => void reconnectShellWs(fort), WS_SIGNED_OUT_DELAY);
       return;
@@ -435,6 +443,7 @@ export function startPolling(fort: string, info?: FortInfo): void {
               }
             }
           } else {
+            forgetFortIcon(fort);
             setSessionRole(null);
           }
         } else if (session.authenticated) {
@@ -448,6 +457,7 @@ export function startPolling(fort: string, info?: FortInfo): void {
           }
           startLiveUpdates(fort);
         } else {
+          forgetFortIcon(fort);
           setSessionRole(null);
         }
         setSessionChecked(true);

@@ -19,6 +19,9 @@ type shellFrame struct {
 	// FortWide: the services hold no hosted ones, which are per caller, so the
 	// shell keeps those it got from the services API.
 	FortWide bool `json:"fort_wide,omitempty"`
+	// FortIcon is the fort's icon, with its services. Whether the user may change it
+	// isn't in it: only the services API says that.
+	FortIcon *domain.FortIconVersion `json:"fort_icon,omitempty"`
 }
 
 // closeWait is how long a client that reads nothing may hold up the close.
@@ -78,15 +81,16 @@ func (s *Server) shell(w http.ResponseWriter, r *http.Request) {
 		return ws.WriteMessage(websocket.TextMessage, encode(f)) == nil
 	}
 	visible := map[string]bool{}
-	services := func(all []domain.TrackedService) bool {
+	services := func(all []domain.TrackedService, icon *domain.FortIconVersion) bool {
 		all = domain.FilterForRole(all, role)
 		clear(visible)
 		for _, svc := range all {
 			visible[svc.Name] = true
 		}
-		return send(shellFrame{Type: "services_changed", Data: all, FortWide: true})
+		return send(shellFrame{Type: "services_changed", Data: all, FortWide: true, FortIcon: icon})
 	}
-	if !services(s.services(u.ctx, fort)) {
+	all := s.services(u.ctx, fort)
+	if !services(all, s.state(fort).Icon()) {
 		return
 	}
 	// held: a count wasn't sent, as its service isn't visible. The badge can overtake
@@ -136,7 +140,7 @@ func (s *Server) shell(w http.ResponseWriter, r *http.Request) {
 			role, sent = s.recheck(u, c)
 		case v, ok := <-changes:
 			all, _ := v.(fortServices)
-			sent = ok && (all.fort != fort || services(all.services) && (!held || badges()))
+			sent = ok && (all.fort != fort || services(all.services, all.icon) && (!held || badges()))
 		case v, ok := <-events:
 			e, _ := v.(domain.NotificationEvent)
 			switch {

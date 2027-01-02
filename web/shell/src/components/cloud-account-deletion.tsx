@@ -3,6 +3,7 @@ import { isNativeApp, openExternalUrl } from '../lib/mobile';
 import type { FortInfo } from '../lib/api';
 import { fortInRoute, fortLabel, fortState, forts } from '../lib/forts';
 import ExternalLinkIcon from './external-link-icon';
+import FortIcon from './fort-icon';
 import LoadingView from './loading-view';
 import SettingsGroup from './settings-group';
 
@@ -91,6 +92,7 @@ export const FortLoading: Component<{ fort: string }> = (props) => (
   <div class="fort-loading">
     <LoadingView
       label={fortLabel(props.fort)}
+      icon={<FortIcon fort={props.fort} size={72} />}
       atOnce
       // The bar above says then that the fort can't be reached, with "Try again".
       slowNotice={fortState(props.fort) !== 'unreachable'}

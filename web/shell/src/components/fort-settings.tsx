@@ -31,6 +31,8 @@ import { confirmUnsent } from '../stores/unsent';
 import { Button, MenuAction, MoreActions, Search } from '../access/parts';
 import { showsFortNotices } from '../lib/fort-notices';
 import FortNoticeSettings from './fort-notices';
+import FortIcon from './fort-icon';
+import FortIconSettings from './fort-icon-settings';
 import SettingsGroup from './settings-group';
 import ThisComputerSettings from './this-computer';
 import CertificateRenewalSettings from './certificate-renewal-settings';
@@ -200,15 +202,18 @@ const FortSettings: Component = () => {
                   <Show
                     when={renaming() === f().name}
                     fallback={
-                      <void-row-text>
-                        <span class="fort-settings__name">
-                          {nameOf(f())}
-                          <Show when={f().name === shown()}><void-badge size="sm" variant="outline">Open now</void-badge></Show>
-                        </span>
-                        <Show when={f().pylon}>
-                          {(address) => <span data-void-type="caption" class="fort-settings__name">{address()}</span>}
-                        </Show>
-                      </void-row-text>
+                      <div class="fort-settings__what">
+                        <FortIcon fort={f().name} size={40} />
+                        <void-row-text>
+                          <span class="fort-settings__name">
+                            {nameOf(f())}
+                            <Show when={f().name === shown()}><void-badge size="sm" variant="outline">Open now</void-badge></Show>
+                          </span>
+                          <Show when={f().pylon}>
+                            {(address) => <span data-void-type="caption" class="fort-settings__name">{address()}</span>}
+                          </Show>
+                        </void-row-text>
+                      </div>
                     }
                   >
                     <form class="fort-settings__form" data-form="rename-fort" onSubmit={(e) => rename(e, f().name)}>
@@ -265,6 +270,7 @@ const FortSettings: Component = () => {
           <Button onPress={() => setLimit((n) => n + PAGE)}>Show more ({found().length - limit()} left)</Button>
         </div>
       </Show>
+      <Show when={fortName()}>{(fort) => <FortIconSettings fort={fort()} />}</Show>
       <ThisComputerSettings />
       <Show when={isAdminSession() && showsFortNotices() && fortName()}>
         {(fort) => <FortNoticeSettings fort={fort()} />}

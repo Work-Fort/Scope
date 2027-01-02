@@ -7,6 +7,7 @@ import { LOCAL_FORT } from '../lib/local-onboarding';
 import { parsePersisted } from '../lib/onboarding/deps';
 import { getLastLocation } from '../lib/last-location';
 import { voidOn } from '../lib/void-events';
+import FortIcon from './fort-icon';
 import LoadingView from './loading-view';
 import Redirect from './redirect';
 import OnboardingWizard from './onboarding-wizard';
@@ -127,7 +128,10 @@ const FortPicker: Component = () => {
                       interactive
                       ref={voidOn('void-list-item', 'void-click', () => navigate(`/forts/${fort.name}`))}
                     >
-                      {fort.label ?? fort.name}
+                      <span class="fort-picker__fort">
+                        <FortIcon fort={fort.name} size={32} />
+                        {fort.label ?? fort.name}
+                      </span>
                       <Show when={httpWarnings()[fort.name]}>
                         <void-badge color="warning">HTTP</void-badge>
                       </Show>

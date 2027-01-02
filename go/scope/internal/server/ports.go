@@ -66,10 +66,14 @@ type Proxy interface {
 // for every caller; what ForCaller gives is only ever for the token's user.
 type Discovery interface {
 	Services() []domain.TrackedService
-	// ForCaller are the hosted services and the maintenance notices of the token's user.
+	// ForCaller are the hosted services, the maintenance notices and the fort's icon (with
+	// whether they may change it) for the token's user.
 	ForCaller(ctx context.Context, f domain.Fort, token string) domain.CallerCatalog
 	// Recheck: the next ForCaller for token asks Pylon again.
 	Recheck(token string)
+	// Icon is the fort's icon as of the last Refresh; nil: not known. Only for users
+	// who are signed in.
+	Icon() *domain.FortIconVersion
 	// Refresh reads the services now. signIn comes with DiscoveryAuthRequired.
 	Refresh(ctx context.Context, f domain.Fort, token string) (changed bool, outcome domain.DiscoveryOutcome, signIn string)
 	// PreviewSource is the CSP source of the fort's previews that its Pylon declared, or "".

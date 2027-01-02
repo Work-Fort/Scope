@@ -46,6 +46,10 @@ func (s *Server) fortAPI(w http.ResponseWriter, r *http.Request, fort, rest stri
 		if allow(w, r, "GET") {
 			s.tracked(w, func(w http.ResponseWriter) *domain.ProxyError { return s.pylon(w, r, fort, "/api/theme", "", nil, nil) })
 		}
+	case rest == "fort-icon":
+		if allow(w, r, "GET", "PUT", "DELETE") {
+			s.tracked(w, func(w http.ResponseWriter) *domain.ProxyError { return s.fortIcon(w, r, fort) })
+		}
 	case rest == "token-settings":
 		if allow(w, r, "GET") {
 			s.tokenSettings(w, r, fort)
@@ -139,6 +143,9 @@ func (s *Server) fortServices(w http.ResponseWriter, r *http.Request, fort strin
 		}
 		if d.JWKSURL != "" {
 			out["oidc_jwks_url"] = d.JWKSURL
+		}
+		if own.Icon != nil {
+			out["fort_icon"] = own.Icon
 		}
 		// Only here, never in what the shells of the fort are pushed (services_changed).
 		if len(own.Notices) > 0 {
@@ -301,6 +308,56 @@ func (s *Server) pylon(w http.ResponseWriter, r *http.Request, fort, path, query
 		httpx.Answer(w, resp)
 	}
 	return err
+}
+
+// fortIcon passes the fort's own icon on, and changes of it. Only for a user who is
+// signed in, and with their token: Pylon must never answer for Scope itself. That
+// comes before anything else, so a browser that still has the picture gets 401 and
+// not 304 after a sign-out.
+func (s *Server) fortIcon(w http.ResponseWriter, r *http.Request, fort string) *domain.ProxyError {
+	ctx := r.Context()
+	if _, err := s.session(ctx, fort, r.Header); err != nil || s.Auth.Token(ctx, fort, r.Header) == "" {
+		w.Header().Set("Cache-Control", "no-store")
+		http.Error(w, "not signed in", http.StatusUnauthorized)
+		return nil
+	}
+	const path = "/api/fort-icon"
+	if r.Method == http.MethodGet || r.Method == http.MethodHead {
+		h, query := http.Header{}, url.Values{}
+		for _, v := range r.Header.Values("If-None-Match") {
+			h.Add("If-None-Match", v)
+		}
+		// The shell also names the version, for the browser's cache only.
+		if size := r.URL.Query()["size"]; len(size) > 0 {
+			query["size"] = size
+		}
+		resp, perr := s.askFor(w, r, fort, "image/png", path, query.Encode(), h, nil)
+		if resp != nil {
+			httpx.Answer(w, resp)
+		}
+		return perr
+	}
+	if !s.ownPage(r) {
+		foreign(w)
+		return nil
+	}
+	h, body := http.Header{}, []byte(nil)
+	if r.Method == http.MethodPut {
+		var ok bool
+		if body, ok = httpx.ReadBody(w, r); !ok {
+			return nil
+		}
+		h.Set("Content-Type", "application/octet-stream") // Pylon looks at the picture itself
+	}
+	resp, perr := s.ask(w, r, fort, path, "", h, body)
+	if resp == nil {
+		return perr
+	}
+	if resp.StatusCode/100 == 2 { // the open shells show it at once
+		s.refresh(ctx, fort, s.Auth.Token(ctx, fort, r.Header))
+	}
+	httpx.Answer(w, resp)
+	return nil
 }
 
 // tokenSettings tells a signed-in user what an app on another server checks the fort's

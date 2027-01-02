@@ -58,9 +58,12 @@ func (h *hub) sendLocked(v any) {
 type fortServices struct {
 	fort     string
 	services []domain.TrackedService
+	icon     *domain.FortIconVersion
 }
 
-func (h *hub) services(fort string, s []domain.TrackedService) { h.send(fortServices{fort, s}) }
+func (h *hub) services(fort string, s []domain.TrackedService, icon *domain.FortIconVersion) {
+	h.send(fortServices{fort, s, icon})
+}
 
 // event passes a notification event on; a badge only when it changed.
 func (h *hub) event(e domain.NotificationEvent) {

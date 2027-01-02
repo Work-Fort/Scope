@@ -1438,6 +1438,23 @@ void-nav-bar {
   text-align: left;
   cursor: pointer;
 }
+/* A fort's own icon, or WorkFort's. The pictures are square; the corners are rounded here. */
+.fort-icon {
+  position: relative;
+  display: inline-block;
+  flex: none;
+  overflow: hidden;
+  border-radius: 22%;
+}
+.fort-icon > :is(img, canvas) {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.fort-icon__waiting { opacity: 0; }
+
 .app-launcher__fort-kind { color: var(--void-color-text-secondary); }
 .app-launcher__fort-name {
   flex: 1;
@@ -1509,7 +1526,7 @@ void-nav-bar {
   cursor: pointer;
 }
 .fort-list__check { display: inline-flex; flex-shrink: 0; width: 16px; }
-.fort-list__text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.fort-list__text { display: flex; flex: 1; flex-direction: column; gap: 2px; min-width: 0; }
 .fort-list__name {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1550,6 +1567,64 @@ void-nav-bar {
 .fort-settings__error { margin: 0; font-size: var(--void-text-sm); }
 .fort-settings__row { flex-wrap: wrap; gap: var(--void-space-sm); }
 .fort-settings__name { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--void-gap-tight); overflow-wrap: anywhere; }
+.fort-settings__what,
+.fort-icon-row__what,
+.fort-picker__fort { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.fort-settings__what { flex: 1; }
+
+.fort-icon-row { flex-wrap: wrap; gap: var(--void-space-md); }
+.fort-icon-row__what { flex: 1 1 14rem; }
+
+/* The window that cuts a picture to an icon. */
+.icon-crop { display: flex; flex-direction: column; gap: var(--void-space-md); }
+.icon-crop__parts { display: flex; flex-wrap: wrap; gap: var(--void-space-lg) 40px; }
+.icon-crop__stage { display: flex; flex-direction: column; gap: var(--void-space-md); width: min(260px, 100%); }
+.icon-crop__picture {
+  position: relative;
+  aspect-ratio: 1;
+  overflow: hidden;
+  border-radius: var(--void-radius-md);
+  cursor: grab;
+  touch-action: none;
+}
+.icon-crop__picture:active { cursor: grabbing; }
+.icon-crop__picture:focus-visible {
+  outline: var(--void-focus-ring-width) solid var(--void-focus-ring-color);
+  outline-offset: var(--void-focus-ring-width);
+}
+.icon-crop__picture > canvas { display: block; width: 100%; height: 100%; }
+/* What the rounded corners take away is darker. */
+.icon-crop__picture::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: 22%;
+  box-shadow: 0 0 0 100px rgb(0 0 0 / 65%);
+  pointer-events: none;
+}
+.icon-crop__zoom { display: flex; align-items: center; gap: 12px; color: var(--void-color-text-secondary); font-size: var(--void-text-sm); }
+.icon-crop__zoom > void-slider { flex: 1; min-width: 0; }
+.icon-crop__side { display: flex; flex-direction: column; align-items: flex-start; gap: var(--void-space-md); }
+.icon-crop__previews {
+  display: flex;
+  flex-direction: column;
+  gap: var(--void-space-md);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: var(--void-color-text-secondary);
+  font-size: var(--void-text-sm);
+}
+.icon-crop__previews > li { display: flex; align-items: center; gap: var(--void-space-lg); }
+.icon-crop__preview { display: flex; justify-content: center; width: 72px; }
+.icon-crop__note { margin: 0; color: var(--void-color-text-secondary); font-size: var(--void-text-sm); }
+
+@media (max-width: 640px) {
+  .fort-icon-row,
+  .icon-crop-dialog { --void-button-height: max(44px, 2.75rem); }
+  .fort-icon-row__actions { display: flex; width: 100%; }
+  .fort-icon-row__actions > void-button { flex: 1; }
+}
 
 [data-this-computer] > void-row-text { margin-inline-end: auto; }
 [data-dialog="this-computer"] { --void-rows-rule-edge: none; }
@@ -2020,6 +2095,7 @@ void-nav-bar {
   width: 36px;
   height: 36px;
 }
+.loading-view__icon { display: inline-flex; }
 .loading-view__spinner {
   display: inline-flex;
 }

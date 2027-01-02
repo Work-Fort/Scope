@@ -6,6 +6,7 @@ import {
   takePendingCallbackUrl,
   takePendingRoute,
 } from './host';
+import { forgetFortIcon } from './fort-icon';
 import { clearFortLocation } from './last-location';
 import { takeCarriedRoute } from './forts';
 import { endOutboxes } from './outbox';
@@ -1014,6 +1015,7 @@ export async function oidcLogout(fort: string): Promise<boolean> {
   }
   // A signed-out fort opens at its first service next time.
   clearFortLocation(fort);
+  forgetFortIcon(fort);
   return true;
 }
 
