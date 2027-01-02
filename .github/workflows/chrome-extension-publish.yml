@@ -23,6 +23,10 @@ on:
         type: choice
         options: [upload_only, staged, default]
         default: upload_only
+      only_if_changed:
+        description: Leave the store alone unless the extension changed since the version it has ("Release CLI" sets this)
+        type: boolean
+        default: false
 
 permissions: {}
 
@@ -133,6 +137,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.decide.outputs.commit }}
+          fetch-depth: 0 # compared with the release that the store has
           persist-credentials: false
 
       # No cache: other workflows could write to it.
@@ -176,6 +181,7 @@ jobs:
           CHROME_PUBLISHER_ID: ${{ vars.CHROME_PUBLISHER_ID }}
           CHROME_EXTENSION_ID: ${{ vars.CHROME_EXTENSION_ID }}
           PUBLISH_MODE: ${{ needs.decide.outputs.publish_mode }}
+          ONLY_IF_CHANGED: ${{ inputs.only_if_changed || false }}
         run: bash .github/scripts/chrome-web-store.sh dist/workfort-chrome-extension.zip "$PUBLISH_MODE"
 
       - name: Attach the zip to the GitHub Release

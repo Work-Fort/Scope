@@ -27,23 +27,57 @@ sed 1d "$FAKE/$call-$n" > "$out"
 head -n1 "$FAKE/$call-$n"
 CURL
 chmod +x "$work/bin/curl"
-echo zip > "$work/x.zip"
+echo '{"version":"0.3.0"}' > "$work/manifest.json"
+(cd "$work" && python3 -m zipfile -c x.zip manifest.json)
+echo zip > "$work/broken.zip"
+script=$PWD/.github/scripts/chrome-web-store.sh
 
 base=https://chromewebstore.googleapis.com
 item=publishers/pub/items/ext
 upload="$base/upload/v2/$item:upload"
 status="$base/v2/$item:fetchStatus"
 publish="$base/v2/$item:publish"
+cancel="$base/v2/$item:cancelSubmission"
 
-# A folder of its own for each case.
-fresh() { FAKE=$(mktemp -d "$work/case.XXXXXX"); export FAKE; : > "$FAKE/calls"; }
+# A repository where the extension changed in v0.2.0, and only other files since.
+repo=$work/repo
+commit() {
+  mkdir -p "$repo/$(dirname "$1")"
+  echo "$2" > "$repo/$1"
+  git -C "$repo" add -A
+  git -C "$repo" -c user.name=test -c user.email=test@example.com -c commit.gpgsign=false commit -qm "$2"
+}
+git init -q "$repo"
+commit extensions/chrome/src/a.ts one; git -C "$repo" tag v0.1.0
+commit extensions/chrome/src/a.ts two; git -C "$repo" tag v0.2.0
+commit web/a.ts three
+commit extensions/chrome/test/a.test.ts four
+commit extensions/chrome/README.md five
+
+# A folder of its own for each case. The store has nothing, unless a case says so.
+fresh() {
+  FAKE=$(mktemp -d "$work/case.XXXXXX"); export FAKE; : > "$FAKE/calls"
+  zip=x.zip only_if_changed=false
+  answer fetchStatus-1 200 '{}'
+}
+# revision <published|submitted> <state> <version>
+revision() {
+  printf '"%sItemRevisionStatus":{"state":"%s","distributionChannels":[{"deployPercentage":100,"crxVersion":"%s"}]}' "$@"
+}
+# accepts: the store takes the upload and the submission.
+accepts() {
+  answer upload-1 200 '{"uploadState":"SUCCEEDED"}'
+  answer cancelSubmission-1 200 '{}'
+  answer publish-1 200 '{"state":"PENDING_REVIEW"}'
+}
 answer() { printf '%s\n%s\n' "$2" "$3" > "$FAKE/$1"; }
 # check <label> <ok|error> <mode> <expected call>...
 check() {
   local label=$1 want=$2 mode=$3 got=ok
   shift 3
-  PATH="$work/bin:$PATH" ACCESS_TOKEN=secret-token CHROME_PUBLISHER_ID=pub CHROME_EXTENSION_ID=ext \
-    POLLS=3 POLL_SECONDS=0 bash .github/scripts/chrome-web-store.sh "$work/x.zip" "$mode" > "$work/log" 2>&1 || got=error
+  (cd "$repo" && PATH="$work/bin:$PATH" ACCESS_TOKEN=secret-token CHROME_PUBLISHER_ID=pub CHROME_EXTENSION_ID=ext \
+    POLLS=3 POLL_SECONDS=0 ONLY_IF_CHANGED=$only_if_changed GITHUB_STEP_SUMMARY=$FAKE/summary \
+    bash "$script" "$work/$zip" "$mode") > "$work/log" 2>&1 || got=error
   if [ "$got" != "$want" ] || [ "$(cat "$FAKE/calls")" != "$(printf '%s\n' "$@")" ]; then
     echo "test-chrome-web-store: $label: want $want, got $got; calls:" >&2
     cat "$FAKE/calls" "$work/log" >&2
@@ -51,32 +85,79 @@ check() {
   fi
   echo "ok: $label"
 }
+# summary <line>: the last case wrote it to the summary of the run.
+summary() {
+  grep -qxF -- "$1" "$FAKE/summary" || { echo "test-chrome-web-store: no '$1' in:" >&2; cat "$FAKE/summary" >&2; exit 1; }
+}
 
 fresh; answer upload-1 200 '{"uploadState":"SUCCEEDED"}'
-check "upload only" ok upload_only "$upload"
+check "upload only" ok upload_only "$status" "$upload"
 
 fresh; answer upload-1 200 '{"uploadState":"SUCCEEDED"}'; answer publish-1 200 '{"state":"PENDING_REVIEW"}'
-check "staged" ok staged "$upload" "$publish {\"publishType\":\"STAGED_PUBLISH\"}"
+check "staged" ok staged "$status" "$upload" "$publish {\"publishType\":\"STAGED_PUBLISH\"}"
 
 fresh; answer upload-1 200 '{"uploadState":"IN_PROGRESS"}'
-answer fetchStatus-1 200 '{"lastAsyncUploadState":"IN_PROGRESS"}'
-answer fetchStatus-2 200 '{"lastAsyncUploadState":"SUCCEEDED"}'
+answer fetchStatus-2 200 '{"lastAsyncUploadState":"IN_PROGRESS"}'
+answer fetchStatus-3 200 '{"lastAsyncUploadState":"SUCCEEDED"}'
 answer publish-1 200 '{"state":"PENDING_REVIEW","warningInfo":{"warnings":[]}}'
-check "slow upload, then publish" ok default "$upload" "$status" "$status" "$publish {\"publishType\":\"DEFAULT_PUBLISH\"}"
+check "slow upload, then publish" ok default "$status" "$upload" "$status" "$status" "$publish {\"publishType\":\"DEFAULT_PUBLISH\"}"
 
 fresh; answer upload-1 200 '{"uploadState":"IN_PROGRESS"}'; answer fetchStatus-last 200 '{"lastAsyncUploadState":"IN_PROGRESS"}'
-check "upload that never ends" error default "$upload" "$status" "$status" "$status"
+check "upload that never ends" error default "$status" "$upload" "$status" "$status" "$status"
 
 fresh; answer upload-1 200 '{"uploadState":"FAILED"}'
-check "failed upload is not published" error default "$upload"
+check "failed upload is not published" error default "$status" "$upload"
 
 fresh; answer upload-1 403 '{"error":{"message":"no"}}'
-check "refused upload" error default "$upload"
+check "refused upload" error default "$status" "$upload"
 
 fresh; answer upload-1 200 '{"uploadState":"SUCCEEDED"}'; answer publish-1 400 '{"error":{"message":"no"}}'
-check "refused publish" error staged "$upload" "$publish {\"publishType\":\"STAGED_PUBLISH\"}"
+check "refused publish" error staged "$status" "$upload" "$publish {\"publishType\":\"STAGED_PUBLISH\"}"
 
 fresh
 check "unknown mode" error everyone
+
+fresh; zip=broken.zip
+check "zip without a manifest" error default
+
+fresh; answer fetchStatus-1 403 '{"error":{"message":"no"}}'
+check "refused status" error default "$status"
+
+default="$publish {\"publishType\":\"DEFAULT_PUBLISH\"}"
+live=$(revision published PUBLISHED 0.1.0)
+
+fresh; accepts; answer fetchStatus-1 200 "{$live,$(revision submitted PENDING_REVIEW 0.2.0)}"
+check "an older version in review is cancelled" ok default "$status" "$cancel" "$upload" "$default"
+summary "- Chrome Web Store, published: 0.1.0 (PUBLISHED)"
+summary "- Chrome Web Store, submitted: 0.2.0 (PENDING_REVIEW)"
+summary "- Cancelled the review of 0.2.0, which 0.3.0 replaces."
+
+fresh; accepts; answer fetchStatus-1 200 "{$(revision submitted PENDING_REVIEW 0.2.0)}"
+check "upload only cancels no review" ok upload_only "$status" "$upload"
+
+fresh; accepts; answer fetchStatus-1 200 "{$(revision submitted PENDING_REVIEW 0.10.0)}"
+check "a newer version in review stays" error default "$status"
+
+fresh; accepts; answer fetchStatus-1 200 "{$(revision submitted PENDING_REVIEW 0.2.0)}"
+answer cancelSubmission-1 400 '{"error":{"message":"no"}}'
+check "refused cancel" error default "$status" "$cancel"
+
+# only_if_changed <label> <status> <expected call>...
+only_if_changed() {
+  local label=$1 found=$2
+  shift 2
+  fresh; accepts; answer fetchStatus-1 200 "$found"; only_if_changed=true
+  check "$label" ok default "$status" "$@"
+}
+only_if_changed "changed since the published version" "{$live}" "$upload" "$default"
+only_if_changed "unchanged since the published version" "{$(revision published PUBLISHED 0.2.0)}"
+summary "- Skipped: the extension hasn't changed since v0.2.0."
+only_if_changed "unchanged since the version in review" "{$live,$(revision submitted PENDING_REVIEW 0.2.0)}"
+only_if_changed "changed since the version in review" "{$(revision submitted PENDING_REVIEW 0.1.0)}" "$cancel" "$upload" "$default"
+only_if_changed "unchanged since the rejected version" "{$live,$(revision submitted REJECTED 0.2.0)}"
+only_if_changed "a cancelled version doesn't count" "{$live,$(revision submitted CANCELLED 0.2.0)}" "$upload" "$default"
+only_if_changed "the store has this version" "{$live,$(revision submitted PENDING_REVIEW 0.3.0)}"
+only_if_changed "the store's version has no tag" "{$(revision published PUBLISHED 0.0.9)}" "$upload" "$default"
+only_if_changed "nothing in the store" "{}" "$upload" "$default"
 
 echo "test-chrome-web-store: OK"
