@@ -2,7 +2,8 @@
 
 // demo-fort runs a WorkFort fort of its own with made-up data, for the pictures
 // on Google Play: the released services, unchanged, and a sign-in provider that
-// knows one person. See docs/play-store-screenshots.md.
+// knows one person. Seed it again (-reset) right before taking pictures, around 10 AM:
+// all messages are from that morning, and due dates count from that day.
 package main
 
 import (
@@ -55,6 +56,9 @@ func bindArgs(port int) []string {
 	return []string{"daemon", "--bind", "127.0.0.1", "--port", strconv.Itoa(port)}
 }
 
+// chatOffset is where Flow reaches chat (chatForFlow): the port after those of the services.
+const chatOffset = 5
+
 var services = []service{
 	{"pylon", release{"work-fort/pylon", "v1.0.0", "sha256:7d29878709a5b9c1f01354050718d92c4f2f760821624117b679d2d096c7165f"}, 0, "/v1/health",
 		func(f *fort, port int) []string {
@@ -69,7 +73,8 @@ var services = []service{
 	{"flow", release{"work-fort/flow", "v0.208.0", "sha256:4b26c2d3b663c2a6f5714dac448c35d10c8194c5c21dd9d941b2e9b03bc615be"}, 2, "/v1/health",
 		func(f *fort, port int) []string {
 			return slices.Concat(bindArgs(port), oidcArgs(f), []string{"--db", "/data/flow.db", "--oidc-agent-claim", "type",
-				"--advertise-notification-path"})
+				"--advertise-notification-path",
+				"--sharkfin-url", f.direct(chatOffset), "--sharkfin-token-file", "/data/chat-token", "--webhook-base-url", f.direct(chatOffset)})
 		}},
 	{"hive", release{"work-fort/hive", "v0.160.1", "sha256:6daaa12c889245bc4276dc3190fc6742662807209efd1ad7be2ff5fcb19c944d"}, 3, "/ui/health",
 		func(f *fort, port int) []string {
@@ -83,10 +88,13 @@ var services = []service{
 }
 
 type fort struct {
-	dir, host, listen string
-	port, inner       int
-	idp               *signIn
-	team              string // Hive's ID of the team, while seeding
+	dir, host, listen        string
+	port, inner              int
+	idp                      *signIn
+	team                     string // Hive's ID of the team, while seeding
+	chatTimes                []chatTime
+	commentTimes             []commentTime
+	answered, optionPictures bool // of the decision in chat
 }
 
 // address is where phones and the services themselves reach the service at offset.
@@ -104,7 +112,9 @@ func main() {
 	flag.StringVar(&f.host, "host", "127-0-0-1.sslip.io", "name by which the phone reaches this computer; not localhost or an IP address")
 	flag.StringVar(&f.listen, "listen", "127.0.0.1", "address to listen on; 0.0.0.0 for a phone on the same network")
 	flag.IntVar(&f.port, "port", 18443, "first of the five HTTPS ports")
-	flag.IntVar(&f.inner, "inner-port", 18543, "first of the five ports that the services use on 127.0.0.1")
+	flag.IntVar(&f.inner, "inner-port", 18543, "first of the six ports that the services use on 127.0.0.1")
+	flag.BoolVar(&f.answered, "answered", false, "seed the decision in #website with its answer")
+	flag.BoolVar(&f.optionPictures, "option-pictures", false, "give each answer of the decision its own picture, for tablets; else one picture shows them all")
 	reset := flag.Bool("reset", false, "throw away the data in -dir and seed it again; certificates and the password stay")
 	flag.Parse()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -137,7 +147,7 @@ func (f *fort) run(ctx context.Context, reset bool) error {
 		return err
 	}
 
-	failed := make(chan error, 2*len(services))
+	failed := make(chan error, 2*len(services)+1)
 	for _, s := range services {
 		ln, err := tls.Listen("tcp", net.JoinHostPort(f.listen, strconv.Itoa(f.port+s.offset)), &tls.Config{Certificates: []tls.Certificate{cert}})
 		if err != nil {
@@ -147,6 +157,13 @@ func (f *fort) run(ctx context.Context, reset bool) error {
 		defer srv.Close()
 		go func() { failed <- srv.Serve(ln) }()
 	}
+	chat, err := net.Listen("tcp", strings.TrimPrefix(f.direct(chatOffset), "http://"))
+	if err != nil {
+		return err
+	}
+	chatServer := &http.Server{Handler: f.chatForFlow(), ReadHeaderTimeout: 10 * time.Second}
+	defer chatServer.Close()
+	go func() { failed <- chatServer.Serve(chat) }()
 	stopAll, cancel := context.WithCancel(ctx)
 	ended := make(chan struct{}, len(services))
 	started := 0
@@ -250,6 +267,12 @@ func (f *fort) command(ctx context.Context, s service, data, hosts string) (*exe
 			return nil, err
 		}
 	}
+	if s.name == "flow" {
+		// chatForFlow signs in, but Flow wants a key.
+		if err := os.WriteFile(filepath.Join(own, "chat-token"), []byte("unused"), 0o600); err != nil {
+			return nil, err
+		}
+	}
 	out, err := os.Create(filepath.Join(logs, s.name+".log"))
 	if err != nil {
 		return nil, err
@@ -280,6 +303,23 @@ func (f *fort) front(s service) http.Handler {
 	if s.offset == 0 {
 		f.idp.routes(mux)
 	}
+	return mux
+}
+
+// chatForFlow connects Flow and Sharkfin, on this computer only. Each wants to know the other by a
+// key or certificate, which they don't have here, so this signs in for them: for Flow as the agent
+// that asks the questions, and for Sharkfin when it tells Flow of an answer.
+func (f *fort) chatForFlow() http.Handler {
+	to := func(offset int, as person) http.Handler {
+		target, _ := url.Parse(f.direct(offset)) // made of a number
+		return &httputil.ReverseProxy{ErrorLog: log.New(quiet{}, "", 0), Rewrite: func(r *httputil.ProxyRequest) {
+			r.SetURL(target)
+			r.Out.Header.Set("Authorization", "Bearer "+f.idp.token(as, ""))
+		}}
+	}
+	mux := http.NewServeMux()
+	mux.Handle("/", to(1, design))
+	mux.Handle("POST /v1/webhooks/sharkfin", to(2, person{"sharkfin", "Sharkfin", "service"}))
 	return mux
 }
 

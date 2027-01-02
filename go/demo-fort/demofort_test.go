@@ -22,6 +22,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -232,6 +233,67 @@ func TestUsageIsRepeatable(t *testing.T) {
 			t.Errorf("%v is there twice", m["id"])
 		}
 		ids[m["id"].(string)] = true
+	}
+}
+
+func TestTimes(t *testing.T) {
+	zone := time.FixedZone("here", -4*3600)
+	now := time.Date(2027, 1, 2, 9, 45, 0, 0, zone)
+	if at, err := clock(now, "9:12"); err != nil || !at.Equal(time.Date(2027, 1, 2, 13, 12, 0, 0, time.UTC)) {
+		t.Errorf("9:12 is %v (%v)", at, err)
+	}
+	if err := checkTime(now); err != nil {
+		t.Error(err)
+	}
+	if err := checkTime(now.Add(-time.Hour)); err == nil {
+		t.Error("messages would be from the future")
+	}
+	// In order within each channel, and none after the answer.
+	end, _ := clock(now, answerAt)
+	for _, c := range channels {
+		last := time.Time{}
+		for _, m := range c.messages {
+			at, err := clock(now, m.at)
+			if err != nil || !at.After(last) || !at.Before(end) {
+				t.Errorf("%s: %q is out of order (%v)", c.name, m.at, err)
+			}
+			last = at
+		}
+	}
+	for _, p := range projects {
+		if !slices.ContainsFunc(channels, func(c channel) bool { return c.name == p.channel }) {
+			t.Errorf("%s has no channel %s", p.name, p.channel)
+		}
+		for _, i := range p.items {
+			for _, c := range i.comments {
+				if at, err := clock(now, c.at); err != nil || at.After(end) {
+					t.Errorf("%s: %q (%v)", i.title, c.at, err)
+				}
+			}
+		}
+	}
+}
+
+func TestDecision(t *testing.T) {
+	count, answered := 0, false
+	for _, p := range projects {
+		for _, i := range p.items {
+			if i.decision {
+				count++
+				if i.steps != 2 {
+					t.Errorf("%s doesn't wait for an approval", i.title)
+				}
+			}
+		}
+	}
+	for _, d := range designs {
+		answered = answered || d.id == answer
+		if _, err := pictures.ReadFile("pictures/" + d.picture); err != nil {
+			t.Error(err)
+		}
+	}
+	if _, err := pictures.ReadFile("pictures/" + overview); err != nil || count != 1 || !answered {
+		t.Errorf("%d decisions, answer found: %v, %v", count, answered, err)
 	}
 }
 

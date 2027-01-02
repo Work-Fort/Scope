@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
-#MISE description="Run a fort of its own with made-up data, for Google Play screenshots (docs/play-store-screenshots.md); arguments go to it, -h lists them"
+#MISE description="Run a fort of its own with made-up data, for Google Play screenshots; arguments go to it, -h lists them"
 set -euo pipefail
 
 command -v bwrap >/dev/null || { echo "Install bubblewrap (bwrap) first." >&2; exit 1; }

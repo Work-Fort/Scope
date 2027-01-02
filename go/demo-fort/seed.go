@@ -6,7 +6,9 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"image"
 	"image/png"
@@ -20,9 +22,9 @@ import (
 	"time"
 )
 
-// Everything here is made up. Larkspur Outfitters doesn't exist, and nothing
+// Everything here is made up. Larkspur Lamps doesn't exist, and nothing
 // comes from a real fort. Keep it so: these texts go on Google Play.
-const fortName = "Larkspur Outfitters"
+const fortName = "Larkspur Lamps"
 
 // person is someone in the fort. kind is "user" or "agent".
 type person struct{ username, name, kind string }
@@ -30,17 +32,20 @@ type person struct{ username, name, kind string }
 func (p person) sub() string { return "demo-" + p.username }
 
 var (
-	owner = person{"maya", "Maya Chen", "user"}
-	sam   = person{"sam", "Sam Ortiz", "user"}
-	priya = person{"priya", "Priya Nair", "user"}
-	web   = person{"web-agent", "Web Agent", "agent"}
-	docs  = person{"docs-agent", "Docs Agent", "agent"}
-	qa    = person{"qa-agent", "QA Agent", "agent"}
+	owner  = person{"maya", "Maya Chen", "user"}
+	sam    = person{"sam", "Sam Ortiz", "user"}
+	priya  = person{"priya", "Priya Nair", "user"}
+	design = person{"design-agent", "Design Agent", "agent"} // also asks Flow's questions in chat
+	web    = person{"web-agent", "Web Agent", "agent"}
+	docs   = person{"docs-agent", "Docs Agent", "agent"}
+	qa     = person{"qa-agent", "QA Agent", "agent"}
 
-	people = []person{owner, sam, priya, web, docs, qa}
+	people = []person{owner, sam, priya, design, web, docs, qa}
 )
 
+// A message's time is one of the morning on which the data is made, such as "9:12".
 type message struct {
+	at        string
 	from      person
 	body      string
 	reactions map[string][]person
@@ -51,59 +56,100 @@ type channel struct {
 	messages []message
 }
 
+// The decision goes to #website after its message, so a phone shows both.
 var channels = []channel{
 	{"general", []message{
-		{sam, "Morning all! The spring catalog photos are in the shared folder.", map[string][]person{"🎉": {owner, priya}}},
-		{priya, "They look great. The ridge tent on the cover is my favorite.", nil},
-		{docs, "I drafted captions for all 24 photos. They're ready for a read-through in #website.", map[string][]person{"👍": {sam}}},
-		{owner, "Thanks, everyone. Launch is on track for Thursday.", map[string][]person{"🚀": {sam, priya}}},
+		{"8:31", sam, "Morning all! The photos of the Dome lamp are in the shared folder.", map[string][]person{"🎉": {owner, priya}}},
+		{"8:36", priya, "They look great. The one by the window is my favorite.", nil},
+		{"8:52", docs, "I drafted captions for all 24 photos. They're ready for a read-through.", map[string][]person{"👍": {sam}}},
+		{"9:04", owner, "Thanks, everyone. The Dome goes on sale on Thursday.", map[string][]person{"🚀": {sam, priya}}},
 	}},
 	{"support", []message{
-		{priya, "Two customers asked whether the Alder pack fits under an airplane seat.", nil},
-		{docs, "It does: 45 × 30 × 18 cm when it isn't overfilled. I added that to the size guide.", map[string][]person{"🙏": {priya}}},
-		{priya, "Perfect, I'll send them the link.", nil},
+		{"8:44", priya, "Two customers asked which bulb fits the Dome lamp.", nil},
+		{"8:47", docs, "Any E27 bulb up to 40 watts. I added that to the lamp's guide.", map[string][]person{"🙏": {priya}}},
+		{"8:58", priya, "Perfect, I'll send them the link.", nil},
+	}},
+	{"warehouse", []message{
+		{"8:20", sam, "The first delivery is here: 140 lamps, nothing broken.", map[string][]person{"👏": {owner}}},
+		{"8:55", qa, "I checked the delivery against the order. Everything is there.", nil},
 	}},
 	{"website", []message{
-		{owner, "@web-agent how is the new product page coming along?", nil},
-		{web, "The page is ready for review. What changed:\n\n- Photos load **38% faster** on phones\n- The size guide opens without leaving the page\n- The cart keeps its items after signing in", map[string][]person{"🔥": {owner, sam}}},
-		{qa, "I ran the checkout tests on the new page:\n\n| Test | Result |\n|---|---|\n| Add to cart | ✅ Passed |\n| Discount code | ✅ Passed |\n| Pay by card | ✅ Passed |", map[string][]person{"👍": {owner}}},
-		{sam, "Tried it on my phone. The photo gallery feels so much smoother now.", nil},
-		{owner, "Lovely work. Let's get this out today.", map[string][]person{"🚀": {web, qa}}},
+		{"9:12", owner, "Show me four different designs for the lamp page.", nil},
 	}},
 }
 
 // live are messages that arrive while the fort runs, one for each Enter, to show
 // a notification. They mention the owner, so they always notify.
 var live = []message{
-	{web, "@maya the product page is live. The first orders are coming in!", nil},
-	{qa, "@maya I checked the live page on five phones. Everything works.", nil},
-	{docs, "@maya the size guide is updated. Could you take a look?", nil},
+	{"", web, "@maya the lamp page is live. The first orders are coming in!", nil},
+	{"", qa, "@maya I checked the live page on five phones. Everything works.", nil},
+	{"", docs, "@maya the bulb guide is updated. Could you take a look?", nil},
 }
 
-// question is asked in #website after its messages.
-const question = "The product page passed all tests. Publish it now?"
+const (
+	question   = "Which design for the lamp page?"
+	questionAt = "9:20"
+	answer     = "C" // of designs, with -answered
+	answerAt   = "9:41"
+	fileAt     = "9:08" // of the file in #general
+)
+
+// designs are the answers to question. Each has a picture, and overview has all of them in one.
+var designs = []struct{ id, label, picture string }{
+	{"A", "Magazine", "lamp-a.jpg"}, {"B", "Dark", "lamp-b.jpg"}, {"C", "Poster", "lamp-c.jpg"}, {"D", "Living room", "lamp-d.jpg"},
+}
+
+const overview = "lamp-all.jpg"
+
+//go:embed pictures
+var pictures embed.FS
 
 type item struct {
 	title, description, priority string
 	assignee                     person
 	tags                         []string
 	steps                        int // how far it has moved on the board
+	due                          int // days from today, or noDate
 	comments                     []message
+	decision                     bool // the owner picks one of designs
 }
 
-var board = []item{
-	{"Publish the new product page", "The page is built and tested. It needs one approval before it goes live.\n\n- [x] Photos sized for phones\n- [x] Checkout tests\n- [ ] Approval", "high", owner, []string{"website"}, 2,
-		[]message{{web, "Ready for approval. The preview matches the design.", nil}, {qa, "All checkout tests passed.", nil}}},
-	{"Write captions for the spring catalog", "One or two sentences for each of the 24 photos.", "normal", owner, []string{"catalog"}, 2,
-		[]message{{docs, "All 24 captions are drafted.", nil}}},
-	{"Keep the cart after signing in", "Items put in the cart before signing in must still be there afterwards.", "high", web, []string{"website"}, 1,
-		[]message{{web, "The cart now moves to the account at sign-in. Writing tests next.", nil}}},
-	{"Test checkout with a screen reader", "Go through checkout on Android with TalkBack and note what isn't read out.", "normal", qa, []string{"accessibility"}, 1, nil},
-	{"Add a gift card option", "Let customers buy a gift card and send it by email.", "normal", web, []string{"website"}, 0, nil},
-	{"Plan the autumn photo shoot", "Pick a date, a place, and the ten products to show.", "low", sam, []string{"catalog"}, 0, nil},
-	{"Translate the size guide to Spanish", "Two pages. Keep the measurements in centimeters.", "normal", docs, []string{"docs"}, 0, nil},
-	{"Speed up product photos on phones", "Serve a smaller photo to small screens.", "high", web, []string{"website"}, 3, nil},
-	{"Update the returns page", "Say that returns are free for 60 days.", "normal", docs, []string{"docs"}, 3, nil},
+const noDate = -1
+
+// project is a project with one board. Its channel is one of channels.
+type project struct {
+	name, key, description, channel, board string
+	items                                  []item
+}
+
+// What waits for an approval is in the owner's Action Queue: seven items of three projects.
+var projects = []project{
+	{"Dome lamp", "dome-lamp", "The new lamp, its page and its photos", "website", "Lamp page and photos", []item{
+		{title: "Choose the design of the lamp page", description: "Pick the one that goes live.", priority: "high",
+			assignee: owner, tags: []string{"website"}, steps: 2, due: 0, decision: true},
+		{title: "Write captions for the lamp photos", description: "One or two sentences for each of the 24 photos.", priority: "normal",
+			assignee: owner, tags: []string{"photos"}, steps: 2, due: 1, comments: []message{{"8:53", docs, "All 24 captions are drafted.", nil}}},
+		{title: "Choose the name of the blue lamp", description: "Three names are left: Harbor, Midnight and Ink.", priority: "normal",
+			assignee: owner, tags: []string{"photos"}, steps: 2, due: 3},
+		{title: "Keep the cart after signing in", description: "Lamps put in the cart before signing in must still be there afterwards.", priority: "high",
+			assignee: web, tags: []string{"website"}, steps: 1, due: 2, comments: []message{{"9:15", web, "The cart now moves to the account at sign-in. Writing tests next.", nil}}},
+		{title: "Test checkout with a screen reader", description: "Go through checkout on Android with TalkBack and note what isn't read out.", priority: "normal",
+			assignee: qa, tags: []string{"accessibility"}, steps: 1, due: 4},
+		{title: "Add a gift card option", description: "Let customers buy a gift card and send it by email.", priority: "normal", assignee: web, tags: []string{"website"}, due: noDate},
+		{title: "Plan the autumn photo shoot", description: "Pick a date, a room, and the ten lamps to show.", priority: "low", assignee: sam, tags: []string{"photos"}, due: noDate},
+		{title: "Translate the bulb guide to Spanish", description: "Two pages. Keep the measurements in centimeters.", priority: "normal", assignee: docs, tags: []string{"docs"}, due: 6},
+		{title: "Speed up lamp photos on phones", description: "Serve a smaller photo to small screens.", priority: "high", assignee: web, tags: []string{"website"}, steps: 3, due: noDate},
+		{title: "Update the returns page", description: "Say that returns are free for 60 days.", priority: "normal", assignee: docs, tags: []string{"docs"}, steps: 3, due: noDate},
+	}},
+	{"Customer support", "customer-support", "Answers, guides and returns", "support", "Support", []item{
+		{title: "Refund a broken lamp", description: "The customer sent photos. The shade broke on the way.", priority: "high", assignee: owner, tags: []string{"returns"}, steps: 2, due: 0,
+			comments: []message{{"8:49", priya, "The photos are clear. I'd refund it in full.", nil}}},
+		{title: "Send the answer about bulbs", description: "Two customers asked which bulb fits the Dome lamp.", priority: "normal", assignee: owner, tags: []string{"answers"}, steps: 2, due: 1},
+	}},
+	{"Warehouse", "warehouse", "Stock and deliveries", "warehouse", "Warehouse", []item{
+		{title: "Order 60 more Dome lamps", description: "At this pace the lamps run out in three weeks.", priority: "normal", assignee: owner, tags: []string{"stock"}, steps: 2, due: 3},
+		{title: "Try a new packing tape", description: "It's made of paper and costs the same.", priority: "low", assignee: owner, tags: []string{"packing"}, steps: 2, due: noDate},
+	}},
 }
 
 // account is a plan whose use Supply Depot shows. The percentages are of its windows.
@@ -120,13 +166,17 @@ type window struct {
 }
 
 var accounts = []account{
-	{"claude", "studio", []model{{"claude-opus-5-6", "opus"}, {"claude-sonnet-5-6", "sonnet"}},
-		[]window{{"weekly", 42, 76 * time.Hour}, {"session", 28, 3 * time.Hour}}},
-	{"claude", "support", []model{{"claude-haiku-5-5", "haiku"}, {"claude-sonnet-5-6", "sonnet"}},
-		[]window{{"weekly", 71, 31 * time.Hour}, {"session", 55, 2 * time.Hour}}},
-	{"claude", "catalog", []model{{"claude-sonnet-5-6", "sonnet"}},
-		[]window{{"weekly", 18, 120 * time.Hour}, {"session", 9, 4 * time.Hour}}},
+	{"claude", "Team plan", []model{{"claude-opus-5-6", "opus"}, {"claude-sonnet-5-6", "sonnet"}},
+		[]window{{"weekly", 61, 76 * time.Hour}, {"session", 38, 3 * time.Hour}}},
+	{"claude", "Support plan", []model{{"claude-haiku-5-5", "haiku"}, {"claude-sonnet-5-6", "sonnet"}},
+		[]window{{"weekly", 74, 31 * time.Hour}, {"session", 55, 2 * time.Hour}}},
 }
+
+// shares are the projects that use the accounts, and how much of every hour's use is each one's.
+var shares = []struct {
+	project string
+	parts   int64
+}{{"website", 8}, {"photos", 5}, {"support", 4}, {"warehouse", 3}, {"newsletter", 2}}
 
 // usage is a week of the accounts' made-up use, up to now, as a machine reports it.
 // The same now gives the same usage.
@@ -145,13 +195,15 @@ func usage(now time.Time) map[string]any {
 				busy = 1
 			}
 			m := a.models[hour%len(a.models)]
-			agent := agents[(hour+i)%len(agents)]
-			messages = append(messages, map[string]any{
-				"provider": a.provider, "account": a.name, "id": fmt.Sprintf("demo-%s-%s-%d", a.provider, a.name, hour), "ts": at.UnixMilli(),
-				"project": "website", "session": fmt.Sprintf("demo-%d-%d", i, hour/6), "model": m.name, "family": m.family,
-				"input": 3_000 * busy, "output": 2_100 * busy, "cr": 48_000 * busy, "cw5m": 5_200 * busy, "cw1h": 0,
-				"attribution": map[string]any{"agent_id": agent.username, "runtime": "adjutant-acp", "flow_team_id": teams[(hour+i)%len(teams)]},
-			})
+			for j, s := range shares {
+				part := busy * s.parts
+				messages = append(messages, map[string]any{
+					"provider": a.provider, "account": a.name, "id": fmt.Sprintf("demo-%d-%s-%d", i, s.project, hour), "ts": at.UnixMilli(),
+					"project": s.project, "session": fmt.Sprintf("demo-%d-%d-%d", i, j, hour/6), "model": m.name, "family": m.family,
+					"input": 600 * part, "output": 420 * part, "cr": 9_600 * part, "cw5m": 1_040 * part, "cw1h": 0,
+					"attribution": map[string]any{"agent_id": agents[(hour+i+j)%len(agents)].username, "runtime": "adjutant-acp", "flow_team_id": teams[(hour+i+j)%len(teams)]},
+				})
+			}
 		}
 		for _, w := range a.windows {
 			readings = append(readings, map[string]any{"provider": a.provider, "account": a.name, "ts": now.UnixMilli(), "source": "demo",
@@ -163,7 +215,10 @@ func usage(now time.Time) map[string]any {
 }
 
 func (f *fort) seed(ctx context.Context, now time.Time) error {
-	for _, step := range []func(context.Context, time.Time) error{f.seedPylon, f.seedChat, f.seedTeam, f.seedBoard, f.seedUsage} {
+	if err := checkTime(now); err != nil {
+		return err
+	}
+	for _, step := range []func(context.Context, time.Time) error{f.seedPylon, f.seedChat, f.seedTeam, f.seedBoards, f.seedUsage, f.setTimes} {
 		if err := step(ctx, now); err != nil {
 			return err
 		}
@@ -210,6 +265,7 @@ func (f *fort) seedChat(ctx context.Context, _ time.Time) error {
 			if err := f.send(ctx, "sharkfin", m.from, "POST", at+"/messages", map[string]any{"body": m.body}, &sent); err != nil {
 				return err
 			}
+			f.chatTimes = append(f.chatTimes, chatTime{c.name, sent.Seq.String(), m.at})
 			for emoji, from := range m.reactions {
 				for _, p := range from {
 					if err := f.send(ctx, "sharkfin", p, "PUT", at+"/messages/"+sent.Seq.String()+"/reactions/"+url.PathEscape(emoji), nil, nil); err != nil {
@@ -219,11 +275,7 @@ func (f *fort) seedChat(ctx context.Context, _ time.Time) error {
 			}
 		}
 	}
-	if err := f.seedFile(ctx); err != nil {
-		return err
-	}
-	return f.send(ctx, "sharkfin", web, "POST", "/api/v1/channels/website/ask", map[string]any{"question": question, "for": []string{owner.username},
-		"options": []any{map[string]string{"id": "A", "label": "Publish now"}, map[string]string{"id": "B", "label": "Wait until Thursday"}}}, nil)
+	return f.seedFile(ctx)
 }
 
 // seedFile posts a file that is large enough to see its download run.
@@ -233,11 +285,16 @@ func (f *fort) seedFile(ctx context.Context) error {
 		return err
 	}
 	var file struct{ Attachment struct{ ID string } }
-	if err := f.upload(ctx, sam, "general", "spring-catalog-photos.zip", b, &file); err != nil {
+	if err := f.upload(ctx, sam, "general", "dome-lamp-photos.zip", b, &file); err != nil {
 		return err
 	}
-	return f.send(ctx, "sharkfin", sam, "POST", "/api/v1/channels/general/messages",
-		map[string]any{"body": "Here are the full-size photos for print.", "attachment_ids": []string{file.Attachment.ID}}, nil)
+	var sent struct{ Seq json.Number }
+	if err := f.send(ctx, "sharkfin", sam, "POST", "/api/v1/channels/general/messages",
+		map[string]any{"body": "Here are the full-size photos for print.", "attachment_ids": []string{file.Attachment.ID}}, &sent); err != nil {
+		return err
+	}
+	f.chatTimes = append(f.chatTimes, chatTime{"general", sent.Seq.String(), fileAt})
+	return nil
 }
 
 // photos is a ZIP file of n made-up pictures of about 6 MB each: colored noise,
@@ -263,8 +320,8 @@ func photos(n int) ([]byte, error) {
 	return out.Bytes(), err
 }
 
-func (f *fort) seedBoard(ctx context.Context, _ time.Time) error {
-	var template, project, instance struct{ ID string }
+func (f *fort) seedBoards(ctx context.Context, now time.Time) error {
+	var template struct{ ID string }
 	if err := f.send(ctx, "flow", owner, "POST", "/v1/templates", map[string]any{"name": "Shop work", "description": "From idea to live"}, &template); err != nil {
 		return err
 	}
@@ -283,8 +340,18 @@ func (f *fort) seedBoard(ctx context.Context, _ time.Time) error {
 	if err := f.send(ctx, "flow", owner, "PATCH", "/v1/templates/"+template.ID, map[string]any{"steps": steps, "transitions": transitions}, nil); err != nil {
 		return err
 	}
-	if err := f.send(ctx, "flow", owner, "POST", "/v1/projects", map[string]any{"name": "Spring launch", "key": "spring-launch",
-		"description": "The new product page and the spring catalog", "template_id": template.ID, "channel_name": "website", "channel_already_exists": true}, &project); err != nil {
+	for _, p := range projects {
+		if err := f.seedProject(ctx, now, template.ID, p); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (f *fort) seedProject(ctx context.Context, now time.Time, template string, p project) error {
+	var made, instance struct{ ID string }
+	if err := f.send(ctx, "flow", owner, "POST", "/v1/projects", map[string]any{"name": p.name, "key": p.key,
+		"description": p.description, "template_id": template, "channel_name": p.channel, "channel_already_exists": true}, &made); err != nil {
 		return err
 	}
 	var all []struct {
@@ -295,42 +362,127 @@ func (f *fort) seedBoard(ctx context.Context, _ time.Time) error {
 		return err
 	}
 	for _, i := range all {
-		if i.ProjectID == project.ID {
+		if i.ProjectID == made.ID {
 			instance.ID = i.ID
 		}
 	}
 	if instance.ID == "" {
-		if err := f.send(ctx, "flow", owner, "POST", "/v1/instances", map[string]any{"template_id": template.ID, "project_id": project.ID, "team_id": f.team,
-			"name": "Website and catalog", "key": "website"}, &instance); err != nil {
+		if err := f.send(ctx, "flow", owner, "POST", "/v1/instances", map[string]any{"template_id": template, "project_id": made.ID, "team_id": f.team,
+			"name": p.board, "key": p.channel}, &instance); err != nil {
 			return err
 		}
 	}
-	for _, i := range board {
-		var made struct{ ID string }
-		if err := f.send(ctx, "flow", owner, "POST", "/v1/instances/"+instance.ID+"/items",
-			map[string]any{"title": i.title, "description": i.description, "priority": i.priority, "assigned_agent_id": i.assignee.username, "tags": i.tags}, &made); err != nil {
+	for _, i := range p.items {
+		if err := f.seedItem(ctx, now, instance.ID, i); err != nil {
 			return err
-		}
-		at := "/v1/items/" + made.ID
-		for n, t := range []string{"trn_shop_start", "trn_shop_ask"} {
-			if n < i.steps {
-				if err := f.send(ctx, "flow", owner, "POST", at+"/transition", map[string]any{"transition_id": t}, nil); err != nil {
-					return err
-				}
-			}
-		}
-		for _, c := range i.comments {
-			if err := f.send(ctx, "flow", c.from, "POST", at+"/comments", map[string]any{"body": c.body}, nil); err != nil {
-				return err
-			}
-		}
-		if i.steps == 3 {
-			if err := f.send(ctx, "flow", owner, "POST", at+"/approve", map[string]any{"comment": "Looks good."}, nil); err != nil {
-				return err
-			}
 		}
 	}
 	return nil
+}
+
+func (f *fort) seedItem(ctx context.Context, now time.Time, instance string, i item) error {
+	fields := map[string]any{}
+	if i.due != noDate {
+		due, err := clock(now.AddDate(0, 0, i.due), "17:00")
+		if err != nil {
+			return err
+		}
+		fields["due_at"] = due.Format(time.RFC3339)
+	}
+	var made struct{ ID string }
+	if err := f.send(ctx, "flow", owner, "POST", "/v1/instances/"+instance+"/items", map[string]any{"title": i.title, "description": i.description,
+		"priority": i.priority, "assigned_agent_id": i.assignee.username, "tags": i.tags, "fields": fields}, &made); err != nil {
+		return err
+	}
+	at := "/v1/items/" + made.ID
+	for n, t := range []string{"trn_shop_start", "trn_shop_ask"} {
+		if n < i.steps {
+			if err := f.send(ctx, "flow", owner, "POST", at+"/transition", map[string]any{"transition_id": t}, nil); err != nil {
+				return err
+			}
+		}
+	}
+	for _, c := range i.comments {
+		var comment struct{ ID string }
+		if err := f.send(ctx, "flow", c.from, "POST", at+"/comments", map[string]any{"body": c.body}, &comment); err != nil {
+			return err
+		}
+		f.commentTimes = append(f.commentTimes, commentTime{comment.ID, c.at})
+	}
+	if i.decision {
+		return f.decide(ctx, made.ID)
+	}
+	if i.steps == 3 {
+		return f.send(ctx, "flow", owner, "POST", at+"/approve", map[string]any{"comment": "Looks good."}, nil)
+	}
+	return nil
+}
+
+// decide asks the owner in chat which design to take, as a card whose answer approves the item.
+func (f *fort) decide(ctx context.Context, item string) error {
+	files := map[string]string{}
+	attach := func(name string) error {
+		b, err := pictures.ReadFile("pictures/" + name)
+		if err != nil {
+			return err
+		}
+		var file struct{ ID string }
+		err = f.sendRaw(ctx, "flow", design, "POST", "/v1/items/"+item+"/attachments?filename="+url.QueryEscape(name), "image/jpeg", b, &file)
+		files[name] = file.ID
+		return err
+	}
+	if err := attach(overview); err != nil {
+		return err
+	}
+	card := map[string]any{"channel": "website", "question": question, "for": []string{owner.username}, "allow_other": false}
+	var options []any
+	for _, d := range designs {
+		option := map[string]any{"id": d.id, "label": d.label, "action": "approve"}
+		if f.optionPictures {
+			if err := attach(d.picture); err != nil {
+				return err
+			}
+			option["attachment_id"] = files[d.picture]
+		}
+		options = append(options, option)
+	}
+	if !f.optionPictures {
+		card["item_attachment_ids"] = []string{files[overview]}
+	}
+	card["options"] = options
+	var posted struct {
+		Seq int `json:"question_seq"`
+	}
+	if err := f.send(ctx, "flow", design, "POST", "/v1/items/"+item+"/gate-card", card, &posted); err != nil {
+		return err
+	}
+	f.chatTimes = append(f.chatTimes, chatTime{"website", strconv.Itoa(posted.Seq), questionAt})
+	if !f.answered {
+		return nil
+	}
+	at := "/api/v1/channels/website/messages/" + strconv.Itoa(posted.Seq) + "/a2ui-respond"
+	if err := f.send(ctx, "sharkfin", owner, "POST", at, map[string]any{"choices": []string{answer}}, nil); err != nil {
+		return err
+	}
+	// The answer is the next message. Flow hears of it and approves the item.
+	f.chatTimes = append(f.chatTimes, chatTime{"website", strconv.Itoa(posted.Seq + 1), answerAt})
+	for range 50 {
+		var now struct {
+			Step string `json:"current_step_id"`
+		}
+		if err := f.send(ctx, "flow", owner, "GET", "/v1/items/"+item, nil, &now); err != nil {
+			return err
+		}
+		if now.Step == "stp_shop_done" {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
+	return errors.New("the answer in chat didn't approve the item")
 }
 
 func (f *fort) seedTeam(ctx context.Context, _ time.Time) error {
