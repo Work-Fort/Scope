@@ -75,8 +75,10 @@ type Review struct {
 	Lines []Line
 	// Keys are the labels of the enrolled keys, and Key which of them this review is for.
 	// Without any, it is only a question.
-	Keys      []string
-	Key       int
+	Keys []string
+	Key  int
+	// PIN is which of the key's PINs is needed. Empty without keys.
+	PIN       PINKind
 	ExpiresAt uint64
 }
 
@@ -251,6 +253,10 @@ func (c *Ceremony) prepare(id RequestID, key int) (*Prepared, error) {
 		return nil, Rejected("unreadable request")
 	}
 	p.review = Review{Title: title, Lines: []Line{{Name: "For", Value: visible(b.Target)}, {Name: "Requested by", Value: visible(b.Identity)}}, Key: key, ExpiresAt: b.ExpiresAt}
+	p.review.PIN = PIVPIN
+	if p.UsesFIDO() {
+		p.review.PIN = FIDO2PIN
+	}
 	for _, l := range details {
 		p.review.Lines = append(p.review.Lines, Line{Name: l.Name, Value: visible(l.Value)})
 	}

@@ -527,13 +527,17 @@ func (Native) Ask(r hardwarekey.Review, asksPIN, front bool) Answer {
 		}
 		call(sendMessage, keys, cbSetCurSel, uintptr(r.Key), 0) // reports no change
 		y += field + edge
-		s.text(s.window, pinLabel, nameID, edge, y+s.px(4), names, field)
+		s.text(s.window, string(r.PIN), nameID, edge, y+s.px(4), names, field)
 	}
 	if asksPIN {
 		pin := s.add(s.window, "EDIT", "", wsTabStop|wsBorder|esPassword|esAutoHScroll, pinID, x, y, values, field)
 		call(sendMessage, pin, emSetLimitText, maxPIN, 0)
 		defer func() { s.takePIN().Wipe() }() // however it ends
-		y += field + edge
+		y += field + s.px(rowGap)
+		hint := otherPIN(r.PIN)
+		height := s.height(hint, s.font, values)
+		s.text(s.window, hint, nameID, x, y, values, height)
+		y += height + edge
 	} else if keys != 0 {
 		s.text(s.window, systemPIN, 0, x, y+s.px(4), values, field)
 		y += field + edge

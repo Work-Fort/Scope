@@ -235,6 +235,14 @@ func TestTheSecondKeyRecovers(t *testing.T) {
 	})
 }
 
+// pinKind is the PIN that the bench's operation needs.
+func (b *bench) pinKind() PINKind {
+	if b.what == approve {
+		return FIDO2PIN
+	}
+	return PIVPIN
+}
+
 func TestAWrongPINIsSentOnce(t *testing.T) {
 	t.Parallel()
 	each(t, func(b *bench) {
@@ -242,7 +250,7 @@ func TestAWrongPINIsSentOnce(t *testing.T) {
 		if b.what == approve {
 			left = 7
 		}
-		b.want(b.run(0, 0, "000000"), WrongPIN(left))
+		b.want(b.run(0, 0, "000000"), WrongPIN(b.pinKind(), left))
 		b.counts(1, 0)
 		b.deliveries(0)
 		b.want(b.run(0, 0, thePIN), nil)
@@ -253,7 +261,7 @@ func TestABlockedPINIsReported(t *testing.T) {
 	t.Parallel()
 	each(t, func(b *bench) {
 		b.piv[0].retries, b.fido[0].retries = 0, 0
-		b.want(b.run(0, 0, thePIN), ErrPINBlocked)
+		b.want(b.run(0, 0, thePIN), PINBlocked(b.pinKind()))
 		b.counts(1, 0)
 	})
 }
@@ -473,6 +481,9 @@ func TestCapabilitiesNeverStandInForEachOther(t *testing.T) {
 		if p.UsesFIDO() != (b.what == approve) {
 			t.Error("the wrong interface is asked for")
 		}
+		if got := p.Review().PIN; got != b.pinKind() {
+			t.Errorf("asks for the %q, want the %s", got, b.pinKind())
+		}
 		b.want(b.Execute(p, p.Consent(), key, pin(thePIN), &Cancel{}), "unsupported")
 		b.counts(0, 0)
 	})
@@ -611,7 +622,7 @@ func TestFIDOWorksWithTheOlderPINProtocol(t *testing.T) {
 	for _, v := range vias {
 		b := newBench(t, approve, v)
 		b.fido[0].protocol = 1
-		b.want(b.run(0, 0, "0000"), WrongPIN(7))
+		b.want(b.run(0, 0, "0000"), WrongPIN(FIDO2PIN, 7))
 		b.want(b.run(0, 0, thePIN), nil)
 	}
 }

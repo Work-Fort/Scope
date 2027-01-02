@@ -4,6 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 
 class HardwareKeyTest {
     @Test
@@ -19,6 +20,29 @@ class HardwareKeyTest {
             fido = true,
         )
         assertEquals(expected, HardwareKeyReview.parse(json))
+    }
+
+    @Test
+    fun namesThePinItNeeds() {
+        fun review(fido: Boolean) = HardwareKeyReview.parse(
+            """{"handle":7,"title":"Approve","lines":[],"keys":["One"],"key":0,"fido":$fido}""",
+        ) as HardwareKeyReview.Request
+
+        assertEquals(R.string.hardware_key_pin_piv, review(fido = false).pinLabel)
+        assertEquals(R.string.hardware_key_pin_piv_hint, review(fido = false).pinHint)
+        assertEquals(R.string.hardware_key_pin_fido2, review(fido = true).pinLabel)
+        assertEquals(R.string.hardware_key_pin_fido2_hint, review(fido = true).pinHint)
+
+        // The same words as on the desktop (go/scope/internal/hardwarekey).
+        val strings = File("src/main/res/values/strings.xml").readText()
+        for ((name, text) in listOf(
+            "piv" to "PIV PIN",
+            "piv_hint" to "Not the FIDO2 PIN you use to sign in.",
+            "fido2" to "FIDO2 PIN",
+            "fido2_hint" to "Not the PIV PIN.",
+        )) {
+            assertTrue(name, strings.contains("""<string name="hardware_key_pin_$name">$text</string>"""))
+        }
     }
 
     @Test

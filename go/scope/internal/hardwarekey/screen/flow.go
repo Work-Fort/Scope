@@ -20,13 +20,12 @@ import (
 )
 
 const (
-	pinLabel = "PIN of the key"
 	keyLabel = "Hardware key"
 	// In place of the PIN field if the system asks for the PIN.
 	systemPIN = "Windows asks for it in the next step"
 
 	touchText       = "If your hardware key blinks, touch it."
-	systemTouchText = "Windows now asks for your hardware key, its PIN and a touch."
+	systemTouchText = "Windows now asks for your hardware key, its FIDO2 PIN and a touch."
 	keepText        = "Keep it plugged in until this closes. To stop a key that is already blinking, wait or unplug it."
 
 	waitTitle   = "Using your key"
@@ -49,6 +48,15 @@ var (
 	uploading    = Step{Text: "Uploading the signed certificates…", Working: true, Note: workingNote}
 )
 
+// otherPIN is the line below the PIN field. Many people have both PINs, and a wrong one
+// uses up a try.
+func otherPIN(asked hardwarekey.PINKind) string {
+	if asked == hardwarekey.FIDO2PIN {
+		return "Not the PIV PIN."
+	}
+	return "Not the FIDO2 PIN you use to sign in."
+}
+
 // Answer is what the person did with a review.
 type Answer struct {
 	Kind AnswerKind
@@ -69,9 +77,10 @@ const (
 // Screen is a system's native windows. Its methods block, and are called on one
 // goroutine, one after the other.
 type Screen interface {
-	// Ask shows all of the review as plain text, and the keys if it has any. asksPIN: with a PIN field. front: the
-	// person is already busy with this request, so the window may take the keyboard.
-	// Otherwise someone may be typing elsewhere.
+	// Ask shows all of the review as plain text, and the keys if it has any. asksPIN: with
+	// a field for the review's PIN, and [otherPIN] below it. front: the person is already
+	// busy with this request, so the window may take the keyboard. Otherwise someone may be
+	// typing elsewhere.
 	Ask(review hardwarekey.Review, asksPIN, front bool) Answer
 	// Wait shows the step and a Cancel button until work is done. The window stays after
 	// a cancel, because the key may still answer. work gets the native window (HWND), if

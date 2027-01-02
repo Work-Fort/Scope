@@ -18,6 +18,8 @@ CA certificates is connected to a service**, on desktop, and only for a fort tha
   stops it.
 - **Nothing is retried.** A PIN is sent once, and only to the enrolled key: any other key is recognized first. For FIDO2
   on Windows, Windows asks for the PIN, and decides itself about another try.
+- **A key has two PINs, so the screen and the errors always say which one:** "PIV PIN" or "FIDO2 PIN". A wrong one uses up
+  a try.
 - **The key is never asked twice for one request.** A note is on disk before it is asked. If the answer gets lost, the
   request stays "outcome unknown" until its service says what became of it. After that, only a new request helps.
 - **The three operations don't replace each other**, and none falls back to a browser.

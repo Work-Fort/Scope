@@ -47,12 +47,17 @@ func picture(t *testing.T, w screentest.Window, name string) {
 }
 
 func review(title string) hardwarekey.Review {
-	return hardwarekey.Review{Title: title, Keys: []string{"Key one (slot 82)", "Key two <b>& spare</b>"}, Lines: []hardwarekey.Line{
+	return hardwarekey.Review{Title: title, PIN: hardwarekey.PIVPIN, Keys: []string{"Key one (slot 82)", "Key two <b>& spare</b>"}, Lines: []hardwarekey.Line{
 		{Name: "Requested by", Value: "tester@test.invalid"},
 		{Name: "For", Value: "synthetic-host <b>&amp; not bold</b>"},
 		{Name: "Fingerprint", Value: strings.Repeat("0123456789abcdef", 8)},
 		{Name: "Valid until", Value: "2027-01-01 00:00:00 UTC"},
 	}}
+}
+
+// asksAPIN says whether either PIN is named.
+func asksAPIN(w screentest.Window) bool {
+	return w.Shows(string(hardwarekey.PIVPIN)) || w.Shows(string(hardwarekey.FIDO2PIN))
 }
 
 // ask shows a review and returns its window and where its answer comes.
@@ -124,6 +129,35 @@ func TestAReviewIsReadAndAgreedTo(t *testing.T) {
 }
 
 const pauseForTest = time.Second
+
+// A key has two PINs, and the wrong one uses up a try.
+func TestAReviewNamesItsPIN(t *testing.T) {
+	for _, x := range []struct {
+		name, title string
+		pin         hardwarekey.PINKind
+		hint        string
+	}{
+		{"pin-piv", "Sign a CA certificate", hardwarekey.PIVPIN, "Not the FIDO2 PIN you use to sign in."},
+		{"pin-fido2", "Approve", hardwarekey.FIDO2PIN, "Not the PIV PIN."},
+	} {
+		r := review(x.title)
+		r.PIN = x.pin
+		w, answer := ask(t, r, true)
+		if !w.Shows(string(x.pin)) || !w.Shows(x.hint) {
+			t.Errorf("it doesn't say that it wants the %s", x.pin)
+		}
+		for _, other := range []hardwarekey.PINKind{hardwarekey.PIVPIN, hardwarekey.FIDO2PIN} {
+			if other != x.pin && (w.Shows(string(other)) || w.Shows(otherPIN(other))) {
+				t.Errorf("it names the %s as its own", other)
+			}
+		}
+		time.Sleep(300 * time.Millisecond)
+		picture(t, w, x.name)
+		w.Close()
+		got(t, answer)
+		w.Wait(false)
+	}
+}
 
 func TestAnotherKeyOrNone(t *testing.T) {
 	w, answer := ask(t, review("Approve"), false)
@@ -222,7 +256,7 @@ func TestAQuestionWithoutAKey(t *testing.T) {
 				t.Errorf("%q isn't shown", l.Value)
 			}
 		}
-		if w.Shows(pinLabel) || w.Shows(systemPIN) || w.Type("1") || w.Choose(0) {
+		if asksAPIN(w) || w.Shows(systemPIN) || w.Type("1") || w.Choose(0) {
 			t.Error("it asks for a key")
 		}
 		if _, asked := Confirm(Native{}, r); asked {
@@ -291,7 +325,7 @@ func TestTheFirstRenewalOfAFort(t *testing.T) {
 				t.Errorf("%q isn't shown", l.Name)
 			}
 		}
-		if w.Shows(pinLabel) || w.Type("1") || w.Click(r.Title) {
+		if asksAPIN(w) || w.Type("1") || w.Click(r.Title) {
 			t.Error("it asks for more than to go on")
 		}
 		time.Sleep(pauseForTest + 300*time.Millisecond)
@@ -412,7 +446,8 @@ func TestWorkingHasABar(t *testing.T) {
 
 func TestAReport(t *testing.T) {
 	w := screentest.Window(reportTitle + " - WorkFort")
-	for name, err := range map[string]error{"report-done": nil, "report-failed": hardwarekey.ErrOutcomeUnknown} {
+	for name, err := range map[string]error{"report-done": nil, "report-failed": hardwarekey.ErrOutcomeUnknown,
+		"report-wrong-piv-pin": hardwarekey.WrongPIN(hardwarekey.PIVPIN, 2), "report-wrong-fido2-pin": hardwarekey.WrongPIN(hardwarekey.FIDO2PIN, 1)} {
 		done := make(chan struct{})
 		go func() { defer close(done); report(Native{}, err, true) }()
 		if !w.Wait(true) {

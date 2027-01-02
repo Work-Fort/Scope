@@ -669,7 +669,7 @@ func TestRenewalWithAnotherStagedCertificate(t *testing.T) {
 func TestRenewalWithAWrongPINOrKey(t *testing.T) {
 	t.Parallel()
 	b := newRenewalBench(t)
-	b.want(b.signWith("000000", b.piv), WrongPIN(2))
+	b.want(b.signWith("000000", b.piv), WrongPIN(PIVPIN, 2))
 	if b.piv.pinsSeen != 1 {
 		t.Errorf("%d PINs sent", b.piv.pinsSeen)
 	}

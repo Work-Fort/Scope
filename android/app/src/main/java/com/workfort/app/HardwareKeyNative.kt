@@ -31,7 +31,15 @@ sealed class HardwareKeyReview {
         val key: Int,
         /** Uses the key's FIDO2 side, otherwise its smart card side. */
         val fido: Boolean,
-    ) : HardwareKeyReview()
+    ) : HardwareKeyReview() {
+        /** Which of the key's two PINs is needed. The wrong one uses up a try. */
+        val pinLabel: Int
+            get() = if (fido) R.string.hardware_key_pin_fido2 else R.string.hardware_key_pin_piv
+
+        /** The line below the PIN's field. */
+        val pinHint: Int
+            get() = if (fido) R.string.hardware_key_pin_fido2_hint else R.string.hardware_key_pin_piv_hint
+    }
 
     data class Refused(val message: String) : HardwareKeyReview()
 

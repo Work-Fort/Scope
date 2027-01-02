@@ -17,7 +17,7 @@ enum {
 
 struct hk_review {
 	uintptr_t id;
-	char *title, *agree, *intro, *key_label, *pin_label;
+	char *title, *agree, *intro, *key_label, *pin_label, *pin_hint;
 	int brief;
 	GPtrArray *names, *values, *keys;
 	GArray *codes, *aparts; // of each line: whether its value is monospaced, and whether it has more space above
@@ -28,7 +28,7 @@ struct hk_review {
 	guint timer;
 };
 
-hk_review *hk_review_new(const char *title, const char *agree, int brief, const char *intro, const char *key_label, const char *pin_label) {
+hk_review *hk_review_new(const char *title, const char *agree, int brief, const char *intro, const char *key_label, const char *pin_label, const char *pin_hint) {
 	hk_review *r = g_new0(hk_review, 1);
 	r->title = g_strdup(title);
 	r->agree = g_strdup(agree);
@@ -36,6 +36,7 @@ hk_review *hk_review_new(const char *title, const char *agree, int brief, const 
 	r->intro = g_strdup(intro);
 	r->key_label = g_strdup(key_label);
 	r->pin_label = g_strdup(pin_label);
+	r->pin_hint = g_strdup(pin_hint);
 	r->names = g_ptr_array_new_with_free_func(g_free);
 	r->values = g_ptr_array_new_with_free_func(g_free);
 	r->keys = g_ptr_array_new_with_free_func(g_free);
@@ -68,6 +69,7 @@ static gboolean end_review(gpointer data) {
 	g_free(r->intro);
 	g_free(r->key_label);
 	g_free(r->pin_label);
+	g_free(r->pin_hint);
 	g_free(r);
 	return G_SOURCE_REMOVE;
 }
@@ -204,6 +206,9 @@ static gboolean ask(gpointer data) {
 		gtk_entry_set_activates_default(GTK_ENTRY(r->pin), TRUE);
 		gtk_entry_set_max_length(GTK_ENTRY(r->pin), 64); // no key has a longer PIN
 		attach(fields, names, 1, r->pin_label, r->pin);
+		GtkWidget *hint = label(r->pin_hint);
+		gtk_style_context_add_class(gtk_widget_get_style_context(hint), "dim-label");
+		gtk_grid_attach(GTK_GRID(fields), hint, 1, 2, 1, 1);
 		g_signal_connect(r->pin, "changed", G_CALLBACK(update), r);
 	}
 	g_object_unref(names);
