@@ -89,6 +89,44 @@ test('Open goes to the message and ends the alert; more alerts wait their turn',
   await expect(page.locator('.critical-alert__more')).toHaveText('1 more critical notification');
 });
 
+const MARKDOWN =
+  'infrastructure: **Two certificate approvals** for the new `Sentinel (Devices)` agents. Each link works _once_ and ' +
+  'expires at **04:33 UTC**, in about 13 minutes. Open [the approval page](https://example.com/approve) on any device, ' +
+  'check the name of the agent and the host, and approve both of them before the links expire.';
+
+for (const [name, width] of [['desktop', 1280], ['phone', 390]] as const) {
+  test(`an alert on a ${name} has real buttons and at most three lines of plain text`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 });
+    const h = await openShell(page, 'web');
+    await h.sendCritical('Mention in #human-needed', MARKDOWN, { minutesAgo: 2 });
+    const text = alerts(page).locator('.critical-alert__text');
+    await expect(text).toContainText('infrastructure: Two certificate approvals for the new Sentinel (Devices) agents.');
+    await expect(text).not.toContainText(/[*`_\]]/);
+    await expect(alerts(page).locator('time')).toHaveText('2 min');
+    expect(await alerts(page).locator('time').evaluate((el) => parseFloat(getComputedStyle(el).fontSize))).toBeGreaterThanOrEqual(12);
+    const lines = await text.evaluate((el) => el.clientHeight / parseFloat(getComputedStyle(el).lineHeight));
+    expect(Math.round(lines)).toBe(3);
+
+    const box = async (button: string) => (await alerts(page).getByRole('button', { name: button }).boundingBox())!;
+    const [card, dismiss, open] = [(await alerts(page).boundingBox())!, await box('Dismiss'), await box('Open')];
+    expect(dismiss.height).toBeGreaterThan(30);
+    expect(open.y).toBe(dismiss.y);
+    expect(open.x).toBeGreaterThan(dismiss.x + dismiss.width);
+    expect(open.x + open.width).toBeLessThan(card.x + card.width);
+    // At the end of the card; on a phone each has half of the row.
+    if (name === 'phone') expect(Math.abs(open.width - dismiss.width)).toBeLessThan(2);
+    else expect(dismiss.x).toBeGreaterThan(card.x + card.width / 2 - 20);
+  });
+}
+
+test('an alert with nothing to open has only Dismiss', async ({ page }) => {
+  const h = await openShell(page, 'web');
+  await h.sendCritical('Backup failed', 'The disk for backups is full.', { opens: false });
+  await expect(alerts(page).getByRole('button')).toHaveText(['Dismiss']);
+  await alerts(page).getByRole('button', { name: 'Dismiss' }).click();
+  await expect(alerts(page)).toHaveCount(0);
+});
+
 test('the desktop app repeats the toast until the notification is read elsewhere', async ({ page }) => {
   const h = await openShell(page, 'desktop');
   await openSettings(page);
@@ -184,9 +222,16 @@ for (const scheme of ['dark', 'light'] as const) {
     // Gone, not still fading out behind the alert.
     await expect(page.locator('[data-critical-settings]')).toBeHidden();
     await page.waitForTimeout(500);
-    await h.sendCritical('#human-needed: infrastructure', 'Approval link for the new agent expires in 15 minutes');
-    await expect(alerts(page)).toHaveCount(1);
-    await page.screenshot({ path: `${dir}/critical-alert-${scheme}.png` });
+    for (const n of [1, 2]) await h.sendCritical(`alert ${n}`, 'x');
+    const last = await h.sendCritical('Backup failed', 'The disk for backups is full.', { opens: false, minutesAgo: 5 });
+    await h.sendCritical('Mention in #human-needed', MARKDOWN, { minutesAgo: 2 });
+    await expect(alerts(page)).toHaveCount(2);
+    await expect(page.locator(`[data-critical-alert="${last}"] .critical-alert__more`)).toBeVisible();
+    for (const [name, width] of [['desktop', 1280], ['phone', 390]] as const) {
+      await page.setViewportSize({ width, height: 844 });
+      await page.waitForTimeout(300);
+      await page.screenshot({ path: `${dir}/critical-alert-${name}-${scheme}.png` });
+    }
   });
 }
 

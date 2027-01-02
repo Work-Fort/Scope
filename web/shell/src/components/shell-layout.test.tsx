@@ -188,8 +188,12 @@ describe('ShellLayout floating banners', () => {
     expect(cards[0].querySelector('void-toast-title')).toBeNull();
     expect(cards[1].querySelector('void-toast-title')?.textContent).toBe('Update ready for Chat');
     expect(cards[1].querySelector('void-toast-description')?.textContent).toBe('Version 1.2.3 is available.');
-    expect(cards[1].querySelector('void-button')?.textContent).toBe('Reload');
-    expect(cards[1].querySelector('button[aria-label="Dismiss"]')).not.toBeNull();
+    const buttons = (card: Element) =>
+      [...card.querySelectorAll('void-toast-actions > void-button')].map((b) => [b.textContent, b.getAttribute('variant')]);
+    expect(buttons(cards[0])).toEqual([['Dismiss', 'outline']]);
+    expect(buttons(cards[1])).toEqual([['Dismiss', 'outline'], ['Reload', 'filled']]);
+    // The part that only the gestures need isn't shown.
+    expect(cards[1].querySelector('void-toast-close')!.hasAttribute('hidden')).toBe(true);
   });
 
   /** Right-clicks `el`; whether the browser's menu was suppressed. */
@@ -242,7 +246,7 @@ describe('ShellLayout floating banners', () => {
     flush();
     const alert = document.querySelector(`[data-critical-alert="${id}"]`)!;
     if (how === 'a right-click') expect(rightClick(alert.querySelector('void-toast-description')!)).toBe(true);
-    else alert.querySelector<HTMLElement>('void-toast-close button')!.click();
+    else alert.querySelector<HTMLElement>('.toast-dismiss')!.click();
     flush();
 
     expect(document.querySelector('[data-critical-alert]')).toBeNull();

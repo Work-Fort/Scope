@@ -95,7 +95,7 @@ for (const [name, viewport] of Object.entries(VIEWPORTS)) {
       });
 
       // Dismiss removes the card and still nothing moves.
-      await banner(page).locator('button[aria-label="Dismiss"]').click();
+      await banner(page).getByRole('button', { name: 'Dismiss' }).click();
       await expect(banner(page)).toHaveCount(0);
       expect(await tops(page)).toEqual(before);
     });

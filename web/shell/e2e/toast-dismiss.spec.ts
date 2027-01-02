@@ -3,6 +3,8 @@
  * The toasts at the top right, and the banners and critical alerts at the top
  * centre, close on a right-click, a swipe to either side, a two-finger tap and
  * with their own button.
+ *
+ * Set `SCREENSHOT_DIR` to also save a toast in both colour schemes.
  */
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { CHAT_PATH, ShellHarness } from './harness';
@@ -217,9 +219,43 @@ test.describe('by touch', () => {
     await expect(card(page)).toHaveCount(0);
   });
 
+  test('the buttons of an alert are 44px high on a touch screen', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    const h = await openShell(page);
+    await CARDS['a critical alert'](page, h);
+    for (const name of ['Dismiss', 'Open']) {
+      const box = (await card(page).getByRole('button', { name }).boundingBox())!;
+      expect(box.height, name).toBeGreaterThanOrEqual(44);
+    }
+    const { x, y } = await centre(card(page).getByRole('button', { name: 'Dismiss' }));
+    await touch(page, [[{ x, y: y + 21 }]]);
+    await expect(card(page)).toHaveCount(0);
+    if (process.env.SCREENSHOT_DIR) {
+      await h.sendCritical('Mention in #human-needed', 'infrastructure: **Two approvals** wait for you.', { minutesAgo: 2 });
+      await expect(card(page)).toBeVisible();
+      await page.screenshot({ path: `${process.env.SCREENSHOT_DIR}/critical-alert-touch.png` });
+    }
+  });
+
   test('a tap on the Dismiss button closes a toast', async ({ page }) => {
     await openWithToast(page);
     await touch(page, [[await centre(toast(page).getByRole('button', { name: 'Dismiss' }))]]);
     await expect(toast(page)).toHaveCount(0);
   });
 });
+
+for (const scheme of ['light', 'dark'] as const) {
+  test(`screenshots (${scheme})`, async ({ page }) => {
+    const dir = process.env.SCREENSHOT_DIR;
+    test.skip(!dir, 'SCREENSHOT_DIR not set');
+    await page.addInitScript((t) => localStorage.setItem('wf-theme', t), scheme);
+    await openWithToast(page);
+    // Only the short message: the banner of the same service has its own pictures.
+    await card(page).getByRole('button', { name: 'Dismiss' }).click();
+    for (const [name, width] of [['desktop', 1280], ['phone', 390]] as const) {
+      await page.setViewportSize({ width, height: 844 });
+      await page.waitForTimeout(300);
+      await page.screenshot({ path: `${dir}/toast-${name}-${scheme}.png` });
+    }
+  });
+}

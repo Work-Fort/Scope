@@ -1,11 +1,23 @@
-import { For, Show, type Component } from 'solid-js';
+import { For, Show, onCleanup, type Component } from 'solid-js';
 import { criticalNotifications, markNotificationRead } from '../stores/notifications';
 import { notificationRoute } from '../lib/deep-link';
 import { useOpenNotification } from '../lib/open-notification';
+import { plainText } from '../lib/plain-text';
+import { createSyncSignal } from '../lib/sync-signal';
 import { voidOn } from '../lib/void-events';
+import ToastButtons from './toast-buttons';
 
 /** Most alerts shown at once; the next one appears when one of them is handled. */
 export const MAX_SHOWN = 2;
+
+/** How long ago, in its largest whole unit ("2 min"); empty in the first minute and for a time that can't be read. */
+export function age(createdAt: string, now: number): string {
+  const minutes = Math.floor((now - Date.parse(createdAt)) / 60_000);
+  if (!(minutes >= 1)) return '';
+  const [value, unit] =
+    minutes < 60 ? [minutes, 'minute'] : minutes < 1440 ? [Math.floor(minutes / 60), 'hour'] : [Math.floor(minutes / 1440), 'day'];
+  return new Intl.NumberFormat('en', { style: 'unit', unit, unitDisplay: 'short' }).format(value);
+}
 
 /**
  * Unread critical notifications, on top of every app until each is opened or
@@ -14,6 +26,11 @@ export const MAX_SHOWN = 2;
  */
 const CriticalAlerts: Component = () => {
   const open = useOpenNotification();
+  const [tick, setTick] = createSyncSignal(0);
+  const clock = setInterval(() => setTick((t) => t + 1), 15_000);
+  // Read at each use: a new alert must not be measured with the last tick.
+  const now = () => (tick(), Date.now());
+  onCleanup(() => clearInterval(clock));
   const more = () => criticalNotifications().length - MAX_SHOWN;
 
   return (
@@ -30,26 +47,23 @@ const CriticalAlerts: Component = () => {
             ref={voidOn('void-toast', 'void-close', () => markNotificationRead(n.id))}
           >
             <void-toast-title>
-              <void-badge color="error">Critical</void-badge> {n.title}
+              <span class="critical-alert__head">
+                <void-badge color="error">Critical</void-badge>
+                <span class="critical-alert__title">{n.title}</span>
+                <Show when={age(n.created_at, now())}>
+                  {(text) => <time class="critical-alert__quiet" datetime={n.created_at}>{text()}</time>}
+                </Show>
+              </span>
             </void-toast-title>
             <void-toast-description>
-              {n.body || n.service}
+              <span class="critical-alert__text">{plainText(n.body ?? '') || n.service}</span>
               <Show when={more() > 0 && i() === MAX_SHOWN - 1}>
-                <span class="critical-alert__more">
+                <span class="critical-alert__more critical-alert__quiet">
                   {more()} more critical {more() === 1 ? 'notification' : 'notifications'}
                 </span>
               </Show>
             </void-toast-description>
-            <Show when={notificationRoute(n)}>
-              <void-toast-actions>
-                <void-button size="sm" variant="filled" ref={voidOn('void-button', 'void-click', () => open(n))}>
-                  Open
-                </void-button>
-              </void-toast-actions>
-            </Show>
-            <void-toast-close>
-              <button type="button" aria-label="Dismiss">&times;</button>
-            </void-toast-close>
+            <ToastButtons action={notificationRoute(n) ? 'Open' : undefined} onAction={() => open(n)} />
           </void-toast>
         )}
       </For>
