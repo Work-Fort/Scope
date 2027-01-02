@@ -66,6 +66,11 @@ restart WorkFort.
   works a second after the request appears, so that a click or key meant for something else can't approve.
 - **Copy** beside the command and the script copies the exact text, with its hidden characters as they are rather than as
   the window writes them out.
+- **After Approve the window goes on with the command**: that it runs and for how long, what it prints, and how it ended.
+  Closing the window doesn't stop it. "Got the result" shows only once the service has given the result to the account
+  that asked. This is for requests of this machine; for another machine's, the window closes as before.
+- **The list has new requests first, then what you approved today**, with its output. Each admin sees only what they
+  approved themselves, here or with their device.
 - **A script has colours** if its `#!` line, or else the program that runs it, says that it is sh, bash, zsh, fish, Python
   or another language that WorkFort knows. They only help reading, and can be wrong: the text is the same with and
   without them. A script in another language, or of more than 100,000 characters, stays plain. Nothing is loaded from the
@@ -74,7 +79,7 @@ restart WorkFort.
   menu, or "Show" on the note in the main window.
 - After signing in, several waiting requests get one notification, which opens the list.
 - A countdown shows only if the request expires. An answer, on whichever admin's desktop, closes the notification and
-  the window everywhere.
+  the window everywhere, except where the admin who approved it has it open: there it shows how the command goes on.
 - **Characters that don't show**, or that change the order of the text, are written out, such as `⟨U+202E⟩`. This
   changes only what you see, not what runs.
 
@@ -237,7 +242,7 @@ workfort-sudo-approve --cancel ID                     # withdraws it
   and make 10 new ones in 10 minutes (`max_requests_per_window`, `request_window_seconds`). Withdrawn and denied ones
   count.
 - Commands run without a terminal or input, with a clean environment, in the folder where the request was made.
-- Only the account that asked can read the output. The last 100 approved requests of each account are kept,
+- Only the account that asked and the admin who approved it can read the output. The last 100 approved requests of each account are kept,
   and apart from them the last 100 others.
 - With `--notify-agent ID`, WorkFort wakes that Hive agent when the request has ended. This also works for
   [jobs that ask every time](#jobs-that-ask-every-time).
@@ -549,6 +554,10 @@ same version had none.
 - `sign_job_off` names another machine, its job and the job's `nonce`, and is answered in the same way, with the nonce as
   the `id`. There is no message for switching a job on.
 - `finished` goes to one admin, first the one who answered, and again every 30 seconds until `finished_ack`.
+- `runs` asks to be told how the requests go on that this admin approved: a `run` for each that runs or was approved in
+  the last 25 hours, and again on every change. `run_output` has an `id`, a `stream` and an `offset`, and is answered
+  with a part of the output. Nobody gets these without asking. Work-Fort/Proto doesn't have them yet: they are in
+  `go/scope/internal/sudoapprover/runs.go`.
 - For jobs, admins can send the wrapper's messages too, on the same connection.
 - `error` codes: `invalid`, `unknown_type`, `invalid_decision`, `not_found`, `not_open` (answered, expired or withdrawn
   already), `not_admin` (the connection closes too), `not_finished`, `local_approval_off`, `unsupported_version` (of a

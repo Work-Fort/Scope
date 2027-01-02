@@ -88,6 +88,39 @@ export interface SudoDetail extends SudoItem {
   warning_texts: string[];
 }
 
+/** A request of this computer that the user approved. Only on the desktop. */
+export interface SudoRun {
+  id: string;
+  requester: string;
+  host: string;
+  command: string;
+  is_script: boolean;
+  state: 'running' | 'completed' | 'not_run';
+  /** Milliseconds since 1970, as the next two. */
+  approved_at: number;
+  /** `null`: it is still being checked, or never started. */
+  started_at: number | null;
+  ended_at: number | null;
+  /** `null` if it isn't known, or there is none. */
+  exit_code: number | null;
+  /** Stopped because its time was up. */
+  timed_out: boolean;
+  /** Why it didn't run, or why there is no exit code. */
+  reason: string | null;
+  /** The agent was given the result. */
+  result_read: boolean;
+}
+
+export type SudoStream = 'stdout' | 'stderr';
+
+/** A part of a run's output. */
+export interface SudoOutputPart {
+  /** Bytes that there are so far. */
+  size: number;
+  /** Base64. Empty at the end. */
+  data: string | null;
+}
+
 export interface SudoNotice {
   id: string;
   result: string;
@@ -128,6 +161,8 @@ export interface SudoState {
   connected: boolean;
   view: SudoView | null;
   requests: SudoItem[];
+  /** Those that still run first, then the latest. */
+  runs?: SudoRun[];
   notices: SudoNotice[];
   broken?: SudoBroken[];
   device?: SudoDevice | null;
@@ -152,6 +187,8 @@ export const sudoRequest = (id: string) => invoke<SudoDetail | null>('sudo_appro
 export const showSudoRequest = (id: string | null) => invoke<void>('sudo_approval_show', { id });
 export const answerSudoRequest = (id: string, approve: boolean) =>
   invoke<void>('sudo_approval_answer', { id, approve });
+export const sudoOutput = (id: string, stream: SudoStream, offset: number) =>
+  invoke<SudoOutputPart>('sudo_approval_output', { id, stream, offset });
 export const dismissSudoNotice = (id: string) => invoke<void>('sudo_approval_dismiss_notice', { id });
 export const showSudoDevice = () => invoke<void>('sudo_approval_show_device');
 export const showSudoJobs = () => invoke<void>('sudo_approval_show_jobs');
