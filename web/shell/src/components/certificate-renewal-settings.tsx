@@ -26,6 +26,23 @@ const TONE: Record<Expiry['tone'], string | undefined> = {
   failed: 'certificate-renewal__failed',
 };
 
+/** With motion switched off, Voidable fills a bar of unknown length, as if it were done. A part of it says "not yet". */
+const STILL_PART = 30;
+
+/** It says that something goes on, not how far it is: its text takes the place of a number. */
+const InstallBar: Component = () => {
+  const still = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
+  return (
+    <void-progress
+      size="sm"
+      prop:indeterminate={!still}
+      prop:value={still ? STILL_PART : 0}
+      aria-label="Installing new certificates"
+      aria-valuetext={still ? 'Installing new certificates' : undefined}
+    />
+  );
+};
+
 const Line: Component<{ of: Expiry }> = (props) => (
   <span data-void-type="caption" class={TONE[props.of.tone]} data-renewal-expiry={props.of.tone}>{props.of.text}</span>
 );
@@ -114,7 +131,7 @@ const CertificateRenewalSettings: Component = () => {
                       <Show when={view().installing} fallback={<Show when={view().line}>{(line) => <Line of={line()} />}</Show>}>
                         <span class="certificate-renewal__install">
                           <Line of={view().line!} />
-                          <void-progress prop:indeterminate={true} size="sm" aria-label="Installing new certificates" />
+                          <InstallBar />
                           <Show when={view().note}>{(note) => <span data-void-type="caption" data-renewal-note>{note()}</span>}</Show>
                           <Show when={view().warning}>{(warning) => <Line of={warning()} />}</Show>
                         </span>

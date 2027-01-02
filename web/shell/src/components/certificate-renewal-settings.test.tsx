@@ -163,6 +163,16 @@ describe('CertificateRenewalSettings', () => {
     expect(renew(HOME.fort).disabled).toBe(false);
   });
 
+  it('shows a part of the bar with motion switched off, and no number', async () => {
+    vi.stubGlobal('matchMedia', (query: string) => ({ matches: query.includes('reduced-motion') }));
+    host.getCertificateRenewals.mockResolvedValue([{ ...HOME, state: 'installing' }]);
+    await mount();
+    vi.unstubAllGlobals();
+    expect(bar()!.indeterminate).toBe(false);
+    expect((bar() as unknown as { value: number }).value).toBe(30);
+    expect(bar()!.getAttribute('aria-valuetext')).toBe('Installing new certificates');
+  });
+
   it('offers to install again, or to renew again if that needs new signatures', async () => {
     host.getCertificateRenewals.mockResolvedValue([{ ...HOME, state: 'stopped' }, OTHER]);
     await mount();
