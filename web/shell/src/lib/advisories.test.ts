@@ -4,6 +4,7 @@ import { checkAdvisories, fetchAdvisories, installedAdvisories, installsChanged,
 import { parseCatalog } from './app-catalog';
 import { catalogOf, exampleApp } from './app-catalog.fixture';
 import { catalogInstalls, clearCatalogInstalls, forgetCatalogInstall, recordCatalogInstall, type CatalogInstall } from './catalog-installs';
+import { savedSettings } from './saved-settings.fixture';
 import { DIGEST, SCANS, advisory, feedOf } from './security-check.fixture';
 
 const SOURCE = { id: 'src_1', name: 'Company', url: 'https://apps.example/store/catalog.json' };
@@ -33,7 +34,7 @@ beforeEach(() => {
 afterEach(() => {
   clearCatalogInstalls(fort);
   installsChanged(fort);
-  localStorage.clear();
+  savedSettings.clear();
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
@@ -65,7 +66,7 @@ describe('TestAdvisoryLocalMatchNoInventory', () => {
     expect(installedAdvisories(fort).map((a) => a.service)).toEqual(['svc_1']);
   });
 
-  it('warns once for each advisory and install, also after a restart and a change', async () => {
+  it('warns once for each advisory and install, also after a restart of the app and a change', async () => {
     recordCatalogInstall(fort, install());
     answers[FEED] = feedOf(advisory());
     await checkAdvisories(fort);
@@ -75,7 +76,7 @@ describe('TestAdvisoryLocalMatchNoInventory', () => {
     expect(unreadCount()).toBe(1);
     markNotificationRead(notifications()[0]!.id);
     expect([unreadCount(), notifications()[0]!.read]).toEqual([0, true]);
-    installsChanged('another-fort'); // as a restart: only storage knows it now
+    installsChanged('another-fort'); // as a restart: only the saved settings know it now
     answers[FEED] = feedOf(advisory({ advisory_version: 2, summary: 'Changed' }));
     await checkAdvisories(fort);
     expect([unreadCount(), titles().length, installedAdvisories(fort)[0]!.summary]).toEqual([0, 1, 'Changed']);

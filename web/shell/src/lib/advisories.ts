@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 /**
- * Security advisories about what this device installed from the fort's app
+ * Security advisories about what this user installed from the fort's app
  * sources (`GET /advisories.json`, `workfort.armory.v1` advisory.proto).
  *
  * The whole public feed is read and compared here: no request ever says what is
@@ -70,9 +70,9 @@ const affects = (a: SecurityAdvisory, of: Digests): boolean =>
   (!!of.entry_digest && a.affectedEntryDigests.includes(of.entry_digest)) ||
   (!!of.content_digest && a.affectedContentDigests.includes(of.content_digest));
 
-// --- What is known of this device's installs ---
+// --- What is known of the installs ---
 
-/** An advisory about one install, kept on this device. */
+/** An advisory about one install, kept with the user's settings (`shell-storage.ts`). */
 export interface InstalledAdvisory {
   /** Pylon's ID of the installed service. */
   service: string;
@@ -87,7 +87,7 @@ export interface InstalledAdvisory {
   /** What was installed when it matched: another release is another question. */
   entry_digest?: string;
   content_digest?: string;
-  /** When this device first saw it. */
+  /** When it was first seen. */
   seen_at: string;
   /** The notice in the bell was opened or dismissed. */
   read: boolean;
@@ -196,9 +196,9 @@ function publish(fort: string, list: InstalledAdvisory[], installs: CatalogInsta
   const kept = list.filter((a) => installOf(a, installs));
   try {
     if (kept.length > 0) shellStorage.setItem(ADVISORIES_PREFIX + fort, JSON.stringify(kept));
-    else if (shellStorage.getItem(ADVISORIES_PREFIX + fort) !== null) shellStorage.removeItem(ADVISORIES_PREFIX + fort);
+    else shellStorage.removeItem(ADVISORIES_PREFIX + fort);
   } catch {
-    // Storage unavailable: known for this session only.
+    // Too large: known for this session only.
   }
   setState({ fort, list: kept, installs });
   const shown = notices(fort);
@@ -210,7 +210,7 @@ function publish(fort: string, list: InstalledAdvisory[], installs: CatalogInsta
   });
 }
 
-/** What this session knows of `fort`, else what the device kept. */
+/** What this session knows of `fort`, else what was kept. */
 const known = (fort: string) => (state().fort === fort ? state().list : stored(fort));
 
 /** After an install or a removal: an advisory about something that is gone goes too. */

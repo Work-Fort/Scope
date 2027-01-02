@@ -7,6 +7,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { exampleApp } from '../src/lib/app-catalog.fixture';
 import { DIGEST, SCANS, advisory, feedOf } from '../src/lib/security-check.fixture';
+import { savedJson, saveSettings } from './settings';
 
 const FORT = 'home';
 const STORE = 'https://docs.workfort.dev';
@@ -32,7 +33,7 @@ interface Store {
 const store = (over: Partial<Store>): Store => ({ apps: [], records: [], changes: [], asked: [], ...over });
 
 async function stub(page: Page, s: Store, theme: 'dark' | 'light') {
-  await page.addInitScript((t) => localStorage.setItem('wf-theme', t), theme);
+  await saveSettings(page, { 'wf-theme': theme });
   await page.routeWebSocket(/\/ws\/shell$/, () => {});
   await page.route((u) => u.pathname === '/api/forts', (r) => r.fulfill({ json: [{ name: FORT, local: true }] }));
   await page.route((u) => u.pathname === '/api/notifications', (r) => r.fulfill({ json: { notifications: [], unread: 0 } }));
@@ -67,12 +68,12 @@ async function stub(page: Page, s: Store, theme: 'dark' | 'light') {
 const PAGE = `/forts/${FORT}/apps/example-app`;
 const installed = { id: 'svc_1', name: 'example-app', url: 'http://example-app:8080', label: 'Example App' };
 const others = [{ id: 'svc_8', name: 'beacon', url: 'http://beacon:8080', label: 'Beacon' }, { id: 'svc_9', name: 'ledger', url: 'http://ledger:8080', label: 'Ledger' }];
-/** What this device kept of the install. */
+const INSTALLS = `workfort:app-store:installs:${FORT}`;
+/** What the user's settings have of the install. */
 const remember = (page: Page, over: Record<string, unknown> = {}) =>
-  page.addInitScript(([key, value]) => { if (!localStorage.getItem(key!)) localStorage.setItem(key!, value!); }, [
-    `workfort:app-store:installs:${FORT}`,
-    JSON.stringify([{ service: 'svc_1', catalog: `${STORE}/catalog.json`, id: 'example-app', name: 'example-app', source_id: 'workfort-official', entry_digest: DIGEST.one, label: 'Example App', ...over }]),
-  ]);
+  saveSettings(page, {
+    [INSTALLS]: JSON.stringify([{ service: 'svc_1', catalog: `${STORE}/catalog.json`, id: 'example-app', name: 'example-app', source_id: 'workfort-official', entry_digest: DIGEST.one, label: 'Example App', ...over }]),
+  });
 
 for (const theme of ['dark', 'light'] as const) {
   test.describe(theme, () => {
@@ -167,8 +168,7 @@ for (const theme of ['dark', 'light'] as const) {
       await dialog.locator('[data-action="add-app"]').click();
       await expect(page.locator('[data-installed="svc_1"]')).toBeVisible();
       expect(s.changes).toEqual(['POST /admin/services']);
-      const kept = await page.evaluate((key) => JSON.parse(localStorage.getItem(key)!), `workfort:app-store:installs:${FORT}`);
-      expect(kept).toMatchObject([{ source_id: 'workfort-official', id: 'example-app', entry_digest: DIGEST.one }]);
+      await expect.poll(() => savedJson(page, INSTALLS)).toMatchObject([{ source_id: 'workfort-official', id: 'example-app', entry_digest: DIGEST.one }]);
     });
 
     test('TestAdvisoryLocalMatchNoInventory: an installed app gets a notice without opening the App Store', async ({ page }) => {
@@ -197,8 +197,12 @@ for (const theme of ['dark', 'light'] as const) {
       await expect(page.locator('header [data-app-installed]')).toBeVisible();
       await expect(page.locator('.notification-badge')).toHaveCount(0);
       await shot(page, 'problem-installed');
+      // The server has it now: the notice stays read on a new page, in any browser.
+      await expect.poll(() => savedJson(page, `workfort:app-store:advisories:${FORT}`)).toMatchObject([{ read: true }]);
       await page.reload();
       await expect(page.locator('[data-security-warning="installed"]')).toBeVisible();
+      await page.locator('.notification-bell').click();
+      await expect(page.locator('.notification-item')).toHaveCount(1);
       await expect(page.locator('.notification-badge')).toHaveCount(0);
       expect(s.changes).toEqual([]);
       expect(s.records).toHaveLength(3);
