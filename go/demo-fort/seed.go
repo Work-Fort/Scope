@@ -165,11 +165,13 @@ type window struct {
 	resets time.Duration
 }
 
+// Supply Depot tags the account with the most left as recommended. That is the second one,
+// so the pictures show the first without the tag.
 var accounts = []account{
 	{"claude", "Team plan", []model{{"claude-opus-5-6", "opus"}, {"claude-sonnet-5-6", "sonnet"}},
 		[]window{{"weekly", 61, 76 * time.Hour}, {"session", 38, 3 * time.Hour}}},
 	{"claude", "Support plan", []model{{"claude-haiku-5-5", "haiku"}, {"claude-sonnet-5-6", "sonnet"}},
-		[]window{{"weekly", 74, 31 * time.Hour}, {"session", 55, 2 * time.Hour}}},
+		[]window{{"weekly", 30, 31 * time.Hour}, {"session", 22, 2 * time.Hour}}},
 }
 
 // shares are the projects that use the accounts, and how much of every hour's use is each one's.
