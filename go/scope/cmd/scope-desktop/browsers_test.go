@@ -420,12 +420,18 @@ func privateHome(t *testing.T) string {
 	return desktop.InstanceDir(systemPlaces().config)
 }
 
-// share connects the extension and shares a tab.
-func share(t *testing.T) *chrome {
+// share connects the extension and shares a tab. The tab is there when it returns, so
+// that a fort that comes later finds it.
+func share(t *testing.T, b *browsers) *chrome {
 	x := newChrome(t)
 	x.say(&nativemessaging.ExtensionHello{ProtocolVersion: 1, ExtensionVersion: "0.1.0"})
 	hears[*nativemessaging.HostHello](x)
 	x.say(&nativemessaging.Share{ShareID: "s1", TargetOrigin: shop})
+	eventually(t, "the tab is shared", func() bool {
+		b.tabs.mu.Lock()
+		defer b.tabs.mu.Unlock()
+		return len(b.tabs.byID) > 0
+	})
 	return x
 }
 
@@ -480,7 +486,7 @@ func TestTheHostIsSilentWithoutWorkFort(t *testing.T) {
 
 func TestASharedTabOverTheBridge(t *testing.T) {
 	b := runningApp(t)
-	x := share(t)
+	x := share(t, b)
 	f := newFort(t, b)
 	id := f.device(true)
 	devices, _ := b.List()
@@ -631,7 +637,7 @@ func TestASharedTabOverTheBridge(t *testing.T) {
 // refuses every call but the lease's, so no lasting rule is made.
 func TestSessionOnlyTabLendAndRevokeFromSettings(t *testing.T) {
 	b := runningApp(t)
-	x := share(t)
+	x := share(t, b)
 	f := newFort(t, b)
 	f.device(true)
 	invoke := func(command, args string) {
@@ -732,7 +738,7 @@ func TestSessionOnlyTabLendAndRevokeFromSettings(t *testing.T) {
 
 func TestASharedTabForEveryWebsite(t *testing.T) {
 	b := runningApp(t)
-	x := share(t)
+	x := share(t, b)
 	f := newFort(t, b)
 	id := f.device(true)
 	_, _, start := x.begin(f)
@@ -843,7 +849,7 @@ func TestHowASharedTabEnds(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			b := runningApp(t)
-			chrome := share(t)
+			chrome := share(t, b)
 			f := newFort(t, b)
 			id := f.device(true)
 			c, conn, start := chrome.begin(f)
@@ -863,7 +869,7 @@ func TestHowASharedTabEnds(t *testing.T) {
 // What the agent does wrong ends its session, but not the share.
 func TestAnAgentThatBreaksTheProtocol(t *testing.T) {
 	b := runningApp(t)
-	x := share(t)
+	x := share(t, b)
 	f := newFort(t, b)
 	f.device(true)
 	for name, c := range map[string]struct {
