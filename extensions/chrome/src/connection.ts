@@ -2,6 +2,7 @@
 
 import { BrowserErrorCode } from '@workfort/proto';
 import { Debuggee } from './debuggee';
+import { log } from './log';
 import { originOf } from './origin';
 import {
   decodeHostMessage,
@@ -108,6 +109,7 @@ export class Connection {
     clearTimeout(this.helloTimer);
     this.port = null;
     this.greeted = false;
+    if (this.share) log('host_disconnected', { session: this.share.session !== null });
     this.end('HOST_ENDED');
     this.owner.lost(this);
   }

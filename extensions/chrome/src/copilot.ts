@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { Connection, type Owner, type Share } from './connection';
-import { IDLE } from './tab';
+import { IDLE, type SharedTab } from './tab';
 import { Toolbar } from './toolbar';
 
 /** A shared tab, as the popup shows it. */
@@ -56,6 +56,8 @@ export class Copilot implements Owner {
   private readonly replaced = new Map<number, number>();
   /** The tabs whose share is over, until the debugger has gone. */
   private readonly closing = new Map<number, Promise<unknown>>();
+  /** The same tabs: what the browser says of them still counts, as one may be on its way back. */
+  private readonly ending = new Set<SharedTab>();
   /** Done when the tabs of a worker that has ended are free. */
   private readonly recovered: Promise<unknown>;
   /** What is saved, one after the other. */
@@ -219,11 +221,13 @@ export class Copilot implements Owner {
   ended({ tab }: Share): void {
     const { tabId } = tab;
     const closed: Promise<unknown> = Promise.allSettled([this.closing.get(tabId), tab.close()]).then(async () => {
+      this.ending.delete(tab);
       if (this.closing.get(tabId) === closed) this.closing.delete(tabId);
       await this.remember();
       this.rest();
     });
     this.closing.set(tabId, closed);
+    this.ending.add(tab);
     this.changed();
   }
 
@@ -278,7 +282,10 @@ export class Copilot implements Owner {
   }
 
   debuggerEvent(source: chrome.debugger.DebuggerSession, method: string, params?: object): void {
-    if (!source.sessionId) this.of(source.tabId)?.share?.tab.onEvent(method, params ?? {});
+    if (source.sessionId) return;
+    // A tab can be shared again while its last share ends. Only one of them has the debugger.
+    for (const tab of this.ending) if (tab.tabId === source.tabId) tab.onEvent(method, params ?? {});
+    this.of(source.tabId)?.share?.tab.onEvent(method, params ?? {});
   }
 
   debuggerDetached(source: chrome.debugger.Debuggee, reason: string): void {

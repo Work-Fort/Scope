@@ -3,6 +3,7 @@
 import { BrowserErrorCode, BrowserImageFormat } from '@workfort/proto';
 import { CommandError, type Command, type Debuggee } from './debuggee';
 import { bounded } from './image';
+import { log } from './log';
 import { originOf } from './origin';
 import * as inPage from './page';
 import { approvalOf, MAX_RESPONSE, MAX_SCREENSHOT_CHUNK, type Policy, type Request } from './protocol';
@@ -18,6 +19,8 @@ const ANNOUNCED = 2000;
 export const IDLE = 15_000;
 /** How long the end of sharing waits until the page is as it was. */
 const CLEAN_UP = 1000;
+/** How long a page may stay empty before the tab leaves it: it can be just about to show something. */
+const EMPTY = 400;
 const MAX_NODES = 5000;
 /** How many elements are remembered, for a page that makes new ones all the time. */
 const MAX_REFS = 100_000;
@@ -60,6 +63,12 @@ export interface TabHooks {
 interface Held extends Blocked {
   /** The held request of a form. A link has failed already, and is made anew. */
   request?: string;
+}
+
+/** One step of the tab's history, as the browser numbers them. */
+interface Entry {
+  id: number;
+  url: string;
 }
 
 interface Page {
@@ -140,6 +149,12 @@ export class SharedTab implements Performer {
   /** Done when it is known whether the tab outlived the loss of the debugger. */
   private checked: Promise<void> = Promise.resolve();
   private readonly watchers = new Set<() => void>();
+  /** Where the tab was before the last action that could lead it away. */
+  private prior: Entry | null = null;
+  /** The address that the tab goes back to. It was there already, so nobody has to approve it. */
+  private returning = '';
+  /** Done when the tab is not left on an empty page. */
+  private recovered: Promise<void> = Promise.resolve();
   /** What must be undone in the page before the debugger goes. */
   private readonly undoing = new Set<Promise<unknown>>();
   /**
@@ -193,6 +208,7 @@ export class SharedTab implements Performer {
     clearTimeout(this.idleTimer);
     this.ready = null;
     this.loading = false;
+    this.returning = '';
     this.forget();
     return this.debuggee.detach();
   }
@@ -207,7 +223,7 @@ export class SharedTab implements Performer {
   /** A new session of this agent, '' if it is unknown. */
   begin(policy: Policy, agent: string): void {
     this.policy = policy;
-    void this.release();
+    this.abandon('session_replaced');
     // Two unknown agents may be different ones.
     if (!agent || agent !== this.refsAgent) this.forget();
     this.refsAgent = agent;
@@ -217,7 +233,7 @@ export class SharedTab implements Performer {
   allow(policy: Policy | null): void {
     this.policy = policy;
     if (!policy) {
-      void this.release();
+      this.abandon('session_ended');
     } else if (policy.allowAnyOrigin && this.held) {
       // Nobody has to decide about it any more.
       const b = this.held;
@@ -241,8 +257,8 @@ export class SharedTab implements Performer {
     clearTimeout(this.idleTimer);
     this.forget();
     // Chrome sends a held request when the debugger goes, so it must fail before that.
-    const failed = this.release();
-    await Promise.race([Promise.allSettled([failed, ...this.undoing]), sleep(CLEAN_UP)]);
+    this.abandon('share_ended');
+    await Promise.race([Promise.allSettled([this.recovered, ...this.undoing]), sleep(CLEAN_UP)]);
     await this.detach();
   }
 
@@ -279,6 +295,8 @@ export class SharedTab implements Performer {
     clearTimeout(this.idleTimer);
     this.ready = null;
     this.loading = false;
+    this.prior = null;
+    this.returning = '';
     this.forget();
     void this.release();
     for (const i of this.interrupts) i.abort();
@@ -307,7 +325,9 @@ export class SharedTab implements Performer {
 
   onEvent(method: string, params: Record<string, any>): void {
     // What comes late, after the debugger went, is no longer held back by anybody.
-    if (this.closed || !this.ready) return;
+    if (!this.ready) return;
+    // At the end of sharing the tab may still go back, which must not wait for anybody.
+    if (this.closed && method !== 'Fetch.requestPaused' && method !== 'Page.frameNavigated') return;
     switch (method) {
       case 'Fetch.requestPaused':
         this.document(params.requestId, params.frameId, params.request.url, params.request.method);
@@ -327,6 +347,14 @@ export class SharedTab implements Performer {
         if (params.frameId === this.mainFrame && params.name === 'DOMContentLoaded') {
           this.parsed = params.loaderId;
           this.loading = false;
+          this.changed();
+        }
+        break;
+      case 'Page.frameNavigated':
+        if (params.frame.id === this.mainFrame) {
+          this.returning = '';
+          // Such a page is complete at once, and tells of nothing else.
+          if (params.type === 'BackForwardCacheRestore') this.loading = false;
           this.changed();
         }
         break;
@@ -356,8 +384,9 @@ export class SharedTab implements Performer {
     if (approved) {
       if (!this.approved(b.origin)) this.policy.approvedOrigins = [...this.policy.approvedOrigins, b.origin];
       this.resume(b);
-    } else if (b.request) {
-      this.post('Fetch.failRequest', { requestId: b.request, errorReason: 'Aborted' });
+    } else {
+      if (b.request) this.post('Fetch.failRequest', { requestId: b.request, errorReason: 'Aborted' });
+      this.recover('denied');
     }
     this.rest();
     this.changed();
@@ -378,7 +407,9 @@ export class SharedTab implements Performer {
   private document(request: string, frame: string, url: string, method: string): void {
     const main = frame === this.mainFrame;
     const origin = originOf(url);
-    if (!main || !this.policy || this.approved(origin)) {
+    const back = main && this.returning !== '' && url === this.returning;
+    if (main && !back) this.returning = '';
+    if (!main || !this.policy || back || this.approved(origin)) {
       if (main) {
         void this.release();
         this.loading = true;
@@ -389,6 +420,7 @@ export class SharedTab implements Performer {
     }
     // Hold only what can't be made again. "Aborted" leaves the page as it is.
     const hold = method !== 'GET' && origin !== '';
+    log('navigation_blocked', { to: redacted(url), method, held: hold, acting: this.acting });
     if (!hold) this.post('Fetch.failRequest', { requestId: request, errorReason: 'Aborted' });
     this.block({ kind: 'NAVIGATION', origin, url, ...(hold && { request }) });
   }
@@ -417,6 +449,8 @@ export class SharedTab implements Performer {
       this.held = { ...b, id: crypto.randomUUID() };
       const { id, kind, origin, url } = this.held;
       this.hooks.blocked({ id, kind, origin, url });
+    } else if (b.kind === 'NAVIGATION') {
+      this.recover('no_web_address');
     }
     this.rest();
     this.changed();
@@ -430,6 +464,76 @@ export class SharedTab implements Performer {
     this.hooks.blockGone(b.id);
     this.rest();
     if (b.request) await this.debuggee.send('Fetch.failRequest', { requestId: b.request, errorReason: 'Aborted' }).catch(() => {});
+  }
+
+  /** Nobody is left to decide about what is held, so the tab must not wait for it. */
+  private abandon(why: string): void {
+    if (!this.held) return;
+    log('block_abandoned', { why, kind: this.held.kind, to: redacted(this.held.url) });
+    const failed = this.release();
+    this.recover(why, failed);
+  }
+
+  /**
+   * Takes the tab back to where it was before the action, if what was blocked leaves it on an
+   * empty page: one that exists only to lead on, such as the first page of a sign-in.
+   */
+  private recover(why: string, after: Promise<unknown> = Promise.resolve()): void {
+    const { ready } = this;
+    if (!ready) return;
+    const recovering = after
+      .then(() => this.goBack(why, () => this.ready === ready && !this.held && !this.loading))
+      .catch(() => log('recovery_failed', { why }));
+    // A page that hangs must not hold up the next action.
+    this.recovered = Promise.race([recovering, sleep(CLEAN_UP)]);
+  }
+
+  /** `still` is false once the tab is on its way to somewhere else. */
+  private async goBack(why: string, still: () => boolean): Promise<void> {
+    const { prior } = this;
+    if (!prior || !still()) return;
+    const { entries, now } = await this.history();
+    // By its number, as a page can change its own address. Without one the page was replaced.
+    const target = entries.find(({ id }) => id === prior.id);
+    if (!target || !originOf(target.url) || now?.id === target.id) return;
+    const { world } = await this.page();
+    const isEmpty = async () => (await this.call({ executionContextId: world }, inPage.isEmpty, [])).value;
+    let empty = await isEmpty();
+    for (let waited = 0; empty && waited < EMPTY; waited += 100) {
+      await sleep(100);
+      empty = await isEmpty();
+    }
+    if (!still()) return;
+    log('tab_recovery', { why, from: redacted(now?.url), to: redacted(target.url), back: empty });
+    if (!empty) return;
+    this.prior = null;
+    this.returning = target.url.replace(/#.*$/s, '');
+    this.loading = true;
+    try {
+      await this.debuggee.send('Page.navigateToHistoryEntry', { entryId: prior.id });
+      // The debugger must not go while it holds the request.
+      await this.until(new AbortController().signal, () => this.returning === '', CLEAN_UP);
+    } catch (e) {
+      this.returning = '';
+      this.loading = false;
+      this.changed();
+      throw e;
+    }
+  }
+
+  private async history(): Promise<{ entries: Entry[]; now: Entry | undefined }> {
+    const { entries, currentIndex } = await this.debuggee.send<{ entries: Entry[]; currentIndex: number }>('Page.getNavigationHistory');
+    return { entries, now: entries[currentIndex] };
+  }
+
+  /** Remembers where the tab is, before an action that can lead it away. */
+  private async mark(run: Run): Promise<void> {
+    this.prior = null;
+    try {
+      this.prior = (await during(run.signal, this.history())).now ?? null;
+    } catch (e) {
+      if (run.signal.aborted) throw e;
+    }
   }
 
   private post(command: Command, params: object): void {
@@ -480,6 +584,7 @@ export class SharedTab implements Performer {
     const signal = pause ? run.signal : AbortSignal.any([run.signal, lost.signal]);
     try {
       await during(run.signal, this.checked);
+      await during(run.signal, this.recovered);
       return await this.run(request, {
         signal,
         get touched() {
@@ -519,6 +624,7 @@ export class SharedTab implements Performer {
     this.acting = true;
     try {
       const before = this.blocks;
+      if (['navigate', 'click', 'type', 'select'].includes(action.case!)) await this.mark(run);
       if (action.case === 'navigate') {
         await this.navigate(run, action.value.url);
         return [await this.done(run)];
@@ -684,10 +790,27 @@ export class SharedTab implements Performer {
       // Without a loader it is the same page, at another place.
       if (loader) await this.until(run.signal, () => this.parsed === loader || this.blocks !== before);
     } catch (e) {
-      if (run.signal.aborted && !this.closed) this.post('Page.stopLoading', {});
+      if (run.signal.aborted) {
+        // Before the new page is there, stopping keeps the old one. After that it would leave
+        // half a page, so the new one, which is approved, loads to its end.
+        const stop = !over && !this.closed;
+        log('navigation_interrupted', { to: redacted(url), committed: over && !failed, stopped: stop, closed: this.closed });
+        if (stop) this.stop(answered, () => loader !== undefined);
+      }
       throw e;
     }
     await this.settle(run, before);
+  }
+
+  /** Stops a page that is not there yet. If it came at the same moment, half of it may be left. */
+  private stop(answered: Promise<unknown>, came: () => boolean): void {
+    this.post('Page.stopLoading', {});
+    const settled = Promise.race([answered, sleep(CLEAN_UP)]).then(() => {
+      if (!came()) return;
+      this.loading = false;
+      return this.goBack('stopped', () => !!this.ready && !this.held && !this.loading);
+    });
+    this.recovered = Promise.race([settled.catch(() => {}), sleep(CLEAN_UP)]);
   }
 
   private async click(run: Run, page: Page, ref: string): Promise<void> {
@@ -1023,6 +1146,11 @@ export class SharedTab implements Performer {
     }
     return chunks;
   }
+}
+
+/** What a log may have of an address: never its path, query, user name or password. */
+function redacted(address: string | undefined): string {
+  return originOf(address) || (/^[a-z][a-z0-9+.-]*:/i.exec(address ?? '')?.[0] ?? '');
 }
 
 function short(value: unknown): string {

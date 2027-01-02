@@ -166,8 +166,9 @@ Only if the tab is gone, or the new one shows no website, does the share end, wi
 **End of a share.** On **Stop sharing this tab**, **Stop** or **Stop all** in the list of the other shared tabs, Cancel in the browser's own bar, or a closed
 tab, the extension sends, in this order: an error for each open request (`CANCELLED` or
 `TARGET_CLOSED`), the same error for the session with an empty `request_id`, and
-`share_ended`. Nothing more happens on the page from the first of these on. Then the
-debugger detaches. After `share_end`, or when the connection is lost, open requests get
+`share_ended`. Nothing more happens on the page from the first of these on, except that the tab
+can leave an empty page (see "Other websites and popups"). Then the debugger detaches, after a
+second at most. After `share_end`, or when the connection is lost, open requests get
 no answers. Whether a standing grant stays is for the desktop app to know.
 
 ## Requests
@@ -204,6 +205,19 @@ on a page whose origin isn't approved. If the main frame may not go somewhere:
 3. `decision` with `approved: true` adds the origin to this session and goes there in
    the same tab, also for a popup. With `false` the page stays. The action isn't done
    again. Put the origin into later `policy` messages too, as these replace the list.
+
+A page that only leads on, such as the first page of a sign-in, can be empty when what it leads
+to is blocked. The tab doesn't stay on it: after `decision` with `approved: false`, and when the
+session or the share ends before the decision, it goes back to the page where it was before the
+action, in the tab's own history. That page needs no approval, as the tab was there already. A
+page that shows something stays. So does one that took the place of the page before in the history.
+
+A `navigate` that is interrupted, by `cancel`, its timeout or the end of the session, is stopped
+only while the page before is still there. After that the new page loads to its end, as half of
+it could be empty.
+
+The extension logs what it blocks, and how it leaves the tab, to the console of its service
+worker, at the level Verbose: origins only, never a path or a query.
 
 With `allow_any_origin` in `policy`, every `http` and `https` origin is approved, and
 nothing of that is `blocked`. A popup doesn't open a window then either: its page opens
