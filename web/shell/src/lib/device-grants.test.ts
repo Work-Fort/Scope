@@ -143,6 +143,42 @@ describe('changeGrants', () => {
     expect(body()).toHaveLength(1212);
   });
 
+  describe('notices to agents', () => {
+    const team = { kind: 'team', id: 't1' };
+    const sent = async (...[change, grantees, options]: [change: 'add' | 'remove', grantees: typeof team[], options?: { bulk?: boolean }]) => {
+      answers[`GET ${SESSION}`] = json({ grants: [agent('a1'), team] });
+      echo(SESSION);
+      await changeGrants(tab, change, grantees, [], options);
+      return calls.at(-1);
+    };
+
+    it('asks Nexus to tell agents that are added one by one', async () => {
+      expect(await sent('add', [agent('a2')])).toEqual({
+        key: `PUT ${SESSION}`, body: { grants: [agent('a2'), agent('a1'), team], notify_direct: true },
+      });
+      expect((await sent('add', [agent('a2'), agent('a3')]))!.body).toHaveProperty('notify_direct', true);
+    });
+
+    it.each<[string, Parameters<typeof sent>]>([
+      ['a team', ['add', [{ kind: 'team', id: 't2' }]]],
+      ['a team along with an agent', ['add', [agent('a2'), { kind: 'team', id: 't2' }]]],
+      ['“Select all”, even of one agent', ['add', [agent('a2')], { bulk: true }]],
+      ['a removal', ['remove', [agent('a1')]]],
+      ['a removal of everyone', ['remove', [agent('a1'), team]]],
+    ])('asks for none for %s', async (_, args) => {
+      const call = await sent(...args);
+      expect(call!.key).toBe(`PUT ${SESSION}`);
+      expect(call!.body).not.toHaveProperty('notify_direct');
+    });
+
+    it('never sends Hive the field', async () => {
+      answers[`GET ${URL}`] = json({ grants: [] });
+      echo(URL);
+      await changeGrants(phone, 'add', [agent('a2')], []);
+      expect(calls.at(-1)).toEqual({ key: `PUT ${URL}`, body: { grants: [agent('a2')] } });
+    });
+  });
+
   it('saves nothing when the list can’t be read', async () => {
     answers[`GET ${URL}`] = json({}, 500);
     await expect(changeGrants(phone, 'remove', [agent('a1')], [agent('a1')])).rejects.toThrow();

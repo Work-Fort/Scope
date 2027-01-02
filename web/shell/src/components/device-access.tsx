@@ -43,6 +43,8 @@ export const DeviceAccessDialog: Component<{
   const [queries, setQueries] = createSignal<Record<Tab, string>>({ allowed: '', agent: '', team: '' });
   /** What is ticked in each tab, also when a search hides it. */
   const [ticks, setTicks] = createSignal<Record<Tab, ReadonlySet<string>>>({ allowed: new Set(), agent: new Set(), team: new Set() });
+  /** Those of the ticks that "Select all" set: agents added that way aren't notified. */
+  const bulk = new Set<string>();
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal('');
 
@@ -89,11 +91,19 @@ export const DeviceAccessDialog: Component<{
   const chosen = (t: Tab) => entries[t]().filter((g) => ticked(t).has(granteeKey(g)));
   function tick(t: Tab, all: GranteeInfo[], on: boolean) {
     setError('');
+    if (!on) for (const g of all) bulk.delete(granteeKey(g));
     setTicks((old) => {
       const next = new Set(old[t]);
       for (const g of all) (on ? next.add(granteeKey(g)) : next.delete(granteeKey(g)));
       return { ...old, [t]: next };
     });
+  }
+  function tickAll() {
+    const t = tab();
+    const on = !allFound();
+    // One that the user ticked already stays their own choice.
+    for (const g of found[t]()) if (on && !ticked(t).has(granteeKey(g))) bulk.add(granteeKey(g));
+    tick(t, found[t](), on);
   }
   const tickedFound = () => found[tab()]().filter((g) => ticked(tab()).has(granteeKey(g))).length;
   const allFound = () => found[tab()]().length > 0 && tickedFound() === found[tab()]().length;
@@ -106,10 +116,11 @@ export const DeviceAccessDialog: Component<{
     setBusy(true);
     setError('');
     try {
-      const now = await changeGrants(device, from === 'allowed' ? 'remove' : 'add', some, allowedNow());
+      const now = await changeGrants(device, from === 'allowed' ? 'remove' : 'add', some, allowedNow(), { bulk: some.some((g) => bulk.has(granteeKey(g))) });
       if (stop.signal.aborted) return;
       setAllowed({ state: 'ready', value: now });
       setTicks((old) => ({ ...old, [from]: new Set<string>() }));
+      for (const g of some) bulk.delete(granteeKey(g));
       props.onLoaded(now);
     } catch (e) {
       if (stop.signal.aborted) return void addToast('error', `Could not save who can use ${nameOf(device)}. ${reason(e)}`);
@@ -227,7 +238,7 @@ export const DeviceAccessDialog: Component<{
           <void-checkbox
             data-access-all prop:checked={allFound()} prop:indeterminate={tickedFound() > 0 && !allFound()}
             prop:disabled={busy() || !found[tab()]().length}
-            ref={voidOn('void-checkbox', 'void-change', () => tick(tab(), found[tab()](), !allFound()))}
+            ref={voidOn('void-checkbox', 'void-change', tickAll)}
           >
             Select all {number(found[tab()]().length)}
           </void-checkbox>
