@@ -18,31 +18,36 @@ function text({ reason, waiting }: UnsentQuestion): string {
 }
 
 /** The question of `confirmUnsent`. Closing it means no. */
-const UnsentDialog: Component = () => (
-  <Portal>
-    <void-dialog
-      size="sm"
-      data-dialog="unsent"
-      prop:open={unsentQuestion() !== null}
-      ref={voidOn('void-dialog', 'void-close', () => answerUnsent(false))}
-    >
-      <void-dialog-title>{unsentQuestion() ? title(unsentQuestion()!) : ''}</void-dialog-title>
-      <void-dialog-description>{unsentQuestion() ? text(unsentQuestion()!) : ''}</void-dialog-description>
-      <void-dialog-actions>
-        <void-button variant="outline" data-action="keep-unsent" ref={voidOn('void-button', 'void-click', () => answerUnsent(false))}>
-          Cancel
-        </void-button>
-        <void-button
-          variant="filled"
-          color="error"
-          data-action="delete-unsent"
-          ref={voidOn('void-button', 'void-click', () => answerUnsent(true))}
-        >
-          {unsentQuestion() ? ACTION[unsentQuestion()!.reason] : ''}
-        </void-button>
-      </void-dialog-actions>
-    </void-dialog>
-  </Portal>
-);
+const UnsentDialog: Component = () => {
+  // The last one stays in the closed dialog: it fades out with its text, and always has a name.
+  let last: UnsentQuestion = { reason: 'sign-out', waiting: 1, fort: '' };
+  const question = () => (last = unsentQuestion() ?? last);
+  return (
+    <Portal>
+      <void-dialog
+        size="sm"
+        data-dialog="unsent"
+        prop:open={unsentQuestion() !== null}
+        ref={voidOn('void-dialog', 'void-close', () => answerUnsent(false))}
+      >
+        <void-dialog-title>{title(question())}</void-dialog-title>
+        <void-dialog-description>{text(question())}</void-dialog-description>
+        <void-dialog-actions>
+          <void-button variant="outline" data-action="keep-unsent" ref={voidOn('void-button', 'void-click', () => answerUnsent(false))}>
+            Cancel
+          </void-button>
+          <void-button
+            variant="filled"
+            color="error"
+            data-action="delete-unsent"
+            ref={voidOn('void-button', 'void-click', () => answerUnsent(true))}
+          >
+            {ACTION[question().reason]}
+          </void-button>
+        </void-dialog-actions>
+      </void-dialog>
+    </Portal>
+  );
+};
 
 export default UnsentDialog;
