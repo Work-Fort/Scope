@@ -140,13 +140,20 @@
 
 .critical-alert__quiet {
   color: var(--void-color-text-muted);
-  font-size: var(--void-type-caption-size);
+  font-size: max(12px, var(--void-type-caption-size));
   font-weight: var(--void-weight-normal);
 }
 
 /* The buttons of a toast sit at its end; on a phone, two share the whole row. */
 .toast-dismiss {
   margin-inline-start: auto;
+}
+
+@media (any-pointer: coarse) {
+  .toast-dismiss,
+  .toast-dismiss + void-button {
+    --void-button-height: 44px;
+  }
 }
 
 @media (max-width: 40rem) {

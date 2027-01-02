@@ -103,6 +103,7 @@ for (const [name, width] of [['desktop', 1280], ['phone', 390]] as const) {
     await expect(text).toContainText('infrastructure: Two certificate approvals for the new Sentinel (Devices) agents.');
     await expect(text).not.toContainText(/[*`_\]]/);
     await expect(alerts(page).locator('time')).toHaveText('2 min');
+    expect(await alerts(page).locator('time').evaluate((el) => parseFloat(getComputedStyle(el).fontSize))).toBeGreaterThanOrEqual(12);
     const lines = await text.evaluate((el) => el.clientHeight / parseFloat(getComputedStyle(el).lineHeight));
     expect(Math.round(lines)).toBe(3);
 

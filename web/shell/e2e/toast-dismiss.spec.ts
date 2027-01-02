@@ -219,6 +219,24 @@ test.describe('by touch', () => {
     await expect(card(page)).toHaveCount(0);
   });
 
+  test('the buttons of an alert are 44px high on a touch screen', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    const h = await openShell(page);
+    await CARDS['a critical alert'](page, h);
+    for (const name of ['Dismiss', 'Open']) {
+      const box = (await card(page).getByRole('button', { name }).boundingBox())!;
+      expect(box.height, name).toBeGreaterThanOrEqual(44);
+    }
+    const { x, y } = await centre(card(page).getByRole('button', { name: 'Dismiss' }));
+    await touch(page, [[{ x, y: y + 21 }]]);
+    await expect(card(page)).toHaveCount(0);
+    if (process.env.SCREENSHOT_DIR) {
+      await h.sendCritical('Mention in #human-needed', 'infrastructure: **Two approvals** wait for you.', { minutesAgo: 2 });
+      await expect(card(page)).toBeVisible();
+      await page.screenshot({ path: `${process.env.SCREENSHOT_DIR}/critical-alert-touch.png` });
+    }
+  });
+
   test('a tap on the Dismiss button closes a toast', async ({ page }) => {
     await openWithToast(page);
     await touch(page, [[await centre(toast(page).getByRole('button', { name: 'Dismiss' }))]]);
