@@ -139,14 +139,14 @@ func TestACrashedPageComesBack(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	r.loaded(t)
+	r.loaded(t, r.window)
 	if got := r.ask(t, r.window, "return 1+1"); got != "2" {
 		t.Error(got)
 	}
 	// The tray's entry starts a new process too, also when the page hangs.
 	r.window.eval("for (;;);")
 	r.window.Reload()
-	r.loaded(t)
+	r.loaded(t, r.window)
 }
 
 func TestExtensionsAreWritten(t *testing.T) {
