@@ -107,6 +107,13 @@
   overflow-wrap: anywhere;
 }
 
+/* On a phone, Voidable's 20rem would cover the menu button. */
+@media (max-width: 40rem) {
+  .shell-banners > void-toast {
+    min-width: 17.5rem;
+  }
+}
+
 .critical-alert__more {
   display: block;
   margin-top: var(--void-space-1, 0.25rem);
@@ -475,7 +482,7 @@ void-nav-bar {
 /* Columns of one width in every row, whatever buttons it has now. */
 .sharing-list__row {
   display: grid;
-  grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr) var(--sharing-edit, 4.5rem) var(--sharing-use, 7.5rem) 2.25rem;
+  grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr) var(--sharing-edit, 5rem) var(--sharing-use, 7.5rem) 2.25rem;
   align-items: center;
   column-gap: var(--void-space-3);
   min-block-size: 3.875rem;
@@ -485,7 +492,7 @@ void-nav-bar {
 }
 
 .sharing-list__table--menu .sharing-list__row {
-  grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr) var(--sharing-edit, 4.5rem) var(--sharing-use, 7.5rem) 2rem 2.25rem;
+  grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr) var(--sharing-edit, 5rem) var(--sharing-use, 7.5rem) 2rem 2.25rem;
 }
 
 .sharing-list__table--failed {
@@ -532,7 +539,7 @@ void-nav-bar {
 
 /* "Connect again" is the longest button here. */
 .sharing-list__table--printers {
-  --sharing-use: 8.5rem;
+  --sharing-use: 9rem;
 }
 
 .printer__state {
@@ -554,7 +561,7 @@ void-nav-bar {
 /* Another fort's name stays readable: the model makes room for it. */
 .printer__fort {
   flex-shrink: 0;
-  max-width: 65%;
+  max-width: 80%;
   white-space: pre;
 }
 
@@ -1801,6 +1808,12 @@ void-nav-bar {
   gap: var(--void-space-md);
   /* Room for the notice, also over two lines, so that the rows stay where they are when it comes. */
   min-height: 5.25rem;
+}
+@media (max-width: 40rem) {
+  /* Here the label and the notice take four lines, or the button a line of its own. */
+  .loading-view__head {
+    min-height: 7.5rem;
+  }
 }
 .loading-view__spinner {
   display: inline-flex;

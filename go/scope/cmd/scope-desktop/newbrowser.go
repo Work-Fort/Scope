@@ -23,7 +23,7 @@ import (
 const (
 	newBrowserTitle                         = "New Browser - WorkFort"
 	newBrowserPage                          = "new-browser.html"
-	newBrowserWidth, newBrowserHeight       = 560, 620
+	newBrowserWidth, newBrowserHeight       = 560, 720
 	newBrowserMinWidth, newBrowserMinHeight = 360, 360
 
 	// openNewBrowser is all that the main page may do about it: show the window.
