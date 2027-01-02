@@ -7,7 +7,7 @@ import { MicrofrontendVerificationSuiteSchema, type MicrofrontendVerificationSui
 import { fileSetDigest } from './digest.ts';
 
 /** A label. Raise it with every change of what the suite checks; the digest changes by itself. */
-export const SUITE_VERSION = '1.1.1';
+export const SUITE_VERSION = '1.2.0';
 
 export type Scheme = 'light' | 'dark';
 

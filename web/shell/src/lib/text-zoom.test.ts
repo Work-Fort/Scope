@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { applyTextScale, textScale } from '../stores/theme';
-import { savedSettings } from './saved-settings.fixture';
+import { shellStorage } from './shell-storage';
 import { installPinchTextZoom } from './text-zoom';
 
 const host = vi.hoisted(() => ({ desktop: false }));
@@ -303,7 +303,7 @@ describe('ctrl+wheel in the desktop app', () => {
   });
 
   it('saves the size when the wheel rests', () => {
-    const saved = () => savedSettings.getItem('wf-text-scale');
+    const saved = () => shellStorage.getItem('wf-text-scale');
     wheel(box(''), -54);
     expect(saved()).toBeNull();
     vi.advanceTimersByTime(400);
