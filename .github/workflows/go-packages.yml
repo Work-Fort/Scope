@@ -17,13 +17,13 @@ on:
         type: boolean
         default: false
       use_blacksmith:
-        description: Run the Linux jobs on Blacksmith's runners, as releases do; else on GitHub's
+        description: Run the Linux and macOS jobs on Blacksmith's runners, as releases do; else on GitHub's
         type: boolean
         default: false
   workflow_dispatch:
     inputs:
       use_blacksmith:
-        description: Run the Linux jobs on Blacksmith's runners, as releases do; else on GitHub's
+        description: Run the Linux and macOS jobs on Blacksmith's runners, as releases do; else on GitHub's
         type: boolean
         default: false
 
@@ -134,7 +134,7 @@ jobs:
 
   macos:
     name: macOS disk images
-    runs-on: blacksmith-6vcpu-macos-15
+    runs-on: ${{ inputs.use_blacksmith && 'blacksmith-6vcpu-macos-15' || 'macos-15' }}
     # Apple's notary service can take a while: four requests, one after the other.
     timeout-minutes: 200
     steps:

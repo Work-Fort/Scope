@@ -98,8 +98,8 @@ artifact came from this repository's `release-cli.yml` run on a GitHub-hosted ru
 for that.
 
 For open-source projects SignPath also [checks](https://docs.signpath.io/trusted-build-systems/github) that all jobs leading
-up to a signing request ran on GitHub-hosted runners. `release-cli.yml` runs its Linux jobs on Blacksmith's runners, so settle
-this before setting the two values above: a rejected request fails the Windows build.
+up to a signing request ran on GitHub-hosted runners. `release-cli.yml` runs its Linux and macOS jobs on Blacksmith's runners,
+so settle this before setting the two values above: a rejected request fails the Windows build.
 
 Each release needs two signing requests, one for the program and one for the installer. If the signing policy requires manual
 approval, an approver must approve both. If SignPath rejects a request or the wait times out, the Windows build fails and
@@ -137,7 +137,7 @@ a cloud signer instead.
 - `ci.yml` tests the desktop parts on Linux, macOS and Windows (`go-desktop`), and builds every package through
   `go-packages.yml`, unsigned.
 - `release-cli.yml` builds the same packages, signed, and attaches them to the release. It sets `use_blacksmith`, so its Linux
-  jobs run on Blacksmith's runners; those of `ci.yml` stay on GitHub's.
+  and macOS jobs run on Blacksmith's runners; those of `ci.yml` stay on GitHub's. Windows is always on GitHub's.
 - `rerun-unassigned-jobs.yml`: GitHub cancels a queued job that gets no hosted runner within about 15 minutes. Such a job
   has no steps and the annotation "The job was not acquired by Runner of type hosted even after multiple attempts". This
   workflow re-runs those jobs of `CI` and `Release CLI`, up to 6 attempts per run (about 95 minutes). It does nothing when
