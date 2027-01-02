@@ -86,17 +86,25 @@ func TestCommandsReachTheirParts(t *testing.T) {
 	}
 }
 
-// Without the bridge, the page isn't offered any of its commands, and so doesn't show it.
-func TestTheDeviceBridgeIsAllOrNothing(t *testing.T) {
+// Without the rest of the bridge, the page is told that there are only shells, and nothing
+// else can be turned on.
+func TestTheDeviceBridgeIsAllOrShells(t *testing.T) {
 	a := parts(t)
 	for _, command := range devicebridge.Commands {
-		if got := slices.Contains(a.host.Bootstrap().Capabilities, command); got != hasDeviceBridge {
-			t.Errorf("%s offered: %t, want %t", command, got, hasDeviceBridge)
+		if !slices.Contains(a.host.Bootstrap().Capabilities, command) {
+			t.Errorf("%s isn't offered", command)
 		}
 	}
-	_, err := a.answer(context.Background(), "get_device_bridge_status", json.RawMessage("{}"))
-	if (err == nil) != hasDeviceBridge || (a.bridge != nil) != hasDeviceBridge {
-		t.Errorf("answered: %v, bridge %v", err, a.bridge)
+	got, err := a.answer(context.Background(), "get_device_bridge_status", json.RawMessage("{}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := got.(devicebridge.Status); s.ShellsOnly == hasDeviceBridge || s.Shells == nil || s.ShellsEnabled {
+		t.Errorf("%+v", s)
+	}
+	_, err = a.answer(context.Background(), "set_device_kind_enabled", json.RawMessage(`{"kind":"adb","enabled":true}`))
+	if (err == nil) != hasDeviceBridge {
+		t.Errorf("phones: %v", err)
 	}
 }
 

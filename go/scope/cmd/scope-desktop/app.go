@@ -65,7 +65,7 @@ type app struct {
 	toasts    *toast.Toasts
 	updates   *update.Updater
 	downloads *downloads.Downloads
-	bridge    *devicebridge.Bridge // nil without hasDeviceBridge
+	bridge    *devicebridge.Bridge // without hasDeviceBridge only for shells
 	browsers  *browsers            // nil without hasDeviceBridge
 	instance  *desktop.Instance    // nil in tests
 	local     *local.Service
@@ -161,10 +161,10 @@ func (a *app) start(launch *update.Launch) error {
 	a.route(downloads.Commands, func(ctx context.Context, c string, args json.RawMessage) (any, error) {
 		return a.downloads.Invoke(ctx, c, args)
 	})
+	a.route(devicebridge.Commands, func(ctx context.Context, c string, args json.RawMessage) (any, error) {
+		return a.invokeBridge(ctx, c, args)
+	})
 	if hasDeviceBridge {
-		a.route(devicebridge.Commands, func(ctx context.Context, c string, args json.RawMessage) (any, error) {
-			return a.invokeBridge(ctx, c, args)
-		})
 		a.route(printerCommands, a.printers.invokeMain)
 	}
 	if hasIsolatedBrowsers {
@@ -240,17 +240,22 @@ func (a *app) start(launch *update.Launch) error {
 	a.downloads = downloads.New(downloads.Options{Link: h.DownloadLink, PlainHTTP: h.PlainHTTPFile, Emit: a.emit, Announce: a.announce,
 		Transport: &http.Transport{Proxy: http.ProxyFromEnvironment, TLSClientConfig: netx.TLSConfig(), TLSHandshakeTimeout: 10 * time.Second,
 			ResponseHeaderTimeout: 30 * time.Second, IdleConnTimeout: 30 * time.Second, ForceAttemptHTTP2: true}})
+	a.bridgeFort.app = a
+	a.bridgeFort.load()
+	bridge := devicebridge.Options{Nexus: &a.bridgeFort, Ready: a.nexus, ConfigDir: a.at.config, Emit: a.emit, ShellsOnly: !hasDeviceBridge,
+		Shells:          newShells(a.at.config, a.at.data, a.lessee),
+		Fort:            func() (string, string) { f := a.bridgeFort.get(); return f, h.Label(a.ctx, f) },
+		RefreshServices: func(context.Context) { h.RefreshServices() }, OnStatus: func(devicebridge.Status) { a.desk.Refresh() }}
 	if hasDeviceBridge {
-		a.bridgeFort.app = a
-		a.bridgeFort.load()
 		a.browsers = newBrowsers(a.ctx, a.at.data, browserbridge.Launcher{}, func(localID string) string { return a.lessee(localID) })
 		a.browsers.onChange(func() { a.request.refresh(); a.fileShare.refresh() })
 		a.browsers.tabs.chooseFiles = a.fileShare.open
 		a.browsers.tabs.editAccess = func(id string) { go a.desk.EditAccess(devicebridge.BrowserLocalID(id)) }
-		a.bridge = devicebridge.New(devicebridge.Options{Nexus: &a.bridgeFort, Serial: newSerialPorts(serialbridge.NewSystem()), Browsers: a.browsers, Ready: a.nexus, ConfigDir: a.at.config, Emit: a.emit,
-			Fort:            func() (string, string) { f := a.bridgeFort.get(); return f, h.Label(a.ctx, f) },
-			RefreshServices: func(context.Context) { h.RefreshServices() }, OnStatus: func(devicebridge.Status) { a.desk.Refresh() }})
 		a.browsers.tabs.adding = a.shareTab
+		bridge.Serial, bridge.Browsers = newSerialPorts(serialbridge.NewSystem()), a.browsers
+	}
+	a.bridge = devicebridge.New(bridge)
+	if hasDeviceBridge {
 		a.printers.init()
 	}
 	if err := a.startLocal(paths); err != nil {
@@ -343,8 +348,8 @@ func (a *app) open() error {
 
 	a.work.Go(func() { a.desk.Run(a.ctx) })
 	a.work.Go(func() { a.updates.Run(a.ctx) })
-	if a.bridge != nil {
-		a.work.Go(func() { a.bridge.Run(a.ctx) })
+	a.work.Go(func() { a.bridge.Run(a.ctx) })
+	if hasDeviceBridge {
 		a.work.Go(func() { a.printers.bridge.Run(a.ctx) })
 	}
 	if a.browsers != nil && a.instance != nil {
@@ -540,7 +545,17 @@ func (p phones) TrayStatus() desktop.BridgeStatus {
 	s := p.a.bridge.Status()
 	out := desktop.BridgeStatus{Enabled: s.Enabled}
 	for _, d := range s.Devices {
-		if d.Kind == devicebridge.SerialKind && !s.SerialEnabled || d.Kind != devicebridge.SerialKind && d.Kind != devicebridge.BrowserKind && !s.PhonesEnabled {
+		off := false
+		switch d.Kind {
+		case devicebridge.SerialKind:
+			off = !s.SerialEnabled
+		case devicebridge.ShellKind:
+			off = d.DeviceID == nil // one that isn't shared says nothing here
+		case devicebridge.BrowserKind:
+		default:
+			off = !s.PhonesEnabled
+		}
+		if off {
 			continue
 		}
 		x := desktop.Phone{LocalID: d.LocalID, Name: d.Label, Label: devicebridge.TrayPhoneLabel(d), Shared: d.DeviceID != nil,

@@ -53,9 +53,11 @@ func (a *app) startSudo() {
 // fortsChanged: the app shows another fort, one was removed, or has another name. It
 // waits for no window.
 func (a *app) fortsChanged() {
-	if a.ready.Load() && a.bridge != nil {
+	if a.ready.Load() {
 		a.unshareRemoved()
-		a.printers.unshareRemoved()
+		if hasDeviceBridge {
+			a.printers.unshareRemoved()
+		}
 	}
 	go func() {
 		if !a.ready.Load() || a.ctx.Err() != nil {
@@ -78,7 +80,7 @@ func (a *app) title() string {
 }
 
 // bridgeFort is the fort that all devices are shared with: the one that was shown when the
-// user last turned on phones or serial ports, or turned on or added a browser while nothing
+// user last turned on phones, serial ports or shells, or turned on or added a browser while nothing
 // else was shared.
 // Looking at another fort shares nothing with it.
 type bridgeFort struct {
@@ -185,8 +187,8 @@ func (a *app) shareNew(id string, lasting bool) {
 	}
 }
 
-// invokeBridge answers the page's commands about devices. Turning on phones or serial
-// ports shares with the fort that is shown, and so does a browser when nothing else is shared.
+// invokeBridge answers the page's commands about devices. Turning on phones, serial ports or
+// shells shares with the fort that is shown, and so does a browser when nothing else is shared.
 func (a *app) invokeBridge(ctx context.Context, command string, args json.RawMessage) (any, error) {
 	var in struct {
 		Enabled bool   `json:"enabled"`
@@ -197,6 +199,12 @@ func (a *app) invokeBridge(ctx context.Context, command string, args json.RawMes
 	browser := command == "set_device_sharing_enabled" && strings.HasPrefix(in.LocalID, devicebridge.BrowserLocalID("")) ||
 		command == "set_device_kind_enabled" && in.Kind == devicebridge.BrowserKind
 	others := command == "set_device_bridge_enabled" || command == "set_device_kind_enabled" && !browser
+	if on && command == "set_device_kind_enabled" && in.Kind == devicebridge.ShellKind {
+		// Else the devices would move, and no shell be on.
+		if _, err := a.bridge.ShellAccount(ctx); err != nil {
+			return nil, err
+		}
+	}
 	if on && (others || browser && !a.bridge.Shares()) {
 		if err := a.shareWithShown(); err != nil {
 			return nil, err

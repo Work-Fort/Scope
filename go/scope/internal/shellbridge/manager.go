@@ -129,12 +129,17 @@ type Manager struct {
 	sessions map[*Session]chan struct{} // closed once it is over
 	failed   map[string]bool            // by dialect: the shell didn't start
 	listed   []string
-	at       time.Time // of listed
+	at       time.Time // of listed and state, by look
+	looking  bool
 	id       string
 }
 
-// relist is how often the shells are listed: that starts a program on Windows.
-const relist = 10 * time.Second
+// relook is how often List looks for shells and at the state: that starts a program on
+// Windows, and asks the helper.
+const relook = 5 * time.Second
+
+// lookTime is for a WSL that has to start first.
+const lookTime = 20 * time.Second
 
 // NewManager has no account yet, so nothing runs. Each generation must be greater than all
 // before it. config is the folder for the computer's ID.
@@ -164,6 +169,26 @@ func (m *Manager) Refresh(ctx context.Context) State {
 	m.state = s
 	m.mu.Unlock()
 	return s
+}
+
+// State is what Refresh found last.
+func (m *Manager) State() State {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.state
+}
+
+// look finds the shells and the state.
+func (m *Manager) look(ctx context.Context) error {
+	dialects, err := m.platform.Shells(ctx)
+	m.Refresh(ctx)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err == nil {
+		m.listed = dialects
+	}
+	m.at = time.Now()
+	return err
 }
 
 // SetAccount ends every session of another account and returns once their jobs have ended.
@@ -233,25 +258,37 @@ func Label(dialect string) string {
 	return distro
 }
 
-// List is every shell of the user's own account, with what keeps it from being used.
+// List is every shell of the user's own account, with what keeps it from being used. Only
+// the first one waits: later ones have what was found last, and look again at times.
 func (m *Manager) List(ctx context.Context) ([]Shell, error) {
 	id, err := m.computerID()
 	if err != nil {
 		return nil, err
 	}
 	m.mu.Lock()
-	dialects, fresh := m.listed, !m.at.IsZero() && time.Since(m.at) < relist
+	first, again := m.at.IsZero(), !m.looking && time.Since(m.at) >= relook
+	if !first && again {
+		m.looking = true
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), lookTime)
+			defer cancel()
+			if err := m.look(ctx); err != nil {
+				m.log.Warn("the shells can't be listed", "error", err)
+			}
+			m.mu.Lock()
+			m.looking = false
+			m.mu.Unlock()
+		}()
+	}
 	m.mu.Unlock()
-	if !fresh {
-		if dialects, err = m.platform.Shells(ctx); err != nil {
+	if first {
+		if err := m.look(ctx); err != nil {
 			return nil, err
 		}
-		m.mu.Lock()
-		m.listed, m.at = dialects, time.Now()
-		m.mu.Unlock()
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	dialects := m.listed
 	out := make([]Shell, 0, len(dialects))
 	for _, d := range dialects {
 		s := Shell{Dialect: d, Serial: id + ":" + d, Label: Label(d)}

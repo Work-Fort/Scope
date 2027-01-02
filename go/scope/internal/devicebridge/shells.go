@@ -123,20 +123,30 @@ func (b *Bridge) SetShellAccount(ctx context.Context, account string) (Status, e
 	return b.set(true, func(w *switches) { w.account = account })
 }
 
-func (b *Bridge) setShellsEnabled(ctx context.Context, on bool) (Status, error) {
-	if !on {
-		return b.set(false, func(w *switches) { w.shells = false })
-	}
+// ShellAccount is the one that commands run as if shells are turned on now: the chosen one
+// and no other, or the default when none was chosen. ErrShellAccount: the user has to choose.
+func (b *Bridge) ShellAccount(ctx context.Context) (string, error) {
 	s, err := b.CheckShells(ctx)
 	if err != nil {
-		return s, err
+		return "", err
 	}
 	account := s.Shells.Account
 	if account == "" {
 		account = s.Shells.Default
 	}
 	if !slices.Contains(s.Shells.Allowed, account) {
-		return s, ErrShellAccount
+		return "", ErrShellAccount
+	}
+	return account, nil
+}
+
+func (b *Bridge) setShellsEnabled(ctx context.Context, on bool) (Status, error) {
+	if !on {
+		return b.set(false, func(w *switches) { w.shells = false })
+	}
+	account, err := b.ShellAccount(ctx)
+	if err != nil {
+		return b.Status(), err
 	}
 	return b.set(true, func(w *switches) { w.shells, w.account = true, account })
 }

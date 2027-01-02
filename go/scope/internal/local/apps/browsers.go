@@ -358,6 +358,9 @@ var (
 	}
 )
 
+// PlainEnv is env for programs that have nothing to do with this one.
+func PlainEnv(env []string) []string { return withoutAppImage(env) }
+
 // withoutAppImage returns the environment for other programs: what an AppImage
 // adds to it must not reach them.
 func withoutAppImage(env []string) []string {
