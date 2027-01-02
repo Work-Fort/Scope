@@ -5,9 +5,10 @@ package oidc
 import (
 	"cmp"
 	"context"
+	_ "embed"
 	"errors"
 	"fmt"
-	"io"
+	"html/template"
 	"net"
 	"net/http"
 	"net/url"
@@ -91,6 +92,14 @@ func (c *Client) ResourceToken(ctx context.Context, r Resource, browse func(url 
 	return t.AccessToken, nil
 }
 
+// callbackHTML is what the browser shows after the sign-in. What the token is for hasn't
+// begun then, so the page must not sound as if it were done.
+//
+//go:embed callback.html
+var callbackHTML string
+
+var callbackPage = template.Must(template.New("").Parse(callbackHTML))
+
 // awaitCallback listens at redirect for the one answer with this state. actual is redirect
 // with its port.
 func awaitCallback(redirect, state string) (actual string, answer <-chan string, stop func(), err error) {
@@ -107,7 +116,6 @@ func awaitCallback(redirect, state string) (actual string, answer <-chan string,
 	got := make(chan string, 1)
 	srv := &http.Server{ReadHeaderTimeout: 2 * time.Second, MaxHeaderBytes: 8 << 10, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
-		h.Set("Content-Type", "text/plain; charset=utf-8")
 		h.Set("Cache-Control", "no-store")
 		h.Set("Referrer-Policy", "no-referrer") // the address holds the code
 		if r.Method != http.MethodGet || r.Host != u.Host || strings.TrimRight(r.URL.Path, "/") != strings.TrimRight(u.Path, "/") ||
@@ -115,11 +123,18 @@ func awaitCallback(redirect, state string) (actual string, answer <-chan string,
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
+		back := "http://" + u.Host + r.URL.RequestURI()
 		select {
-		case got <- "http://" + u.Host + r.URL.RequestURI():
+		case got <- back:
 		default: // it was answered already
 		}
-		io.WriteString(w, "You can close this tab and return to WorkFort.")
+		h.Set("Content-Type", "text/html; charset=utf-8")
+		h.Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'")
+		page := struct{ Title, Text string }{"Sign-in complete", "You can close this tab and return to WorkFort."}
+		if _, err := ParseCallback(back, state); err != nil { // the provider refused, or the person did
+			page.Title, page.Text = "Sign-in didn't finish", "Close this tab and try again in WorkFort."
+		}
+		callbackPage.Execute(w, page)
 	})}
 	go srv.Serve(l)
 	return u.String(), got, func() {

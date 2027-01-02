@@ -8,10 +8,12 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 )
 
@@ -138,6 +140,28 @@ func TestResourceTokenOnAnyLoopbackPort(t *testing.T) {
 			if resp.StatusCode != http.StatusOK {
 				return errors.New("the answer was refused") // else it waits for another one
 			}
+			for name, want := range map[string]string{
+				"Content-Type":            "text/html; charset=utf-8",
+				"Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'",
+				"Cache-Control":           "no-store",
+				"Referrer-Policy":         "no-referrer",
+			} {
+				if got := resp.Header.Get(name); got != want {
+					t.Errorf("%s: %q", name, got)
+				}
+			}
+			text, err := io.ReadAll(resp.Body)
+			if err != nil {
+				return err
+			}
+			for _, want := range []string{"<h1>Sign-in complete</h1>", "You can close this tab and return to WorkFort.", "prefers-color-scheme: dark"} {
+				if !strings.Contains(string(text), want) {
+					t.Errorf("the page has no %q", want)
+				}
+			}
+			if strings.Contains(strings.ToLower(string(text)), "renew") {
+				t.Error("the page speaks of the renewal, which hasn't begun")
+			}
 			return nil
 		})
 		if err != nil || token != "for-the-api" || exchanged != asked {
@@ -149,5 +173,28 @@ func TestResourceTokenOnAnyLoopbackPort(t *testing.T) {
 		if _, err := New().ResourceToken(t.Context(), r, func(string) error { t.Error("the browser opened"); return nil }); err == nil {
 			t.Errorf("%s was accepted", elsewhere)
 		}
+	}
+}
+
+func TestCallbackPageOfARefusedSignIn(t *testing.T) {
+	actual, answer, stop, err := awaitCallback("http://127.0.0.1/callback", "s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	resp, err := http.Get(actual + "?error=access_denied&state=s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	text, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(text), "complete") || !strings.Contains(string(text), "Close this tab and try again in WorkFort.") {
+		t.Errorf("the page is %s", text)
+	}
+	if _, err := ParseCallback(<-answer, "s1"); err == nil {
+		t.Error("the refusal didn't arrive")
 	}
 }

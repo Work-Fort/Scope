@@ -303,7 +303,7 @@ func (r *Renewal) Next(ctx context.Context) (entry RequestID, done bool, err err
 	entry, done, err = r.next(ctx)
 	switch {
 	case err != nil:
-		e := settled(err)
+		e := r.settled(err)
 		if e.Code == codeService && errors.Is(ctx.Err(), context.Canceled) {
 			e = ErrCancelled
 		}
@@ -317,9 +317,13 @@ func (r *Renewal) Next(ctx context.Context) (entry RequestID, done bool, err err
 	return entry, done, nil
 }
 
-func settled(err error) Error {
+func (r *Renewal) settled(err error) Error {
 	var no refusal
 	if errors.As(err, &no) {
+		// With every certificate signed, the issuer may have them already.
+		if rec := r.record(); no.signIn() && rec.State == "" && !rec.signed() {
+			return Rejected("the issuer refused the sign-in, so nothing was renewed")
+		}
 		return no.known()
 	}
 	return known(err, Service("it failed"))
@@ -631,7 +635,7 @@ func (r *Renewal) followOnce(ctx context.Context) {
 		case err == nil:
 			unfinished, err := r.noteInstall(rec, s)
 			if err != nil {
-				r.set(Status(settled(err).Code), RequestID{})
+				r.set(Status(r.settled(err).Code), RequestID{})
 				if r.Installing() { // it would be the same the next time
 					r.stop()
 				}
@@ -642,7 +646,9 @@ func (r *Renewal) followOnce(ctx context.Context) {
 			if r.save(rec.lost()) == nil {
 				r.set(Status(codeStale), RequestID{})
 			}
-		case settled(err).Code != codeService: // else the issuer may be there again the next time
+		case errors.As(err, &no) && no.code == 0:
+			// Not the issuer's own words, such as a proxy's: that may be over the next time.
+		case r.settled(err).Code != codeService: // else the issuer may be there again the next time
 			r.stop()
 		}
 	}
@@ -748,7 +754,7 @@ func (x renewalSource) Fetch(id RequestID) (*Binding, error) {
 	}
 	s, err := r.status(r.ctx, rec)
 	if err != nil {
-		return nil, settled(err)
+		return nil, r.settled(err)
 	}
 	if s.GetState() != wire.RenewalPending {
 		return nil, Stale("the issuer takes no more certificates for it")
@@ -776,7 +782,7 @@ func (x renewalSource) Status(id RequestID) (RemoteOutcome, error) {
 	}
 	s, err := r.status(r.ctx, rec)
 	if err != nil {
-		return Pending, settled(err)
+		return Pending, r.settled(err)
 	}
 	switch s.GetState() {
 	case wire.RenewalStaged, wire.RenewalPartialInstall, wire.RenewalCompleted:

@@ -216,7 +216,8 @@ func (i *RenewalIssuer) readToken(token string, now uint64) (renewalToken, error
 	return renewalToken{bearer: token, operator: operator{claims.Issuer, claims.Subject}, expires: uint64(claims.Expires)}, nil
 }
 
-// refusal is the issuer's answer to a call that it refused. For 401 the code is 0.
+// refusal is the issuer's answer to a call that it refused. The code is 0 for 401, and for
+// an answer without a readable one.
 type refusal struct {
 	status int
 	code   wire.RenewalErrorCode
@@ -224,7 +225,18 @@ type refusal struct {
 
 func (r refusal) Error() string { return r.known().Error() }
 
+// signIn: it was the sign-in that was refused. A 403 with a code says more than that.
+func (r refusal) signIn() bool {
+	return r.status == http.StatusUnauthorized || r.status == http.StatusForbidden && r.code == 0
+}
+
 func (r refusal) known() Error {
+	if r.signIn() {
+		return Rejected("the issuer refused the sign-in")
+	}
+	if r.code == 0 && r.status/100 != 4 {
+		return Service("the issuer isn't available")
+	}
 	switch r.code {
 	case wire.RenewalPermissionDenied:
 		return Rejected("you may not renew these certificates")
@@ -232,7 +244,7 @@ func (r refusal) known() Error {
 		return Rejected("another renewal isn't finished yet")
 	case wire.RenewalNotFound, wire.RenewalExpired, wire.RenewalAborted, wire.RenewalSuperseded, wire.RenewalGenerationMismatch:
 		return Stale("the issuer doesn't accept this renewal any more")
-	case wire.RenewalUnavailable, 0:
+	case wire.RenewalUnavailable:
 		return Service("the issuer isn't available")
 	}
 	return Rejected("the issuer didn't accept it")
