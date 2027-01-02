@@ -82,6 +82,7 @@ object GoHost {
     fun fromGo(method: String, args: ByteArray): ByteArray = HostAnswer.of {
         when (method) {
             "auth_changed" -> HostAuth.sync(app)
+            "client_info" -> ClientInfo.read(app)
             else -> HostCommands.run(method, JSONObject(String(args, Charsets.UTF_8)))
         }
     }

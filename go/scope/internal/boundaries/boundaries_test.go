@@ -26,11 +26,11 @@ var (
 	// which joins the hardware key, its windows and the sign-in for the desktop command.
 	wiring = []string{"cmd", "internal/carenewal", "internal/native", "pkg/embed"}
 	// adapters are the providers. Only wiring imports them.
-	adapters = []string{"internal/browserbridge", "internal/discovery", "internal/notify", "internal/oidc", "internal/passport", "internal/printerbridge", "internal/proxy", "internal/serialbridge", "internal/shellbridge", "internal/store",
+	adapters = []string{"internal/browserbridge", "internal/discovery", "internal/notify", "internal/oidc", "internal/passport", "internal/presence", "internal/printerbridge", "internal/proxy", "internal/serialbridge", "internal/shellbridge", "internal/store",
 		"internal/desktop", "internal/devicebridge", "internal/downloads", "internal/hardwarekey", "internal/local", "internal/nativemessaging", "internal/providersignin", "internal/sudoapproval", "internal/sudoapprover"}
 	// parts are the desktop's adapters. They get what they need as options, so one
 	// that approves or lends can be read by itself: none knows another.
-	parts = []string{"internal/browserbridge", "internal/desktop", "internal/devicebridge", "internal/downloads", "internal/hardwarekey", "internal/local", "internal/nativemessaging", "internal/printerbridge", "internal/providersignin", "internal/serialbridge", "internal/shellbridge", "internal/sudoapproval"}
+	parts = []string{"internal/browserbridge", "internal/desktop", "internal/devicebridge", "internal/downloads", "internal/hardwarekey", "internal/local", "internal/nativemessaging", "internal/presence", "internal/printerbridge", "internal/providersignin", "internal/serialbridge", "internal/shellbridge", "internal/sudoapproval"}
 	// core must not reach an adapter or its tools, not even through another package.
 	core = []string{"internal/account", "internal/clock", "internal/domain", "internal/host", "internal/server", "internal/webview"}
 	// tools of the adapters: outgoing connections and the Proto messages.

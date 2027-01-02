@@ -17,6 +17,8 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/Work-Fort/Scope/go/scope/internal/domain"
 )
 
 func TestVersions(t *testing.T) {
@@ -167,7 +169,7 @@ func TestWhatThePageReads(t *testing.T) {
 	data, _ := json.Marshal(r.call(t, "get_app_update_state", ""))
 	want := `{"current_version":"v0.45.0","platform":"linux","latest":null,"update_available":false,"update_command":null,"dismissed":false,` +
 		`"dismissed_version":null,"checking":false,"last_checked_at":null,"last_error":null}`
-	if got := strings.Replace(string(data), `"`+platform()+`"`, `"linux"`, 1); got != want {
+	if got := strings.Replace(string(data), `"`+Platform()+`"`, `"linux"`, 1); got != want {
 		t.Errorf("%s", got)
 	}
 	data, _ = json.Marshal(r.call(t, "check_for_app_update", "").Latest)
@@ -209,6 +211,40 @@ func TestFailuresAreQuietAndKeepTheLastRelease(t *testing.T) {
 			t.Errorf("%d %.20s: %+v", c.status, c.body, s)
 		}
 	}
+}
+
+// Only a check that worked says that there is nothing newer.
+func TestCurrency(t *testing.T) {
+	dir, g := t.TempDir(), &github{status: 200, body: newer}
+	r, told := newRig(dir, g, &Launch{}), 0
+	r.o.Checked = func() { told++ }
+	want := func(what string, c domain.Currency, checked bool) {
+		t.Helper()
+		if got, at := r.Currency(); got != c || at.IsZero() == checked {
+			t.Errorf("%s: %v at %v", what, got, at)
+		}
+	}
+	want("before the first check", domain.CurrencyUnknown, false)
+	r.call(t, "check_for_app_update", "")
+	want("a newer one", domain.UpdateAvailable, true)
+	g.err = errors.New("no route")
+	r.call(t, "check_for_app_update", "")
+	want("after a check that failed", domain.CurrencyUnknown, true)
+	g.err, g.body = nil, strings.Replace(newer, "0.46.0", "0.45.0", 1)
+	r.call(t, "check_for_app_update", "")
+	want("the newest", domain.UpToDate, true)
+	if told != 3 {
+		t.Errorf("told of %d checks", told)
+	}
+	r = newRig(dir, g, &Launch{})
+	want("after a restart", domain.CurrencyUnknown, true)
+	g.body = `{"tag_name":"nightly"}`
+	r.call(t, "check_for_app_update", "")
+	want("no release", domain.CurrencyUnknown, true)
+	r.o.Version = "dev"
+	g.body = newer
+	r.call(t, "check_for_app_update", "")
+	want("a local build", domain.CurrencyUnknown, true)
 }
 
 func TestDismissWithoutARelease(t *testing.T) {

@@ -11,7 +11,7 @@ dir=$out/$name
 rm -rf "$dir"
 mkdir -p "$dir"/{bin,apparmor,share/applications,lib/systemd/user}
 (cd go/scope && go build -trimpath -buildmode=pie -tags desktop,embed_web,direct_download \
-  -ldflags "-s -w -X main.version=v$version $extension_flag" -o "$dir/bin/workfort" ./cmd/scope-desktop)
+  -ldflags "-s -w -X main.version=v$version -X main.channel=tarball $extension_flag" -o "$dir/bin/workfort" ./cmd/scope-desktop)
 bash .mise/tasks/check/go-channel "$dir/bin/workfort" direct "$version"
 
 install -m644 packaging/linux/workfort.desktop "$dir/share/applications/"

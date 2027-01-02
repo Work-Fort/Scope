@@ -6,9 +6,11 @@ import (
 	"os"
 	"slices"
 	"strings"
+
+	"github.com/Work-Fort/Scope/go/scope/internal/desktop/internal/kit"
 )
 
-const osReleaseFile = "/etc/os-release"
+const osReleaseFile = kit.OSReleaseFile
 
 // Command is what the user runs in a terminal to update WorkFort.
 type Command struct {
@@ -24,7 +26,7 @@ func linuxCommand(osRelease string, lookPath func(string) (string, error)) *Comm
 	if err != nil {
 		return nil
 	}
-	distro := parseOSRelease(string(data))
+	distro := kit.ParseOSRelease(string(data))
 	if distro["ID"] != "arch" && !slices.Contains(strings.Fields(distro["ID_LIKE"]), "arch") {
 		return nil
 	}
@@ -43,25 +45,4 @@ func linuxCommand(osRelease string, lookPath func(string) (string, error)) *Comm
 		return c
 	}
 	return nil
-}
-
-// parseOSRelease reads the assignments of os-release(5), whose values are quoted as
-// in a shell.
-func parseOSRelease(data string) map[string]string {
-	values := map[string]string{}
-	for line := range strings.Lines(data) {
-		key, value, ok := strings.Cut(strings.TrimSpace(line), "=")
-		if !ok || strings.HasPrefix(key, "#") {
-			continue
-		}
-		if n := len(value); n >= 2 && (value[0] == '"' || value[0] == '\'') && value[n-1] == value[0] {
-			quote := value[0]
-			value = value[1 : n-1]
-			if quote == '"' {
-				value = strings.NewReplacer(`\\`, `\`, `\"`, `"`, `\$`, `$`, "\\`", "`").Replace(value)
-			}
-		}
-		values[key] = strings.TrimSpace(value)
-	}
-	return values
 }

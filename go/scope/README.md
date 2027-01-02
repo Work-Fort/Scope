@@ -21,6 +21,7 @@ Rust server before it made.
 | `internal/shellbridge` | agents' commands in this computer's shells over `workfort.scope.v1`: managed jobs, and the account that they run as, with the helper of the separate one |
 | `internal/nativemessaging` | the desktop app's side of the Chrome co-pilot ([`PROTOCOL.md`](../../extensions/chrome/PROTOCOL.md)): frames, messages, shares and sessions, the relay in the process that the browser starts, and the host manifest for the browsers |
 | `internal/providersignin` | signs an agent account in to ChatGPT for Hive ([`docs/frontend/provider-sign-in.md`](../../docs/frontend/provider-sign-in.md)) |
+| `internal/presence` | tells the user's forts which version of the app runs here ([below](#which-version-runs-where)) |
 | `internal/webdist` | the built shell inside the programs, with the tag `embed_web` |
 | `internal/downloads` | files saved straight from the storage |
 | `internal/native` | where the desktop and mobile apps come in; like `cmd/`, it chooses the providers behind the ports |
@@ -97,6 +98,22 @@ the one they belong to. Email and password at the fort's own sign-in service rem
 `discovery`, `proxy`, `notify`) behind them. The desktop's parts get what they need as options from `cmd/scope-desktop`, and
 none imports another. `TestNothingGoesAroundThePorts` in `internal/boundaries` fails on an
 import that goes around a port; a new adapter or entry point has to be named there.
+
+### Which version runs where
+
+The desktop and Android apps tell each fort that the user is signed in to which version of them runs, if the fort has
+Sentinel: `POST /v1/connected-clients` (`workfort/sentinel/v1/connected_client.proto`), with the user's own login, at the
+start, after a sign-in or a check for updates, and every 30 minutes. Nothing goes anywhere else, and signing in works the same
+without Sentinel.
+
+- **What:** version, system and its version, where the app was installed from (`main.channel`, set by each package's build; on
+  Android the installer), whether there is a newer one, and when that was checked. No name of the computer or phone.
+- **Which client:** a random ID per installation, in the database (`app_client`). The page can't read or change it.
+- **Whether there is a newer one** is unknown until a check worked, and after one that failed. Unknown is never "up to date".
+  The Android app outside Google Play can't check, so there it is always unknown.
+- **It is no enrollment.** The app reads nothing out of the answer, so a fort can't ask for anything this way. Sentinel takes
+  the user and the time from the request itself.
+- After a crash the fort keeps the last report: the version that ran then, not proof of what is installed now.
 
 ### Inside another program
 

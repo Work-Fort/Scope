@@ -57,6 +57,7 @@ func (a *app) startSudo() {
 // fortsChanged: the app shows another fort, one was removed, or has another name. It
 // waits for no window.
 func (a *app) fortsChanged() {
+	a.presence.Wake()
 	if a.ready.Load() {
 		a.unshareRemoved()
 		a.bridge.CheckShellFort()

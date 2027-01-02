@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Work-Fort/Scope/go/scope/internal/domain"
 	"github.com/Work-Fort/Scope/go/scope/internal/loopback"
@@ -127,6 +128,35 @@ func TestAndroid(t *testing.T) {
 	}
 	if _, err := a.Call("anything", []byte("{}")); err == nil {
 		t.Error("an unknown method was answered")
+	}
+}
+
+// TestAndroidClient: what Kotlin says of the app. ClientInfoTest.kt has the other side.
+func TestAndroidClient(t *testing.T) {
+	answer := ""
+	a := NewAndroid(func(method string, _ []byte) ([]byte, error) {
+		if method != "client_info" {
+			t.Errorf("asked for %s", method)
+		}
+		return []byte(answer), nil
+	})
+	for text, want := range map[string]domain.Client{
+		`{"version":"0.193.2","os_version":"16","install_channel":"play-store","currency":"up_to_date","checked_at":1767340000000}`: {
+			Platform: "android", Version: "0.193.2", OSVersion: "16", Channel: "play-store", Currency: domain.UpToDate, CheckedAt: time.UnixMilli(1767340000000)},
+		`{"version":"0.193.2","os_version":"16","currency":"update_available","checked_at":1767340000000}`: {
+			Platform: "android", Version: "0.193.2", OSVersion: "16", Currency: domain.UpdateAvailable, CheckedAt: time.UnixMilli(1767340000000)},
+		`{"version":"0.193.2","os_version":"16","install_channel":"apk","currency":"unknown"}`: {
+			Platform: "android", Version: "0.193.2", OSVersion: "16", Channel: "apk"},
+	} {
+		answer = text
+		if got, err := a.client(t.Context()); err != nil || got != want {
+			t.Errorf("%s: %+v %v", text, got, err)
+		}
+	}
+	for _, answer = range []string{"", "null", "{}"} {
+		if got, err := a.client(t.Context()); err == nil {
+			t.Errorf("%q: %+v", answer, got)
+		}
 	}
 }
 

@@ -99,6 +99,25 @@ func (h *Host) NotificationAccounts(ctx context.Context) ([]NotificationAccount,
 	return out, nil
 }
 
+// SignIns are the forts that the user is signed in to, from the store alone. The value
+// says as whom and where, for comparing only.
+func (h *Host) SignIns(ctx context.Context) (map[string]string, error) {
+	all, err := h.NotificationAccounts(ctx)
+	out := map[string]string{}
+	for _, a := range all {
+		out[a.Fort] = a.Account + " " + a.Server
+	}
+	return out, err
+}
+
+// ClientID: see domain.Store.
+func (h *Host) ClientID(ctx context.Context) (string, error) { return h.db.ClientID(ctx) }
+
+// ServiceNames: see server.Server.
+func (h *Host) ServiceNames(ctx context.Context, fort string) []string {
+	return h.server.ServiceNames(ctx, fort)
+}
+
 // RenewSession replaces a Sharkfin session that fort refused: see account.Account.
 func (h *Host) RenewSession(ctx context.Context, fort, refused string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, renewLimit)

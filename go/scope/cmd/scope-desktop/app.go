@@ -37,6 +37,7 @@ import (
 	"github.com/Work-Fort/Scope/go/scope/internal/local/stack"
 	"github.com/Work-Fort/Scope/go/scope/internal/native"
 	"github.com/Work-Fort/Scope/go/scope/internal/netx"
+	"github.com/Work-Fort/Scope/go/scope/internal/presence"
 	"github.com/Work-Fort/Scope/go/scope/internal/providersignin"
 	"github.com/Work-Fort/Scope/go/scope/internal/serialbridge"
 	"github.com/Work-Fort/Scope/go/scope/internal/server"
@@ -70,6 +71,7 @@ type app struct {
 	bridge    *devicebridge.Bridge // without hasDeviceBridge only for shells
 	browsers  *browsers            // nil without hasDeviceBridge
 	instance  *desktop.Instance    // nil in tests
+	presence  *presence.Reporter
 	local     *local.Service
 	apps      *apps.Service
 	sudo      atomic.Pointer[sudoapproval.Service]
@@ -131,6 +133,7 @@ func (a *app) start(launch *update.Launch) error {
 	a.fileShare.init(a)
 	paths := stack.NewLocalPaths(a.at.config)
 
+	a.presence = presence.New(func() presence.Host { return a.host }, a.client)
 	a.toasts = toast.New(toast.Options{Emit: a.emit, ShowWindow: func() { mainWindow{a}.Show() },
 		Focused: func() bool { return mainWindow{a}.Focused() },
 		Attention: func(on bool) {
@@ -154,7 +157,7 @@ func (a *app) start(launch *update.Launch) error {
 		OpenSudo:    func() { a.sudo.Load().Open() },
 	})
 	a.updates = update.New(update.Options{ConfigDir: a.at.config, Version: version, Launch: launch, Emit: a.emit,
-		UpdateEntry: a.desk.SetUpdate, RestartEntry: a.desk.SetRestart,
+		Checked: a.presence.Wake, UpdateEntry: a.desk.SetUpdate, RestartEntry: a.desk.SetRestart,
 		Visible: func() bool { return mainWindow{a}.Visible() }, Quit: a.quit})
 
 	a.route([]string{"get_host_time_zone"}, func(context.Context, string, json.RawMessage) (any, error) { return clock.ReadZone(), nil })
@@ -364,6 +367,7 @@ func (a *app) open() error {
 
 	a.work.Go(func() { a.desk.Run(a.ctx) })
 	a.work.Go(func() { a.updates.Run(a.ctx) })
+	a.work.Go(func() { a.presence.Run(a.ctx) })
 	a.work.Go(func() { a.bridge.Run(a.ctx) })
 	if hasDeviceBridge {
 		a.work.Go(func() { a.printers.bridge.Run(a.ctx) })
@@ -414,6 +418,13 @@ func (a *app) trace(why string) {
 	if err := desktop.TraceCrash(a.at.logs, why); err != nil {
 		slog.Warn("no trace in the log of crashes", "error", err)
 	}
+}
+
+// client is this program, as the user's forts hear of it.
+func (a *app) client(context.Context) (domain.Client, error) {
+	c := domain.Client{Platform: update.Platform(), Version: version, OSVersion: desktop.OSVersion(), Channel: channel}
+	c.Currency, c.CheckedAt = a.updates.Currency()
+	return c, nil
 }
 
 // moved keeps the size to go back to while the window is maximized.

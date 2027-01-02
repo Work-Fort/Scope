@@ -22,6 +22,12 @@ data class StoreUpdateState(
         .put("error", error)
 }
 
+/**
+ * Whether this is the newest version. [UNKNOWN] is never the same as up to date:
+ * [StoreUpdateState.available] is false for both.
+ */
+enum class StoreCurrency { UNKNOWN, UP_TO_DATE, UPDATE_AVAILABLE }
+
 /** What `StoreUpdate` decides, without Google's library. */
 object StoreUpdateRules {
     enum class Step { RESTART, FLEXIBLE, IMMEDIATE, LISTING }

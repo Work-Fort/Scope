@@ -82,6 +82,11 @@ type Store interface {
 	// UpdateShellPreferences stores all changes or none; nil deletes a key.
 	UpdateShellPreferences(ctx context.Context, changes map[string]*string) error
 
+	// ClientID is the random name of this installation of an app, for the user's forts:
+	// 22 characters of base64url, made at the first call. It says nothing about the
+	// hardware, and isn't among the preferences, which the page can read and change.
+	ClientID(ctx context.Context) (string, error)
+
 	// OIDCSession returns nil when the fort has none.
 	OIDCSession(ctx context.Context, fort string) (*OIDCSession, error)
 	// OIDCSessions are those of all forts, also the signed-out ones, by fort name.
