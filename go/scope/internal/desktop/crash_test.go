@@ -23,6 +23,24 @@ type crashWindow struct{ title string }
 //go:noinline
 func (w *crashWindow) show() string { return w.title }
 
+// showOnLargeStack calls show with plenty of stack left. Windows puts the
+// exception of a nil pointer on the goroutine's stack before Go handles it. On a
+// new goroutine's 2 KiB it can end below the stack, and Go then stops with
+// "exception dispatched below goroutine stack bottom" instead of the panic.
+// The 32 KiB frame makes Go grow the stack to 64 KiB, and keeps it from
+// shrinking before the crash.
+//
+//go:noinline
+func showOnLargeStack(w *crashWindow) string {
+	var room [32 << 10]byte
+	for i := range room {
+		room[i] = byte(i)
+	}
+	title := w.show()
+	runtime.KeepAlive(&room)
+	return title
+}
+
 //go:noinline
 func bystander(ready chan<- struct{}) {
 	close(ready)
@@ -43,7 +61,7 @@ func TestCrashingChild(t *testing.T) {
 	<-ready
 	go func() {
 		var w *crashWindow
-		fmt.Println(w.show())
+		fmt.Println(showOnLargeStack(w))
 	}()
 	select {}
 }
