@@ -93,6 +93,15 @@ func TestShellMainInvokeCannotEnableOrRetarget(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// gone waits until the bridge lists no shell any more. It does that on its own some time
+	// after shells go off, and with the shell go its recipients: a change that the page didn't make.
+	gone := func() {
+		t.Helper()
+		a.bridge.Rescan()
+		eventually(t, "no shells", func() bool {
+			return !slices.ContainsFunc(status().Devices, func(d devicebridge.DeviceStatus) bool { return d.Kind == devicebridge.ShellKind })
+		})
+	}
 	shells := func(s devicebridge.Status) (on bool, who []devicebridge.Recipient) {
 		for _, d := range s.Devices {
 			if d.LocalID == localID {
@@ -167,6 +176,7 @@ func TestShellMainInvokeCannotEnableOrRetarget(t *testing.T) {
 	if _, err := a.answer(ctx, "set_device_kind_enabled", json.RawMessage(`{"kind":"shell","enabled":false}`)); err != nil {
 		t.Fatal(err)
 	}
+	gone()
 	cant("shells are off")
 	if _, err := a.askAccess(localID); err == nil {
 		t.Error("a shell can be turned on by itself")
@@ -187,6 +197,7 @@ func TestShellMainInvokeCannotEnableOrRetarget(t *testing.T) {
 			t.Fatal("the devices didn't move")
 		}
 		off("the devices moved")
+		gone()
 		cant("the devices moved")
 	}
 
