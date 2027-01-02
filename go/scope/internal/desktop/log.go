@@ -81,21 +81,29 @@ func (l *Log) Write(p []byte) (int, error) {
 func (l *Log) rotate() error {
 	l.file.Close()
 	l.file = nil
-	name := filepath.Join(l.dir, logStem+"_"+time.Now().Format("2006-01-02_15-04-05"))
+	// A file that can't move is written on: better too long than lost.
+	moveAside(l.dir, logStem, time.Now())
+	return l.open()
+}
+
+// moveAside names the log of stem after the time at, and keeps keepLogs of those.
+func moveAside(dir, stem string, at time.Time) (string, error) {
+	name := filepath.Join(dir, stem+"_"+at.Format("2006-01-02_15-04-05"))
 	to := name + ".log"
 	for i := 1; exists(to); i++ {
 		to = fmt.Sprintf("%s-%d.log", name, i)
 	}
-	// A file that can't move is written on: better too long than lost.
-	os.Rename(l.Path(), to)
-	if old, err := filepath.Glob(filepath.Join(l.dir, logStem+"_*.log")); err == nil {
+	if err := os.Rename(filepath.Join(dir, stem+".log"), to); err != nil {
+		return "", err
+	}
+	if old, err := filepath.Glob(filepath.Join(dir, stem+"_*.log")); err == nil {
 		slices.Sort(old) // by time
 		for len(old) > keepLogs {
 			os.Remove(old[0])
 			old = old[1:]
 		}
 	}
-	return l.open()
+	return to, nil
 }
 
 func exists(path string) bool {

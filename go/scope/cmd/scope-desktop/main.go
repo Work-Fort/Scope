@@ -130,6 +130,12 @@ func run(folder string, at places, launch *update.Launch) error {
 		slog.SetDefault(l.Logger())
 		a.logFile = l.Path()
 	}
+	// Only the WorkFort that runs: a second start must not move its file.
+	if last, err := desktop.LogCrashes(at.logs, version); err != nil {
+		slog.Warn("a crash may leave no trace", "error", err)
+	} else if last != nil {
+		slog.Error("WorkFort crashed the last time", "at", last.Time, "trace", last.Path)
+	}
 	registerExtension()
 	if err := a.start(launch); err != nil {
 		instance.Close()
