@@ -346,6 +346,8 @@ automated tests.
 - [ ] **Protected transport:** the Play build offers no **Continue over HTTP** and sends
       nothing over plain HTTP, as the [User Data policy](https://support.google.com/googleplay/android-developer/answer/10144311)
       requires. Other builds still let people choose HTTP for a self-hosted fort.
+      **Not done as of v0.199.0:** `workfortStore=play` changes nothing here, so Play builds offer
+      **Continue over HTTP** like all others, and `network_security_config.xml` allows plain HTTP.
 - [ ] **Push on a real phone:** with two forts signed in, a message at each wakes the app and shows the
       right fort's notification. After signing out of one, only the other's still arrive.
 - [ ] **No lasting notification:** with a fort whose Sharkfin and Flow use the relay, there is no connection

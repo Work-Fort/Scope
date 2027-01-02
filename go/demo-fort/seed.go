@@ -158,7 +158,8 @@ func usage(now time.Time) map[string]any {
 				"window": w.id, "percent": w.used, "resets_at": now.Add(w.resets).UnixMilli()})
 		}
 	}
-	return map[string]any{"machine": "studio-computer", "messages": messages, "readings": readings}
+	// Supply Depot takes readings only under the name of whoever sends them.
+	return map[string]any{"machine": owner.sub(), "messages": messages, "readings": readings}
 }
 
 func (f *fort) seed(ctx context.Context, now time.Time) error {

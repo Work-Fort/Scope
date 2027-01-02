@@ -38,6 +38,9 @@ none of this computer's files, settings or keys.
 - `-reset` makes the data anew. Do it right before capturing: messages carry the time at which they were made, and the
   quota numbers end at that time.
 
+The pictures should show the services as they are now: before a new set, move the releases and digests in
+`go/demo-fort/main.go` to the current ones.
+
 To change what is shown, edit `go/demo-fort/seed.go`. Keep it invented: `mise run test-demo-fort` looks for real names,
 addresses and IDs.
 
@@ -70,10 +73,10 @@ adb shell am broadcast -a com.android.systemui.demo -e command exit    # afterwa
 | Picture | Where |
 |---|---|
 | People and agents in one chat, with a question to answer | Chat, `#website` |
-| Work waiting for an approval | Flow, Action Queue |
-| The board | Flow, Boards, "Website and catalog" |
-| What is left in each AI account | Quotas |
-| The team's agents | Hive, Agents |
+| Work waiting for an approval | Workflows, Action Queue, and "Publish the new product page" in it |
+| The board | Workflows, Boards, "Website and catalog" |
+| What is left in each AI account | AI Usage |
+| The team's agents | Teams, Agents |
 
 Look at every picture before it is used: no password suggestions, other apps' notifications or other accounts.
 
