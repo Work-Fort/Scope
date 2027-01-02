@@ -1,10 +1,10 @@
-# Scope Device Bridge (USB phones, serial ports and browsers for cluster VMs, phones for local containers)
+# Scope Device Bridge (USB phones, serial ports, browsers and shells for cluster VMs, phones for local containers)
 
 Scope Desktop forwards USB-attached Android phones (ADB) to the fort, so a VM
 or job in the cluster, or a container of a single-host WorkFort, can use the
 phone as if it were plugged in locally. The host needs no `adb` install and no
 libusb: the USB side is `go/scope/internal/devicebridge`. On macOS the
-bridge is not in the app: its USB side isn't written, and only the build tag
+app shares [shells](#shells) only: the USB side isn't written, and only the build tag
 `macos_device_bridge` includes the rest.
 
 ## How it works
@@ -201,6 +201,57 @@ workfort -install-browser-host <extension ID>
 workfort -uninstall-browser-host
 ```
 
+## Shells
+
+An agent that the user allows can run commands in a shell of this computer: `This computer` on
+Linux and macOS, and PowerShell and each WSL distribution on Windows. `go/scope/internal/shellbridge`
+has the computer's side and `go/scope/cmd/scope-shell` the agent's. They speak `workfort.scope.v1`
+over the same outbound WebSocket as every other device; nothing listens on the computer's network.
+
+**This is not a sandbox.** A command can do everything that its account can. Ending its use stops
+it, and undoes nothing that it has done. A program that leaves its job on purpose (a daemon, a
+scheduled task) can go on running.
+
+### Whom commands run as
+
+The user chooses the account in Settings > Sharing > Shells. It is stored as `shell_account`. The
+fort never hears of it and can't ask for another one.
+
+| `shell_account` | Commands run as | Allowed when |
+|---|---|---|
+| `separate` | `workfort-shell`, an account without admin rights that can't approve sudo | its helper answers, and the app has verified the account |
+| `own_unless_approver` | the user | the user certainly can't approve sudo requests here. "Unknown" counts as "can" |
+| `own` | the user | always. The app never chooses it by itself |
+
+- The app checks this when the user saves, when shells go on, and again before every command. When
+  the chosen account isn't allowed anymore, commands are refused. No other account takes its place.
+- Another account ends the use of every shell, and its commands, before the next command runs.
+- Removing the fort that shells are shared with forgets the account as well.
+
+The separate account needs a helper, which an admin installs once with the command that Settings
+shows (`shell-helper install`; `shell-helper uninstall` removes it). It is a system service that
+runs as `workfort-shell`, and talks only to the user who installed it, over a local socket (a named pipe on
+Windows). Both sides verify the other's account. On Linux it needs systemd.
+
+### Commands
+
+- A command has no terminal and no input. Its output is streamed, and it ends with an exit code or a
+  typed error.
+- Each one is a job that ends as a whole: when the agent cancels it or goes away, at its timeout,
+  with the lease, and when the user disconnects it, turns it off or changes the account. That is a session and
+  process group on Linux and macOS, a Job Object on Windows, and a process group inside the distribution
+  for WSL, which needs `setsid` there. WSL itself is never shut down.
+- A new WSL distribution is off until the user turns it on. One that is removed and made again under the same
+  name keeps its switch.
+- The app's log has who used which shell, from when to when, and why that ended. It never has a command or its output.
+
+### In the VM or job
+
+`scope-shell exec -- uname -a` runs a command, and `scope-shell info` says which kind of shell it is. See
+`scope-shell --help`. It reads the list of leases again for every command. Without a shell it exits
+with `3`; with several it lists them and exits with `2`, until `--endpoint` names one. Releases have it as
+`scope-shell-linux-<amd64|arm64>.tar.xz`.
+
 ## Who can use a device
 
 The person who shares a device decides who may use it, without any Nexus
@@ -258,12 +309,12 @@ own.
 Nothing is shared until the user turns it on (`switches.go`). There are two kinds of
 switches, and none changes who may use a device:
 
-- **Share phones with the Fort**, **Share serial ports with the Fort** and **Share browsers and
-  tabs with the Fort** in Settings > Sharing are off at first. While one is off, nobody looks for devices of that
+- **Share phones with the Fort**, **Share serial ports with the Fort**, **Share browsers and
+  tabs with the Fort** and **Share shells with the Fort** in Settings > Sharing are off at first. While one is off, nobody looks for devices of that
   kind; turning it off cuts their streams and takes them out of the list that Nexus has,
   which ends their leases. Without phones the local listener stops too. Turning one on
   lists what is attached in Settings, and shares nothing by itself.
-- **The switch on a device's row** shares that phone, port or browser. It is off for each
+- **The switch on a device's row** shares that phone, port, browser or shell. It is off for each
   device that is new, and is remembered while the switch of its kind is off or the
   device isn't there.
 
@@ -286,7 +337,8 @@ The choices are in `device-bridge.json` in the app config directory:
 | Key | Meaning |
 |---|---|
 | `version` | `2`. With a file of another version everything is off: before, what the user never chose was on |
-| `phones_enabled`, `serial_enabled`, `browsers_enabled` | The switch of each kind |
+| `phones_enabled`, `serial_enabled`, `browsers_enabled`, `shells_enabled` | The switch of each kind |
+| `shell_account` | [Whom commands run as](#whom-commands-run-as) |
 | `enabled_devices` | The `local_id` of each device that is on. A port without an ID of its own and a shared tab (`session_only`) aren't saved, and are on until Scope quits |
 | `enabled` | The only switch of the first versions, always off so that they share nothing |
 
@@ -299,7 +351,7 @@ fort that is shown as well. Removing the fort turns off every switch, those of t
 too, and the fort is `default` again.
 
 Commands: `get_device_bridge_status`, `set_device_kind_enabled` (`kind`: `adb`,
-`serial` or `browser`), `set_device_sharing_enabled` (`localId`), `set_device_bridge_enabled`
+`serial`, `browser` or `shell`), `set_device_sharing_enabled` (`localId`), `check_shell_account`, `set_shell_account` (`account`), `set_device_bridge_enabled`
 (phones and serial ports); event: `workfort://device-bridge-status`.
 
 ## When a phone can't be used

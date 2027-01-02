@@ -265,7 +265,7 @@ export interface BrowserAccess {
   expires_at?: string;
 }
 
-/** A phone (`adb`), serial port (`serial`) or browser (`browser`) that the desktop device bridge sees. */
+/** A phone (`adb`), serial port (`serial`), browser (`browser`) or shell (`shell`) that the desktop device bridge sees. */
 export interface DeviceBridgeDevice {
   local_id: string;
   kind: string;
@@ -281,6 +281,11 @@ export interface DeviceBridgeDevice {
   page_title?: string;
   /** The website of that page, if it has one. */
   page_origin?: string;
+  /**
+   * Why a shell can't be used: the account of all shells doesn't work, this shell doesn't
+   * exist for that account, or it did not start the last time.
+   */
+  problem?: 'not_available' | 'not_with_account' | 'no_start';
   /** Nexus device id (`rdev_...`) once registered. */
   device_id: string | null;
   lease: DeviceBridgeLease | null;
@@ -300,6 +305,28 @@ export type DeviceBridgeConnection =
   | 'connected'
   | 'offline';
 
+/**
+ * Whom agents' commands run as: an account of its own, the user's while that can't approve
+ * sudo, or the user's always.
+ */
+export type ShellAccount = 'separate' | 'own_unless_approver' | 'own';
+
+/** What the user can choose from, for all shells of this computer. */
+export interface ShellState {
+  /** The chosen one. */
+  account: ShellAccount | '';
+  /** Used when the user turns shells on without having chosen. `''`: they have to choose. */
+  default: ShellAccount | '';
+  /** Those that can be chosen now. */
+  allowed: ShellAccount[];
+  separate: 'ready' | 'not_set_up' | 'not_answering' | 'unsafe';
+  /** Whether the user's own account can approve sudo. */
+  approver: 'yes' | 'no' | 'unknown';
+  /** Sets up the separate account. */
+  install_command: string;
+  windows: boolean;
+}
+
 /** Desktop device bridge status (`get_device_bridge_status`). */
 export interface DeviceBridgeStatus {
   /** Phones or serial ports are on. */
@@ -308,6 +335,11 @@ export interface DeviceBridgeStatus {
   serial_enabled: boolean;
   /** Turning on or making a browser turns this on. */
   browsers_enabled: boolean;
+  shells_enabled?: boolean;
+  /** Absent where the app can't share shells. */
+  shells?: ShellState;
+  /** On this system the app shares nothing else. */
+  shells_only?: boolean;
   connection: DeviceBridgeConnection;
   error: string | null;
   devices: DeviceBridgeDevice[];
@@ -333,10 +365,16 @@ export async function getDeviceBridgeStatus(): Promise<DeviceBridgeStatus | null
  * Turns a kind of devices on or off, at once; resolves to the new status. On shares only
  * the devices whose own switch is on.
  */
-export const setDeviceKindEnabled = (kind: 'adb' | 'serial' | 'browser', enabled: boolean): Promise<DeviceBridgeStatus> =>
+export const setDeviceKindEnabled = (kind: 'adb' | 'serial' | 'browser' | 'shell', enabled: boolean): Promise<DeviceBridgeStatus> =>
   invokeHost('set_device_kind_enabled', { kind, enabled });
 
-/** Turns one phone, serial port or browser on or off, at once. Who may use it stays as it is. */
+/** Looks again at what the user can choose from. */
+export const checkShellAccount = (): Promise<DeviceBridgeStatus> => invokeHost('check_shell_account');
+
+/** Ends all commands that run in shells, if the account is another one. Rejects for one that isn't allowed now. */
+export const setShellAccount = (account: ShellAccount): Promise<DeviceBridgeStatus> => invokeHost('set_shell_account', { account });
+
+/** Turns one phone, serial port, browser or shell on or off, at once. Who may use it stays as it is. */
 export const setDeviceSharingEnabled = (localId: string, enabled: boolean): Promise<DeviceBridgeStatus> =>
   invokeHost('set_device_sharing_enabled', { localId, enabled });
 

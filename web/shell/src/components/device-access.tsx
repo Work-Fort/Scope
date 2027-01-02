@@ -6,7 +6,7 @@ import { Banner, Button, Search } from '../access/parts';
 import {
   changeGrants, granteeInfo, granteeKey, loadAgentGrantees, loadGrants, loadTeamGrantees, type Grantee, type GranteeInfo,
 } from '../lib/device-grants';
-import { filterBy, findTargets, isBrowser, isSerial, isTab, nameOf, nounOf } from '../lib/lending';
+import { filterBy, findTargets, isBrowser, isSerial, isShell, isTab, nameOf, nounOf } from '../lib/lending';
 import type { DeviceBridgeDevice } from '../lib/mobile';
 import { voidOn } from '../lib/void-events';
 import { addToast } from '../stores/toasts';
@@ -26,6 +26,7 @@ export const reason = (e: unknown): string => (typeof e === 'string' ? e : e ins
 /** How long those who are allowed may use the device. */
 export function accessTerm(d: DeviceBridgeDevice): string {
   const noun = nounOf(d);
+  if (isShell(d)) return 'They can use this shell whenever you share it, until you remove them.';
   if (d.session_only) return `They can use the ${noun} until you stop sharing it.`;
   const when = isSerial(d) ? 'connect and share it' : isBrowser(d) && !isTab(d) ? 'share it' : 'plug it in and share it';
   return `They can use the ${noun} whenever you ${when}, until you remove them.`;

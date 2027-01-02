@@ -16,6 +16,7 @@ export const NEXUS = `/forts/${BRIDGE_FORT}/api/nexus/v1`;
 
 export const isSerial = (d: Pick<DeviceBridgeDevice, 'kind'>): boolean => d.kind === 'serial';
 export const isBrowser = (d: Pick<DeviceBridgeDevice, 'kind'>): boolean => d.kind === 'browser';
+export const isShell = (d: Pick<DeviceBridgeDevice, 'kind'>): boolean => d.kind === 'shell';
 /** A tab of the user's own browser, and not a browser for agents. */
 export const isTab = (d: Pick<DeviceBridgeDevice, 'kind' | 'session_only'>): boolean => isBrowser(d) && !!d.session_only;
 /** Its name in a list. The title and website of its page tell a shared tab from the others. */
@@ -23,7 +24,7 @@ export const nameOf = (d: Pick<DeviceBridgeDevice, 'label' | 'page_title' | 'pag
   (d.page_title ? [d.page_title, d.page_origin && websiteLabel(d.page_origin)].filter(Boolean).join(', ') : d.label);
 /** What the user calls the device. */
 export const nounOf = (d: Pick<DeviceBridgeDevice, 'kind' | 'session_only'>): string =>
-  (isSerial(d) ? 'serial port' : isTab(d) ? 'tab' : isBrowser(d) ? 'browser' : 'phone');
+  (isShell(d) ? 'shell' : isSerial(d) ? 'serial port' : isTab(d) ? 'tab' : isBrowser(d) ? 'browser' : 'phone');
 /** Containers on this computer reach a phone that is shared with them, and nothing else, at `local_listen`. */
 export const sharesLocally = (d: DeviceBridgeDevice, localListen: string | null | undefined): boolean =>
   !!localListen && d.kind === 'adb' && hostHas('lend_device_locally');
@@ -189,8 +190,11 @@ export function findTargets<T extends Findable>(all: T[], query: string): T[] {
 export const inUse = (d: DeviceBridgeDevice): boolean => d.enabled && (!!d.lease || d.streaming);
 /** Who has a device now, under its name. */
 export function phoneCaption(d: DeviceBridgeDevice): string {
-  if (!d.enabled) return 'Not shared';
+  if (d.problem === 'not_with_account') return 'Not available with the separate account';
+  const wsl = isShell(d) && d.local_id.startsWith('shell:wsl:') ? ' · WSL' : '';
+  if (!d.enabled) return `Not shared${wsl}`;
   const holder = d.lease ? holderName(d.lease) : '';
   if (inUse(d)) return `In use${holder ? ` by ${holder}` : ''}`;
-  return d.device_id ? 'Ready' : 'Not shared';
+  if (d.problem === 'not_available') return 'Not available';
+  return (d.device_id ? 'Ready' : 'Not shared') + wsl;
 }

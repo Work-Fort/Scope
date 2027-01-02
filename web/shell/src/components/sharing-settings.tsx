@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 /**
- * Settings > Sharing (desktop only): the phones, serial ports, browsers and tabs of this
- * computer that agents may use, and the 3D printers on its network (`sharing-printers.tsx`). Each kind has a switch for all of it and a list; each device
+ * Settings > Sharing (desktop only): the phones, serial ports, browsers, tabs and shells of this
+ * computer that agents may use (`sharing-shells.tsx` has the account of the shells), and the 3D
+ * printers on its network (`sharing-printers.tsx`). Each kind has a switch for all of it and a list; each device
  * has who is using it, who can use it, and a switch of its own. In a narrow window these
  * are three pages, one behind the other.
  */
@@ -11,7 +12,7 @@ import { Banner, Button, MenuAction, MoreActions, Search } from '../access/parts
 import { websites } from '../lib/browser-summary';
 import { grantsSummary, knowsGrantee, learnNames, loadGrants, type Grantee } from '../lib/device-grants';
 import {
-  filterBy, holderName, inUse, isBrowser, isSerial, isTab, knowsHolder, loadAgents, nameOf, phoneCaption, sharesLocally,
+  filterBy, holderName, inUse, isBrowser, isSerial, isShell, isTab, knowsHolder, loadAgents, nameOf, phoneCaption, sharesLocally,
 } from '../lib/lending';
 import {
   DEVICE_BRIDGE_REQUEST_EVENT,
@@ -43,24 +44,29 @@ import { DeviceAccessDialog, reason, type Loaded } from './device-access';
 import SettingsGroup from './settings-group';
 import { Chevron, Icon } from './sharing-icon';
 import { createPrinters, printerActions, PrinterIcon, PrinterList, PrinterPage, printersState, PRINTERS_TITLE } from './sharing-printers';
+import { ACCOUNT_TITLE, createShells } from './sharing-shells';
 
-/** The macOS app has no bridge yet, and doesn't offer its commands. */
 export const canShare = (): boolean => isDesktopApp() && hostHas('get_device_bridge_status');
 
-type Kind = 'adb' | 'serial' | 'browser';
+type Kind = 'adb' | 'serial' | 'browser' | 'shell';
+/** Those above the printers; the shells are below. */
 const KINDS: Kind[] = ['adb', 'serial', 'browser'];
+const ALL_KINDS: Kind[] = [...KINDS, 'shell'];
 const KIND: Record<Kind, { title: string; what: string }> = {
   adb: { title: 'Phones', what: 'phones' },
   serial: { title: 'Serial ports', what: 'serial ports' },
   browser: { title: 'Browsers and tabs', what: 'browsers and tabs' },
+  shell: { title: 'Shells', what: 'shells' },
 };
 const shareKind = (kind: Kind) => `Share ${KIND[kind].what} with the Fort`;
-const kindOn = (s: DeviceBridgeStatus, kind: Kind) => (kind === 'adb' ? s.phones_enabled : kind === 'serial' ? s.serial_enabled : s.browsers_enabled);
-const isKind = (d: DeviceBridgeDevice, kind: Kind) => (isBrowser(d) ? 'browser' : isSerial(d) ? 'serial' : 'adb') === kind;
+const SWITCH = { adb: 'phones_enabled', serial: 'serial_enabled', browser: 'browsers_enabled', shell: 'shells_enabled' } as const;
+const kindOn = (s: DeviceBridgeStatus, kind: Kind) => !!s[SWITCH[kind]];
+const isKind = (d: DeviceBridgeDevice, kind: Kind) => (isShell(d) ? 'shell' : isBrowser(d) ? 'browser' : isSerial(d) ? 'serial' : 'adb') === kind;
 
 /** Caption under the switch of a kind of devices: what the bridge is doing with them right now. */
 export function deviceBridgeCaption(s: DeviceBridgeStatus, kind: Kind = 'adb'): string {
   const { what } = KIND[kind];
+  if (kind === 'shell' && (!kindOn(s, kind) || s.connection === 'connected' || s.connection === 'disabled')) return 'Agents can run commands on this computer.';
   if (!kindOn(s, kind)) return "Agents can use them in the Fort's VMs and jobs.";
   const local = kind === 'adb' && s.local_listen ? ` Local containers: adb connect ${s.local_listen}.` : '';
   const other = s.fort_name ? ` (${s.fort_name})` : '';
@@ -84,17 +90,19 @@ const ICON: Record<Kind, () => JSX.Element> = {
   adb: () => <><rect x="7" y="2.5" width="10" height="19" rx="2" /><path d="M11 18h2" /></>,
   serial: () => <path d="M9 2.5v5M15 2.5v5M6 7.5h12v4a6 6 0 0 1-12 0zM12 17.5v4" />,
   browser: () => <><rect x="2.5" y="4" width="19" height="16" rx="2" /><path d="M2.5 9h19M6 6.5h.01" /></>,
+  shell: () => <path d="m5 7 5 5-5 5M12 19h7" />,
 };
 
 /** A list of devices. Those of a browser kind have two. */
-type ListKind = 'adb' | 'serial' | 'tab' | 'browser';
+type ListKind = 'adb' | 'serial' | 'tab' | 'browser' | 'shell';
 const LIST: Record<ListKind, { many: string; none: string }> = {
   adb: { many: 'phones', none: 'No phones. Connect one with a USB cable.' },
   serial: { many: 'serial ports', none: 'No serial ports. Connect a device to your computer.' },
   tab: { many: 'tabs', none: 'No shared tabs. Share a tab from the WorkFort Browser Co-Pilot extension in Chrome.' },
   browser: { many: 'browsers', none: 'No browsers. Choose New browser to open one.' },
+  shell: { many: 'shells', none: 'No shells.' },
 };
-const listOf = (d: DeviceBridgeDevice): ListKind => (isBrowser(d) ? (isTab(d) ? 'tab' : 'browser') : isSerial(d) ? 'serial' : 'adb');
+const listOf = (d: DeviceBridgeDevice): ListKind => (isShell(d) ? 'shell' : isBrowser(d) ? (isTab(d) ? 'tab' : 'browser') : isSerial(d) ? 'serial' : 'adb');
 
 /** What a narrow window shows in place of the tabs of Settings. */
 export interface SharingPage {
@@ -127,7 +135,9 @@ const SharingSettings: Component<{
   const [opening, setOpening] = createSignal(0);
 
   const printers = createPrinters();
-  const [kind, setKind] = createSignal<Kind | 'printer'>('adb');
+  const [chosenKind, setKind] = createSignal<Kind | 'printer' | null>(null);
+  const kinds = () => (status()?.shells_only ? [] : KINDS);
+  const kind = (): Kind | 'printer' => chosenKind() ?? (status()?.shells_only ? 'shell' : 'adb');
   const [list, setList] = createSignal<'tab' | 'browser'>('tab');
   /** In a narrow window: the kind is a page of its own, or a device of it is. */
   const [inside, setInside] = createSignal(false);
@@ -158,7 +168,7 @@ const SharingSettings: Component<{
   });
   const ofKind = (k: Kind) => sorted().filter((d) => isKind(d, k));
   const ofList = (l: ListKind) => sorted().filter((d) => listOf(d) === l);
-  const isOn = (d: DeviceBridgeDevice) => !!status() && d.enabled && KINDS.some((k) => isKind(d, k) && kindOn(status()!, k));
+  const isOn = (d: DeviceBridgeDevice) => !!status() && d.enabled && ALL_KINDS.some((k) => isKind(d, k) && kindOn(status()!, k));
 
   // Nexus names the owner of the VM that has a device; Hive knows the agent.
   // Once per lease, and only while somebody looks.
@@ -244,6 +254,7 @@ const SharingSettings: Component<{
     setWanted(null);
     setInside(false);
     setPage(null);
+    shells.close();
   });
   createEffect(() => [props.open, props.request] as const, ([open, request]) => {
     if (!open || !request) return;
@@ -319,8 +330,10 @@ const SharingSettings: Component<{
       addToast('error', 'Could not change the device bridge');
     }
   }
-  const SWITCH = { adb: 'phones_enabled', serial: 'serial_enabled', browser: 'browsers_enabled' } as const;
   const changeKind = (k: Kind, on: boolean) => change((s) => ({ ...s, [SWITCH[k]]: on }), () => setDeviceKindEnabled(k, on));
+  const shells = createShells({
+    state: () => status()?.shells, narrow, setStatus, turn: (on) => changeKind('shell', on),
+  });
   const changeDevice = (id: string, on: boolean) =>
     change(
       (s) => ({ ...s, devices: s.devices.map((d) => (d.local_id === id ? { ...d, enabled: on } : d)) }),
@@ -363,10 +376,13 @@ const SharingSettings: Component<{
 
   // --- What is on the screen ---
 
+  /** What the app says about a shell is for agents: the user gets one of a few sentences. */
+  const errorOf = (d: DeviceBridgeDevice): string | null =>
+    (!isShell(d) ? d.last_error : !d.enabled ? null : d.problem === 'no_start' ? 'Could not start' : d.last_error && !d.problem ? 'Not available' : null);
   /** Who is using a device, with a dot while someone is. */
   const State: Component<{ device: DeviceBridgeDevice }> = (p) => (
     // A device with an error isn't ready.
-    <Show when={!p.device.last_error || inUse(p.device)}>
+    <Show when={!errorOf(p.device) || inUse(p.device)}>
       <span data-void-type="caption" class="sharing__state" data-device-state>
         <Show when={inUse(p.device)}><void-status-dot status="online" /></Show>
         {(named(), phoneCaption(p.device))}
@@ -375,18 +391,18 @@ const SharingSettings: Component<{
   );
   /** `short`: for a list with little room, whose device has a page with all of it. */
   const LastError: Component<{ device: DeviceBridgeDevice; short?: boolean }> = (p) => (
-    <Show when={p.device.last_error}>
+    <Show when={errorOf(p.device)}>
       {(error) => (
         <span data-void-type="caption" class="sharing__error" data-device-error={p.device.local_id}>
-          {!p.short ? error() : p.device.busy ? 'Used by another program' : 'Not available'}
+          {!p.short || isShell(p.device) ? error() : p.device.busy ? 'Used by another program' : 'Not available'}
         </span>
       )}
     </Show>
   );
   const KindSwitch: Component<{ kind: Kind }> = (p) => (
     <void-switch
-      size="sm" aria-label={shareKind(p.kind)} data-share-kind={p.kind} prop:checked={kindOn(status()!, p.kind)}
-      ref={voidOn('void-switch', 'void-change', (e) => void changeKind(p.kind, e.detail.checked))}
+      size="sm" aria-label={shareKind(p.kind)} data-share-kind={p.kind} prop:checked={kindOn(status()!, p.kind) || (p.kind === 'shell' && shells.turning())}
+      ref={voidOn('void-switch', 'void-change', (e) => void (p.kind === 'shell' ? shells.toggle : (on: boolean) => changeKind(p.kind, on))(e.detail.checked))}
     />
   );
   const DeviceSwitch: Component<{ device: DeviceBridgeDevice }> = (p) => (
@@ -397,13 +413,13 @@ const SharingSettings: Component<{
   );
   /** At most one: ends the use of a device, or shares it with the containers on this computer. */
   const UseButton: Component<{ device: DeviceBridgeDevice }> = (p) => {
-    const button = (text: string, label: string, what: string, run: () => Promise<void>) => (
-      <Button label={label} disabled={busy().includes(p.device.local_id)} onPress={() => void act(p.device, what, run)}>{text}</Button>
+    const button = (text: string, label: string, what: string, run: () => Promise<void>, color?: 'error') => (
+      <Button label={label} color={color} disabled={busy().includes(p.device.local_id)} onPress={() => void act(p.device, what, run)}>{text}</Button>
     );
     return (
       <>
         <Show when={canDisconnect(p.device)}>
-          {button('Disconnect', `Disconnect ${nameOf(p.device)}`, 'disconnect', () => takeBackDevice(p.device.device_id!))}
+          {button('Disconnect', `Disconnect ${nameOf(p.device)}`, 'disconnect', () => takeBackDevice(p.device.device_id!), isShell(p.device) ? 'error' : undefined)}
         </Show>
         <Show when={canShareLocally(p.device)}>
           {button('Share locally', `Share locally: ${nameOf(p.device)}`, 'share', () => shareDeviceLocally(p.device.local_id))}
@@ -477,12 +493,14 @@ const SharingSettings: Component<{
     /** Also those that the search leaves out, so that the line stays while someone types. */
     const asked = () => all().filter(canEdit);
     const allFailed = createMemo(() => asked().length > 0 && asked().every((d) => whyNot(d) !== undefined));
+    /** Most computers have one shell. */
+    const searchable = () => all().length > (p.list === 'shell' ? 1 : 0);
     const canMake = p.list === 'browser' && hostHas(OPEN_NEW_BROWSER);
     return (
       <div class="sharing-list" data-device-list={p.list}>
-        <Show when={all().length || canMake}>
+        <Show when={searchable() || canMake}>
           <div class="sharing-list__tools">
-            <Show when={all().length}><Search label={`Search ${all().length.toLocaleString('en')} ${many}`} onInput={setQuery} /></Show>
+            <Show when={searchable()}><Search label={`Search ${all().length.toLocaleString('en')} ${many}`} onInput={setQuery} /></Show>
             <Show when={canMake}><Button onPress={() => void newBrowser()}>New browser</Button></Show>
           </div>
         </Show>
@@ -523,7 +541,8 @@ const SharingSettings: Component<{
   const KindLists: Component<{ kind: Kind }> = (p) => (
     <Show when={kindOn(status()!, p.kind)}>
       <Elsewhere kind={p.kind} />
-      <Show when={p.kind === 'browser'} fallback={<DeviceList list={p.kind as 'adb' | 'serial'} />}>
+      <Show when={p.kind === 'shell' && status()!.shells}><shells.Account /></Show>
+      <Show when={p.kind === 'browser'} fallback={<DeviceList list={p.kind as 'adb' | 'serial' | 'shell'} />}>
         <void-tabs
           class="sharing__lists" prop:value={list()}
           ref={voidOn('void-tabs', 'void-change', (e) => { if (e.target === e.currentTarget) setList(e.detail.value as 'tab' | 'browser'); })}
@@ -543,18 +562,17 @@ const SharingSettings: Component<{
   const shownKind = (): Kind[] => { const k = kind(); return k === 'printer' ? [] : [k]; };
   const Printers: Component = () => <PrinterList printers={printers} narrow={narrow()} onOpen={setPage} />;
 
+  const KindLink: Component<{ kind: Kind }> = (p) => (
+    <a href="#sharing" aria-current={kind() === p.kind ? 'page' : undefined} data-sharing-kind={p.kind} onClick={(e) => { e.preventDefault(); showKind(p.kind); }}>
+      <Icon>{ICON[p.kind]()}</Icon>
+      {KIND[p.kind].title}
+      <Show when={kindOn(status()!, p.kind)}><span class="sharing__count">{ofKind(p.kind).length}</span></Show>
+    </a>
+  );
   const Wide: Component = () => (
     <div class="sharing">
       <void-nav-links orientation="vertical" role="navigation" aria-label="Sharing" class="sharing__kinds">
-        <For each={KINDS}>
-          {(k) => (
-            <a href="#sharing" aria-current={kind() === k ? 'page' : undefined} data-sharing-kind={k} onClick={(e) => { e.preventDefault(); showKind(k); }}>
-              <Icon>{ICON[k]()}</Icon>
-              {KIND[k].title}
-              <Show when={kindOn(status()!, k)}><span class="sharing__count">{ofKind(k).length}</span></Show>
-            </a>
-          )}
-        </For>
+        <For each={kinds()}>{(k) => <KindLink kind={k} />}</For>
         <Show when={printers.all()}>
           {(all) => (
             <a href="#sharing" aria-current={kind() === 'printer' ? 'page' : undefined} data-sharing-kind="printer" onClick={(e) => { e.preventDefault(); showKind('printer'); }}>
@@ -564,6 +582,7 @@ const SharingSettings: Component<{
             </a>
           )}
         </Show>
+        <Show when={status()!.shells}><KindLink kind="shell" /></Show>
       </void-nav-links>
       <div class="sharing__main">
         <Show when={kind() === 'printer'}><Printers /></Show>
@@ -592,27 +611,26 @@ const SharingSettings: Component<{
     const all = ofKind(k);
     return !all.length ? '' : all.some((d) => d.enabled && d.device_id) ? 'Ready' : 'Not shared';
   };
+  const KindCard: Component<{ kind: Kind }> = (p) => (
+    <void-row class="sharing__card" data-sharing-kind={p.kind}>
+      <Icon>{ICON[p.kind]()}</Icon>
+      <void-row-text>
+        <button type="button" onClick={() => showKind(p.kind)}>{KIND[p.kind].title}</button>
+        <Show when={kindState(p.kind)}>
+          <span data-void-type="caption" class="sharing__state">
+            <Show when={using(p.kind)}><void-status-dot status="online" /></Show>
+            {kindState(p.kind)}
+          </span>
+        </Show>
+      </void-row-text>
+      <Show when={kindOn(status()!, p.kind)}><span class="sharing__count">{ofKind(p.kind).length}</span></Show>
+      <Chevron />
+    </void-row>
+  );
   const KindCards: Component = () => (
     <SettingsGroup label="Sharing" name="sharing">
       <void-rows>
-        <For each={KINDS}>
-          {(k) => (
-            <void-row class="sharing__card" data-sharing-kind={k}>
-              <Icon>{ICON[k]()}</Icon>
-              <void-row-text>
-                <button type="button" onClick={() => showKind(k)}>{KIND[k].title}</button>
-                <Show when={kindState(k)}>
-                  <span data-void-type="caption" class="sharing__state">
-                    <Show when={using(k)}><void-status-dot status="online" /></Show>
-                    {kindState(k)}
-                  </span>
-                </Show>
-              </void-row-text>
-              <Show when={kindOn(status()!, k)}><span class="sharing__count">{ofKind(k).length}</span></Show>
-              <Chevron />
-            </void-row>
-          )}
-        </For>
+        <For each={kinds()}>{(k) => <KindCard kind={k} />}</For>
         <Show when={printers.all()}>
           {(all) => (
             <void-row class="sharing__card" data-sharing-kind="printer">
@@ -626,6 +644,7 @@ const SharingSettings: Component<{
             </void-row>
           )}
         </Show>
+        <Show when={status()!.shells}><KindCard kind="shell" /></Show>
       </void-rows>
     </SettingsGroup>
   );
@@ -637,7 +656,7 @@ const SharingSettings: Component<{
           <void-row>
             <void-row-text>
               <span>{p.kind === 'browser' ? 'Share with the Fort' : shareKind(p.kind)}</span>
-              <Show when={kindOn(status()!, p.kind) && status()!.connection !== 'connected'}>
+              <Show when={p.kind !== 'shell' && kindOn(status()!, p.kind) && status()!.connection !== 'connected'}>
                 <span data-void-type="caption" data-sharing-caption>{deviceBridgeCaption(status()!, p.kind)}</span>
               </Show>
             </void-row-text>
@@ -645,6 +664,9 @@ const SharingSettings: Component<{
           </void-row>
         </void-rows>
       </SettingsGroup>
+      <Show when={p.kind === 'shell'}>
+        <span data-void-type="caption" class="sharing__below" data-sharing-caption>{deviceBridgeCaption(status()!, p.kind)}</span>
+      </Show>
       <KindLists kind={p.kind} />
     </>
   );
@@ -653,7 +675,11 @@ const SharingSettings: Component<{
       <SettingsGroup label={nameOf(p.device)}>
         <void-rows>
           <void-row>
-            <void-row-text><span>Share with the Fort</span><LastError device={p.device} /></void-row-text>
+            <void-row-text>
+              <span>Share with the Fort</span>
+              <LastError device={p.device} />
+              <Show when={p.device.problem && p.device.problem !== 'no_start' && !inUse(p.device)}><State device={p.device} /></Show>
+            </void-row-text>
             <DeviceSwitch device={p.device} />
           </void-row>
           <Show when={canEdit(p.device)}>
@@ -695,24 +721,27 @@ const SharingSettings: Component<{
   );
   const Narrow: Component = () => (
     <div class="sharing sharing--narrow">
-      <Show when={inside()} fallback={<KindCards />}>
-        <Show
-          when={kind() === 'printer'}
-          fallback={
-            <Show when={deviceOf(page())} fallback={<For each={shownKind()}>{(k) => <KindPage kind={k} />}</For>}>
-              {(d) => <DevicePage device={d()} />}
-            </Show>
-          }
-        >
-          <Show when={printerOf(page())} fallback={<Printers />}>{(p) => <PrinterPage printer={p()} printers={printers} />}</Show>
+      <Show when={!shells.choosing()} fallback={<shells.Page />}>
+        <Show when={inside()} fallback={<KindCards />}>
+          <Show
+            when={kind() === 'printer'}
+            fallback={
+              <Show when={deviceOf(page())} fallback={<For each={shownKind()}>{(k) => <KindPage kind={k} />}</For>}>
+                {(d) => <DevicePage device={d()} />}
+              </Show>
+            }
+          >
+            <Show when={printerOf(page())} fallback={<Printers />}>{(p) => <PrinterPage printer={p()} printers={printers} />}</Show>
+          </Show>
         </Show>
       </Show>
     </div>
   );
 
   createEffect(
-    (): { title: string; device?: DeviceBridgeDevice; printer?: Printer } | null => {
+    (): { title: string; account?: boolean; device?: DeviceBridgeDevice; printer?: Printer } | null => {
       if (!narrow() || !inside() || !status()) return null;
+      if (shells.choosing()) return { title: ACCOUNT_TITLE, account: true };
       const k = kind();
       if (k === 'printer') {
         const printer = printerOf(page());
@@ -726,7 +755,7 @@ const SharingSettings: Component<{
       const printer = p?.printer;
       props.onPage?.(p && {
         title: p.title,
-        back: () => { waiting = false; if (device || printer) setPage(null); else setInside(false); },
+        back: () => { waiting = false; if (p.account) shells.close(); else if (device || printer) setPage(null); else setInside(false); },
         remove: device && canRemove(device) ? () => askToRemove(device) : undefined,
         actions: printer && printerActions(printer, printers),
       });
@@ -741,6 +770,7 @@ const SharingSettings: Component<{
           <DeviceAccessDialog device={d()} onLoaded={(value) => showGrants(grantsKey(d()), value)} onClose={() => setEditing(null)} />
         )}
       </Show>
+      <shells.Windows />
       <Show when={printers.all()}><printers.Dialog /></Show>
       <Show when={hostHas(REMOVE_BROWSER)}>
         <Portal>
