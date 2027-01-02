@@ -91,7 +91,6 @@ export const FortLoading: Component<{ fort: string }> = (props) => (
   <div class="fort-loading">
     <LoadingView
       label={fortLabel(props.fort)}
-      compact
       // The bar above says then that the fort can't be reached, with "Try again".
       slowNotice={fortState(props.fort) !== 'unreachable'}
     />

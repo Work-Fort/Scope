@@ -27,6 +27,8 @@ export interface SidebarMount {
   unmount(el: HTMLElement): void;
   /** Service name; keys the persisted sidebar width. */
   service?: string;
+  /** Grey shapes, in place of a sidebar whose app still loads. */
+  shapes?: Component;
 }
 
 const ShellLayout: Component<{
@@ -162,7 +164,10 @@ const ShellLayout: Component<{
             max-width={`${SIDEBAR_MAX_WIDTH}px`}
             ref={voidOn('void-sidebar', 'void-resize', onResize as never)}
           >
-            <div ref={sidebarRef} class="shell-sidebar-content" />
+            <Show when={props.sidebar?.shapes} keyed>
+              {(Shapes) => <div class="shell-sidebar-content"><Shapes /></div>}
+            </Show>
+            <div ref={sidebarRef} class="shell-sidebar-content" hidden={Boolean(props.sidebar?.shapes)} />
             <Show when={!isMobile()}>
               <void-sidebar-separator />
             </Show>

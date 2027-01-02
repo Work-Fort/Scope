@@ -109,7 +109,7 @@ const FortPicker: Component = () => {
 
   return (
     <Errored fallback={<NoForts message="The list of forts could not be loaded. Reload to try again." onSettingsClosed={reload} />}>
-      <Loading fallback={<LoadingView label="your forts" compact />}>
+      <Loading fallback={<LoadingView label="your forts" />}>
         <Switch fallback={<NoForts message="No forts configured." onSettingsClosed={reload} />}>
           <Match when={wizard()}>
             <OnboardingWizard />
