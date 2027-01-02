@@ -78,6 +78,9 @@ type Fort struct {
 	// Audience and JWKSURL are what Pylon tells apps to check tokens with. Empty: left out.
 	Audience, JWKSURL string
 
+	// Notices: see notices.go.
+	Notices Notices
+
 	// Previews: see preview.go.
 	Previews Previews
 
@@ -155,8 +158,12 @@ func New(t *testing.T) *Fort {
 		if keys != "" {
 			answer["oidc_jwks_url"] = keys
 		}
+		if active := f.Notices.of(r); len(active) > 0 {
+			answer["maintenance_notices"] = active
+		}
 		send(w, answer)
 	})
+	f.Notices.routes(mux)
 	f.Previews.routes(mux)
 	mux.HandleFunc("GET /api/theme", func(w http.ResponseWriter, r *http.Request) {
 		send(w, map[string]any{"theme": "reef"})

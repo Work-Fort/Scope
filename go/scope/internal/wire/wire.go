@@ -147,7 +147,8 @@ func ServiceFromManifest(body []byte, baseURL string, ui bool) (domain.TrackedSe
 // gets the user's token.
 func Services(o Object) ([]domain.TrackedService, error) {
 	var l pylonv1.ServiceList
-	if err := o.into(&l); err != nil {
+	// Only the services: something else that is broken must not hide them.
+	if err := (Object{"services": o["services"]}).into(&l); err != nil {
 		return nil, err
 	}
 	out := []domain.TrackedService{}

@@ -18,6 +18,7 @@ import { create, type DescMessage, type JsonObject, type JsonValue, type Message
 import { timestampDate } from '@bufbuild/protobuf/wkt';
 import {
   fromWireJson,
+  MaintenanceNoticeSchema,
   NotificationDismissedSchema,
   NotificationSchema,
   ServiceEntrySchema,
@@ -25,6 +26,7 @@ import {
   ServiceManifestSchema,
   ThemePayloadSchema,
   toWireJson,
+  type MaintenanceNotice,
   type Notification,
   type NotificationDismissed,
   type ServiceEntry,
@@ -156,6 +158,10 @@ export function decodeEach<S extends DescMessage>(schema: S, raw: unknown): Mess
   }
   return out;
 }
+
+/** The caller's notices in a service list (`ServiceList.maintenance_notices`). */
+export const decodeMaintenanceNotices = (raw: unknown): MaintenanceNotice[] =>
+  decodeEach(MaintenanceNoticeSchema, raw).filter((n) => n.id && n.issuer && n.revision > 0n);
 
 /** The entries of a list answer: a bare array, or the wrapper's list under `key`. */
 export const listEntries = (raw: unknown, key: string): unknown => (isObject(raw) ? raw[key] : raw);

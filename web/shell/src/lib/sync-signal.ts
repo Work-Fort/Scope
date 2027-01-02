@@ -11,10 +11,12 @@ type Next<T> = T | ((prev: T) => T);
  * Solid 1 allowed. The accessor of this signal subscribes like any signal but
  * returns the latest write, so that code keeps working; reactive readers
  * (JSX, memos, effects) still update on the next flush. Not for function values.
+ *
+ * `ownedWrite`: components may write it too, such as when they are cleaned up.
  */
-export function createSyncSignal<T>(initial: T): [get: Accessor<T>, set: (next: Next<T>) => T] {
+export function createSyncSignal<T>(initial: T, options?: { ownedWrite?: boolean }): [get: Accessor<T>, set: (next: Next<T>) => T] {
   let current = initial;
-  const [read, write] = createSignal<T>(initial as Exclude<T, Function>);
+  const [read, write] = createSignal<T>(initial as Exclude<T, Function>, options);
   const get = (): T => {
     read();
     return current;

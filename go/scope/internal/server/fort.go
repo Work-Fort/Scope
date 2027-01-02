@@ -75,6 +75,10 @@ func (s *Server) fortAPI(w http.ResponseWriter, r *http.Request, fort, rest stri
 				return s.endPreview(w, r, fort, strings.TrimPrefix(rest, "previews/"))
 			})
 		}
+	case strings.HasPrefix(rest, "maintenance-notices/"):
+		if allow(w, r, "POST") {
+			s.tracked(w, func(w http.ResponseWriter) *domain.ProxyError { return s.dismissNotice(w, r, fort, rest) })
+		}
 	case rest == "admin/services" || strings.HasPrefix(rest, "admin/services/"):
 		s.tracked(w, func(w http.ResponseWriter) *domain.ProxyError {
 			return s.adminServices(w, r, fort, strings.TrimPrefix(rest, "admin"))
@@ -113,9 +117,11 @@ func (s *Server) fortServices(w http.ResponseWriter, r *http.Request, fort strin
 	ctx := r.Context()
 	who, signedOut := s.session(ctx, fort, r.Header)
 	services := s.services(ctx, fort)
-	// Pylon decides which hosted services a caller sees; the answer is theirs only.
+	// Pylon decides which hosted services and notices a caller sees; the answer is theirs only.
+	var own domain.CallerCatalog
 	if f, err := s.Lookup(ctx, fort); err == nil && f.PylonURL() != "" {
-		for _, h := range s.state(fort).Hosted(ctx, f, s.Auth.Token(ctx, fort, r.Header)) {
+		own = s.state(fort).ForCaller(ctx, f, s.Auth.Token(ctx, fort, r.Header))
+		for _, h := range own.Hosted {
 			if !slices.ContainsFunc(services, func(x domain.TrackedService) bool { return x.Name == h.Name }) {
 				services = append(services, h)
 			}
@@ -133,6 +139,10 @@ func (s *Server) fortServices(w http.ResponseWriter, r *http.Request, fort strin
 		}
 		if d.JWKSURL != "" {
 			out["oidc_jwks_url"] = d.JWKSURL
+		}
+		// Only here, never in what the shells of the fort are pushed (services_changed).
+		if len(own.Notices) > 0 {
+			out["maintenance_notices"] = own.Notices
 		}
 	}
 	writeJSON(w, http.StatusOK, out)
@@ -317,6 +327,44 @@ func (s *Server) tokenSettings(w http.ResponseWriter, r *http.Request, fort stri
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"issuer_url": issuer, "jwks_url": keys})
+}
+
+// dismissNotice hides one revision of a maintenance notice from the caller, on all their
+// devices: Pylon keeps that, for whoever the token says. So it is never sent without one.
+func (s *Server) dismissNotice(w http.ResponseWriter, r *http.Request, fort, rest string) *domain.ProxyError {
+	id, _ := strings.CutPrefix(rest, "maintenance-notices/")
+	id, ok := strings.CutSuffix(id, "/dismiss")
+	if !ok || strings.Contains(id, "/") {
+		http.NotFound(w, r)
+		return nil
+	}
+	id, err := url.PathUnescape(id)
+	if err != nil || id == "" || id == "." || id == ".." || strings.ContainsFunc(id, func(c rune) bool { return c < ' ' || c == 0x7f || c == '/' || c == '\\' }) {
+		http.Error(w, "invalid notice id", http.StatusBadRequest)
+		return nil
+	}
+	header, body, ok := s.ownChange(w, r)
+	if !ok {
+		return nil
+	}
+	if body, err = s.DismissMaintenanceNotice(body); err != nil {
+		http.Error(w, "invalid request", http.StatusBadRequest)
+		return nil
+	}
+	token := s.Auth.Token(r.Context(), fort, r.Header)
+	if _, err := s.session(r.Context(), fort, r.Header); err != nil || token == "" {
+		http.Error(w, "not signed in", http.StatusUnauthorized)
+		return nil
+	}
+	resp, perr := s.ask(w, r, fort, "/api/maintenance-notices/"+url.PathEscape(id)+"/dismiss", "", header, body)
+	if resp == nil {
+		return perr
+	}
+	// Before the answer, after which the shell may ask for the services. Whatever Pylon
+	// says: when it refuses, the notices have changed.
+	s.state(fort).Recheck(token)
+	httpx.Answer(w, resp)
+	return nil
 }
 
 // ceremonyOrigins reads the origins registered for hardware-key ceremonies from

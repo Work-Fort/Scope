@@ -114,6 +114,21 @@
   }
 }
 
+/* A maintenance notice can stay for hours, so it leaves the top bar free, and on a
+   phone takes the full width. What else is shown meanwhile moves along: they are one
+   stack. The bar is 3.5rem high; the container has a padding of its own. */
+.shell-banners:has(> [data-maintenance-notice]) {
+  margin-top: calc(env(safe-area-inset-top, 0px) + 3.5rem + 10px - var(--void-space-4));
+}
+
+@media (max-width: 40rem) {
+  .shell-banners:has(> [data-maintenance-notice]) > void-toast {
+    width: calc(100vw - 20px);
+    min-width: 0;
+    max-width: none;
+  }
+}
+
 .critical-alert__head {
   display: flex;
   align-items: center;
@@ -142,6 +157,20 @@
   color: var(--void-color-text-muted);
   font-size: max(12px, var(--void-type-caption-size));
   font-weight: var(--void-weight-normal);
+}
+
+/* The operator's own line breaks; a long text scrolls, as there is nowhere else to read it. */
+.maintenance-notice__text {
+  display: block;
+  max-height: 40vh;
+  overflow-y: auto;
+  white-space: pre-line;
+}
+
+.maintenance-notice__time {
+  display: block;
+  margin-top: var(--void-space-1);
+  font-weight: var(--void-weight-medium);
 }
 
 /* The buttons of a toast sit at its end; on a phone, two share the whole row. */

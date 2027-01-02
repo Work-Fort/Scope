@@ -148,10 +148,11 @@ func Start(ctx context.Context, cfg Config) (*Module, error) {
 				m.adapters.add(d)
 				return d
 			},
-			Notifications:   func(s domain.Store) server.Subscriber { return &notify.Subscriber{Store: s, Log: log} },
-			CeremonyOrigins: wire.CeremonyOrigins,
-			TokenSettings:   identity.TokenSettings,
-			PreviewRequest:  wire.PreviewRequest, Preview: wire.Preview,
+			Notifications:            func(s domain.Store) server.Subscriber { return &notify.Subscriber{Store: s, Log: log} },
+			CeremonyOrigins:          wire.CeremonyOrigins,
+			DismissMaintenanceNotice: wire.DismissMaintenanceNotice,
+			TokenSettings:            identity.TokenSettings,
+			PreviewRequest:           wire.PreviewRequest, Preview: wire.Preview,
 		},
 		Store: db, Auth: auth, Browser: auth, Fort: fort, Web: cfg.Web,
 		PublicOrigin: cfg.PublicOrigin, Log: log,

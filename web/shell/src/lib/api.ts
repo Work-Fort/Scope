@@ -1,4 +1,5 @@
-import { decodeServiceEntries, normalizeThemePayload, type ServiceEntryWire } from './wire';
+import type { MaintenanceNotice } from '@workfort/proto';
+import { decodeMaintenanceNotices, decodeServiceEntries, normalizeThemePayload, type ServiceEntryWire } from './wire';
 
 export interface FortInfo {
   name: string;
@@ -59,6 +60,8 @@ export interface ServicesResponse {
   passport_url?: string;
   oidc_audience?: string;
   oidc_jwks_url?: string;
+  /** What the fort's operator announces to this caller, without what they dismissed. */
+  maintenance_notices?: MaintenanceNotice[];
 }
 
 export interface ConfigResponse {
@@ -79,6 +82,7 @@ export async function fetchServices(fort: string): Promise<ServicesResponse> {
     ...body,
     services: decodeServiceEntries(body?.services),
     conflicts: Array.isArray(body?.conflicts) ? body.conflicts : [],
+    maintenance_notices: decodeMaintenanceNotices(body?.maintenance_notices),
   };
 }
 

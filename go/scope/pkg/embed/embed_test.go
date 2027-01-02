@@ -572,6 +572,14 @@ func zeroHostDisk(t *testing.T, database string) {
 		return strings.Contains(do("GET", "/forts/one/api/services", "", nil, 200).Body.String(), `"name":"sharkfin"`)
 	})
 	do("GET", "/forts/one/api/sharkfin/api/v1/messages", "", nil, 200)
+	f.Notices.Publish(testfort.Notice{ID: "a", Issuer: "ops", Revision: "1", Title: "Update tonight", Expires: time.Now().Add(time.Hour)})
+	eventually(t, "the maintenance notice", func() bool {
+		return strings.Contains(do("GET", "/forts/one/api/services", "", nil, 200).Body.String(), "Update tonight")
+	})
+	do("POST", "/forts/one/api/maintenance-notices/a/dismiss", "application/json", strings.NewReader(`{"issuer":"ops","revision":"1"}`), 204)
+	if body := do("GET", "/forts/one/api/services", "", nil, 200).Body.String(); strings.Contains(body, "Update tonight") {
+		t.Errorf("services after the dismissal: %s", body)
+	}
 	do("PUT", "/api/preferences/sharkfin", "application/json", strings.NewReader(`{"level":"mute"}`), 200)
 	if body := do("GET", "/api/preferences/sharkfin", "", nil, 200).Body.String(); !strings.Contains(body, `"level":"mute"`) {
 		t.Errorf("preference: %s", body)

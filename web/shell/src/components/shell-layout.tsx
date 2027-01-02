@@ -2,6 +2,7 @@ import { type Component, Show, For, onCleanup, createEffect, createSignal } from
 import type { JSX } from '@solidjs/web';
 import NavBar from './nav-bar';
 import CriticalAlerts from './critical-alerts';
+import MaintenanceNotice from './maintenance-notice';
 import ToastButtons from './toast-buttons';
 import { sortedBanners, dismissBanner } from '../stores/banners';
 import { toasts, dismissToast } from '../stores/toasts';
@@ -101,6 +102,7 @@ const ShellLayout: Component<{
     >
       <void-toast-container class="shell-banners" placement="top-center">
         <CriticalAlerts />
+        <MaintenanceNotice />
         <For each={sortedBanners()}>
           {(banner) => (
             <void-toast

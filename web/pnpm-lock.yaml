@@ -218,11 +218,11 @@ importers:
         specifier: 0.95.0
         version: 0.95.0(@solidjs/web@2.0.6(solid-js@2.0.6))(lit@3.3.2)(solid-js@2.0.6)
       '@workfort/proto':
-        specifier: ^0.208.0
-        version: 0.208.0
+        specifier: ^0.223.0
+        version: 0.223.0
       '@workfort/ui':
-        specifier: 0.80.0
-        version: 0.80.0(@solidjs/web@2.0.6(solid-js@2.0.6))(@voidable/theme@0.95.0)(@voidable/ui@0.95.0(@solidjs/web@2.0.6(solid-js@2.0.6))(lit@3.3.2)(solid-js@2.0.6))(lit@3.3.2)(solid-js@2.0.6)
+        specifier: 0.83.0
+        version: 0.83.0(@solidjs/web@2.0.6(solid-js@2.0.6))(@voidable/theme@0.95.0)(@voidable/ui@0.95.0(@solidjs/web@2.0.6(solid-js@2.0.6))(lit@3.3.2)(solid-js@2.0.6))(lit@3.3.2)(solid-js@2.0.6)
       age-encryption:
         specifier: 0.4.0
         version: 0.4.0
@@ -1005,14 +1005,14 @@ packages:
       vue:
         optional: true
 
-  '@workfort/proto@0.137.0':
-    resolution: {integrity: sha512-enGV6578QmMuV/EZuuJo/KFMd4hYu0pxPKmFVHDGqW45HijU0JslJoawJnmgWwBmiuvXtSERM5tsdTc0E1iiwg==}
+  '@workfort/proto@0.203.0':
+    resolution: {integrity: sha512-KrL3dyvFnmCpzpe57qKXlJIaX1lEyPikHvYrHb5yyrK26KIv1Eh4c/RzRIvSdJbvOHsOiOBWMxcbiy40Rs/cDQ==}
 
-  '@workfort/proto@0.208.0':
-    resolution: {integrity: sha512-5vc2PjZGYmjXinr+x2LYMXh9J65YD9Le6hLIU6d4H0kkJWzqok69LaKKnmSojsY31WuxXhVByFFvBI4G4yVXxg==}
+  '@workfort/proto@0.223.0':
+    resolution: {integrity: sha512-xJyW4sHNSeo9B0bv5F9/99KHf21JGWRs7ZlgEtptEj2nyt7OYEw7OuiWJCeDuJpZW2Hz/v7I7jwdiG+hvUTrNw==}
 
-  '@workfort/ui@0.80.0':
-    resolution: {integrity: sha512-hurXEGJmRxCgEoUDEmr1STxSnyXb6uDlA+Y1Tc8QoFfLH4AjAcuEwJqsn+nIEfmHHyIF6+drsZQdE1abHPvYQw==}
+  '@workfort/ui@0.83.0':
+    resolution: {integrity: sha512-u6x5DGWgqi9Jw6/9vSQMlvLwHrQy2iitjLFLHXkQAcHX5OAlr623mdxOdec+1xZpBvYYQEv+F+Z2lzVwBX0mqA==}
     peerDependencies:
       '@solidjs/web': ^2.0.5
       '@voidable/theme': '>=0.79.0 <1.0.0'
@@ -2270,21 +2270,21 @@ snapshots:
       '@solidjs/web': 2.0.6(solid-js@2.0.6)
       solid-js: 2.0.6
 
-  '@workfort/proto@0.137.0':
+  '@workfort/proto@0.203.0':
     dependencies:
       '@bufbuild/protobuf': 2.17.0
 
-  '@workfort/proto@0.208.0':
+  '@workfort/proto@0.223.0':
     dependencies:
       '@bufbuild/protobuf': 2.17.0
 
-  '@workfort/ui@0.80.0(@solidjs/web@2.0.6(solid-js@2.0.6))(@voidable/theme@0.95.0)(@voidable/ui@0.95.0(@solidjs/web@2.0.6(solid-js@2.0.6))(lit@3.3.2)(solid-js@2.0.6))(lit@3.3.2)(solid-js@2.0.6)':
+  '@workfort/ui@0.83.0(@solidjs/web@2.0.6(solid-js@2.0.6))(@voidable/theme@0.95.0)(@voidable/ui@0.95.0(@solidjs/web@2.0.6(solid-js@2.0.6))(lit@3.3.2)(solid-js@2.0.6))(lit@3.3.2)(solid-js@2.0.6)':
     dependencies:
       '@bufbuild/protobuf': 2.17.0
       '@solidjs/web': 2.0.6(solid-js@2.0.6)
       '@voidable/theme': 0.95.0
       '@voidable/ui': 0.95.0(@solidjs/web@2.0.6(solid-js@2.0.6))(lit@3.3.2)(solid-js@2.0.6)
-      '@workfort/proto': 0.137.0
+      '@workfort/proto': 0.203.0
       lit: 3.3.2
       solid-js: 2.0.6
 
