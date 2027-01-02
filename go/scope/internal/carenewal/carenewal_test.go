@@ -89,8 +89,8 @@ func (c confirmation) Ask(r hardwarekey.Review, asksPIN, _ bool) screen.Answer {
 	return screen.Answer{Kind: screen.Agreed}
 }
 func (c confirmation) Wait(_ screen.Step, _ *hardwarekey.Cancel, work func(uintptr)) { work(0) }
-func (c confirmation) Report(string, bool, bool)                                { c.a.shows.Add(1) }
-func (c confirmation) SystemAsksFIDOPIN() bool                                  { return false }
+func (c confirmation) Report(string, bool, bool)                                     { c.a.shows.Add(1) }
+func (c confirmation) SystemAsksFIDOPIN() bool                                       { return false }
 func (c confirmation) WithKey(bool, uintptr, func(hardwarekey.Key) error) error {
 	return hardwarekey.ErrNoDevice
 }
