@@ -157,6 +157,12 @@ attaches it again. It stays while an action runs, and while a `blocked` step wai
 isn't approved. If the browser doesn't let it attach, the action fails with `INVALID_REQUEST`
 and `not_executed`.
 
+If the browser takes the debugger away while the tab is open, or puts another tab in the place
+of the shared one (`tabs.onReplaced`), the share and its `share_id` stay. The running action
+fails with `INVALID_REQUEST`, except a `wait` with `duration_ms`; without `not_executed` it may
+have happened already. What was `blocked` gets `block_gone`. The next action attaches again.
+Only if the tab is gone, or the new one shows no website, does the share end, with `TAB_CLOSED`.
+
 **End of a share.** On **Stop sharing this tab**, **Stop** or **Stop all** in the list of the other shared tabs, Cancel in the browser's own bar, or a closed
 tab, the extension sends, in this order: an error for each open request (`CANCELLED` or
 `TARGET_CLOSED`), the same error for the session with an empty `request_id`, and

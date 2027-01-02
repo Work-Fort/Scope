@@ -520,12 +520,94 @@ describe('the debugger', () => {
     act('a', { wait: { duration_ms: 20_000 } });
     await tick();
     env.attached.delete(1);
+    if (why === 'target_closed') env.tabs.delete(1);
     copilot.debuggerDetached({ tabId: 1 }, why);
-    expect(answers('a')[0].error).toBeDefined();
+    if (why === 'target_closed') await tick(); // it asks whether the tab is still there
+    expect(answers('a')[0].error.code).toBe(`BROWSER_ERROR_CODE_${why === 'target_closed' ? 'TARGET_CLOSED' : 'CANCELLED'}`);
     expect(sent('share_ended')).toEqual([{ share_id: shareId, reason }]);
     await tick(2 * IDLE);
     expect(popup.sent.at(-1)).toMatchObject({ status: 'idle' });
     expect(attaches()).toBe(1);
+  });
+
+  describe('taken away by the browser while the tab is open', () => {
+    const take = () => {
+      env.attached.delete(1);
+      copilot.debuggerDetached({ tabId: 1 }, 'target_closed');
+    };
+    const interrupted = { code: 'BROWSER_ERROR_CODE_INVALID_REQUEST', message: expect.stringContaining('try again') };
+
+    it('leaves the tab shared, and comes back with the next action, without the old refs', async () => {
+      await startSession();
+      const go = await ref('Go');
+      take();
+      await tick(2 * IDLE);
+      expect(sent('share_ended')).toEqual([]);
+      expect(answers('')).toEqual([]);
+      expect(popup.sent.at(-1)).toMatchObject({ status: 'shared', working: true });
+      expect(attaches()).toBe(1);
+      act('old', { click: { element_ref: go } });
+      await tick(200);
+      expect(answers('old')).toMatchObject(gone);
+      act('new', { click: { element_ref: await ref('Go') } });
+      await tick(200);
+      expect(answers('new')).toMatchObject([{ action_ok: { target_origin: SHOP } }]);
+      expect(attaches()).toBe(2);
+    });
+
+    it('fails the action that runs, and none that waits', async () => {
+      await startSession();
+      await look();
+      act('a', { wait: { visible_text: 'never' } });
+      act('b', { snapshot: {} });
+      await tick(50);
+      take();
+      await tick();
+      expect(answers('a')).toMatchObject([{ error: { ...interrupted, not_executed: true } }]);
+      expect(answers('b')[0].snapshot).toBeDefined();
+      expect(sent('share_ended')).toEqual([]);
+    });
+
+    it('says when the action may have happened already', async () => {
+      await startSession();
+      const go = await ref('Go');
+      env.page.onClick = take;
+      act('a', { click: { element_ref: go } });
+      await tick(200);
+      expect(answers('a')).toMatchObject([{ error: interrupted }]);
+      expect(answers('a')[0].error.not_executed).toBeFalsy();
+      expect(sent('share_ended')).toEqual([]);
+    });
+
+    it('lets a mere pause go on', async () => {
+      await startSession();
+      await look();
+      act('a', { wait: { duration_ms: 1000 } });
+      await tick(500);
+      take();
+      await tick(500);
+      expect(answers('a')).toMatchObject([{ action_ok: { target_origin: SHOP } }]);
+    });
+
+    it('asks the user no more about what was held', async () => {
+      await startSession();
+      await look();
+      asks('https://other.example/order', 'POST');
+      take();
+      await tick();
+      expect(sent('block_gone')).toEqual([{ share_id: shareId, block_id: sent('blocked')[0].block_id }]);
+      await look();
+    });
+
+    it('ends sharing once when the tab closes right after it', async () => {
+      await startSession();
+      await look();
+      env.tabs.delete(1);
+      take();
+      copilot.tabRemoved(1);
+      await tick();
+      expect(sent('share_ended')).toEqual([{ share_id: shareId, reason: 'TAB_CLOSED' }]);
+    });
   });
 
   it('ends sharing when the user cancels at the moment when it goes by itself', async () => {
@@ -621,6 +703,119 @@ describe('the debugger', () => {
     expect(answers('a')[0].snapshot).toBeDefined();
     expect(attaches()).toBe(2);
     expect(attached()).toBe(true);
+  });
+});
+
+describe('a replaced tab', () => {
+  const NEW = 7;
+  /** The browser swaps the tab, and may take the debugger from the old one before or after it says so. */
+  const replace = (url = `${SHOP}/startups`) => {
+    env.tabs.delete(1);
+    env.tabs.set(NEW, { id: NEW, active: true, url, title: 'Startups' });
+    copilot.tabReplaced(NEW, 1);
+  };
+  const detached = () => copilot.debuggerDetached({ tabId: 1 }, 'target_closed');
+
+  beforeEach(async () => {
+    await shareTab();
+    await startSession();
+  });
+
+  it('stays shared under its new number', async () => {
+    say({ tab_title_wanted: {} });
+    await look();
+    replace();
+    detached();
+    await tick();
+    expect(sent('share_ended')).toEqual([]);
+    expect(sent('tab_title').at(-1)).toEqual({ share_id: shareId, title: 'Startups', origin: SHOP });
+    expect(env.stored).toEqual({ sharedTabs: [NEW] });
+    expect([...env.attached]).toEqual([]);
+    expect(popup.sent.at(-1)).toMatchObject({ status: 'shared', working: true, others: [] });
+    await look();
+    expect([...env.attached]).toEqual([NEW]);
+    expect(env.chrome.debugger.attach.mock.calls.at(-1)).toEqual([{ tabId: NEW }, '1.3']);
+    copilot.tabRemoved(NEW);
+    expect(sent('share_ended')).toEqual([{ share_id: shareId, reason: 'TAB_CLOSED' }]);
+  });
+
+  it('stays shared when the debugger goes first', async () => {
+    await look();
+    env.attached.delete(1);
+    env.tabs.delete(1);
+    detached();
+    replace();
+    await tick();
+    expect(sent('share_ended')).toEqual([]);
+    await look();
+    expect([...env.attached]).toEqual([NEW]);
+  });
+
+  it('stays shared while the debugger is away', async () => {
+    replace();
+    await tick();
+    expect(sent('share_ended')).toEqual([]);
+    expect(env.chrome.debugger.attach).not.toHaveBeenCalled();
+  });
+
+  it('fails only the action that runs', async () => {
+    const go = await ref('Go');
+    env.page.onClick = replace;
+    act('a', { click: { element_ref: go } });
+    act('b', { snapshot: {} });
+    await tick(200);
+    expect(answers('a')).toMatchObject([{ error: { code: 'BROWSER_ERROR_CODE_INVALID_REQUEST', message: expect.stringContaining('try again') } }]);
+    expect(answers('b')[0].snapshot).toBeDefined();
+    expect([...env.attached]).toEqual([NEW]);
+  });
+
+  it('leaves no debugger behind when it was on its way to the old one', async () => {
+    let arrive = () => {};
+    env.chrome.debugger.attach.mockImplementationOnce(async () => {
+      await new Promise<void>((done) => (arrive = done));
+      env.attached.add(1);
+    });
+    act('a', { snapshot: {} });
+    await tick();
+    replace();
+    await tick();
+    arrive();
+    await tick();
+    expect(answers('a')[0].error.not_executed).toBe(true);
+    expect([...env.attached]).toEqual([]);
+    await look();
+    expect([...env.attached]).toEqual([NEW]);
+  });
+
+  it.each<[string, () => void]>([
+    ['the popup that was open', () => popup.onMessage.fire({ stop: 1 })],
+    ["the browser's own bar", () => copilot.debuggerDetached({ tabId: 1 }, 'canceled_by_user')],
+  ])('can still be stopped with %s', async (_, stop) => {
+    replace();
+    await tick();
+    await look();
+    stop();
+    expect(sent('share_ended')).toEqual([{ share_id: shareId, reason: 'USER_STOPPED' }]);
+    await tick();
+    expect([...env.attached]).toEqual([]);
+    expect(env.stored).toEqual({});
+  });
+
+  it.each<[string, () => void]>([
+    ['is gone too', () => (env.tabs.delete(1), copilot.tabReplaced(NEW, 1))],
+    ['shows no website', () => replace('chrome://settings/')],
+  ])('ends sharing when the new one %s', async (_, swap) => {
+    await look();
+    swap();
+    await tick();
+    expect(sent('share_ended')).toEqual([{ share_id: shareId, reason: 'TAB_CLOSED' }]);
+    expect([...env.attached]).toEqual([]);
+  });
+
+  it('changes nothing when it is not shared', async () => {
+    copilot.tabReplaced(NEW, 2);
+    await tick();
+    expect(env.stored).toEqual({ sharedTabs: [1] });
   });
 });
 

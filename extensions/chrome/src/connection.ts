@@ -134,6 +134,12 @@ export class Connection {
           blocked: ({ id, kind, origin, url }) => this.send({ blocked: { share_id: share.id, block_id: id, kind, origin, url } }),
           blockGone: (id) => this.send({ block_gone: { share_id: share.id, block_id: id } }),
           file: (request, fileId, origin, signal, take) => this.file(request, fileId, origin, signal, take),
+          found: (tab) => {
+            if (this.share === share) this.updated(tab);
+          },
+          closed: () => {
+            if (this.share === share) this.end('TAB_CLOSED', true);
+          },
         },
         this.idleTime,
       ),
@@ -141,7 +147,7 @@ export class Connection {
     this.share = share;
     try {
       await this.owner.free(tabId);
-      const tab = await chrome.tabs.get(tabId);
+      const tab = await chrome.tabs.get(share.tab.tabId); // it can be replaced meanwhile
       share.origin = originOf(tab.url);
       share.title = tab.title ?? '';
       if (!tab.active || !share.origin) throw new Error('not a tab that can be shared');

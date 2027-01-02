@@ -52,6 +52,8 @@ export class Copilot implements Owner {
   private front: number | undefined;
   private looks = 0;
   private readonly toolbar = new Toolbar();
+  /** The new numbers of shared tabs that the browser replaced. An open popup still says the old one. */
+  private readonly replaced = new Map<number, number>();
   /** The tabs whose share is over, until the debugger has gone. */
   private readonly closing = new Map<number, Promise<unknown>>();
   /** Done when the tabs of a worker that has ended are free. */
@@ -81,6 +83,13 @@ export class Copilot implements Owner {
     return tabId === undefined ? undefined : this.connections.find((c) => c.share?.tab.tabId === tabId);
   }
 
+  /** The number that this tab has now. */
+  private current(tabId: number): number {
+    let now = tabId;
+    for (let next = this.replaced.get(now); next !== undefined; next = this.replaced.get(now)) now = next;
+    return now;
+  }
+
   /** The connection that the next tab can have. */
   private spare(): Connection | undefined {
     const spare = this.connections.filter((c) => !c.share);
@@ -104,16 +113,16 @@ export class Copilot implements Owner {
     });
     port.onMessage.addListener((m: PopupRequest) => {
       if ('tab' in m) {
-        popup.tab = m.tab;
-        this.front = m.tab;
+        popup.tab = this.current(m.tab);
+        this.front = popup.tab;
         this.prepare();
         port.postMessage(this.view(popup));
         this.showDot();
-      } else if ('share' in m) void this.start(m.share, popup);
-      else if ('access' in m) this.of(m.access)?.openAccess();
-      else if ('files' in m) this.of(m.files)?.shareFiles();
-      else if ('stop' in m) this.of(m.stop)?.end('USER_STOPPED');
-      else if ('goTo' in m) void this.goTo(m.goTo);
+      } else if ('share' in m) void this.start(this.current(m.share), popup);
+      else if ('access' in m) this.of(this.current(m.access))?.openAccess();
+      else if ('files' in m) this.of(this.current(m.files))?.shareFiles();
+      else if ('stop' in m) this.of(this.current(m.stop))?.end('USER_STOPPED');
+      else if ('goTo' in m) void this.goTo(this.current(m.goTo));
       else if ('stopOthers' in m) {
         for (const { tab } of this.shares()) if (tab.tabId !== popup.tab) this.of(tab.tabId)?.end('USER_STOPPED');
       }
@@ -237,6 +246,19 @@ export class Copilot implements Owner {
     this.of(tabId)?.end('TAB_CLOSED', true);
   }
 
+  /** The same tab for the user, with another number. */
+  tabReplaced(added: number, removed: number): void {
+    const tab = this.of(removed)?.share?.tab;
+    if (!tab) return;
+    this.replaced.delete(added); // no circles, should a number come back
+    this.replaced.set(removed, added);
+    for (const popup of this.popups.values()) if (popup.tab === removed) popup.tab = added;
+    if (this.front === removed) this.front = added;
+    tab.replaced(added);
+    void this.remember();
+    this.changed();
+  }
+
   tabCreated(tab: chrome.tabs.Tab): void {
     if (tab.id !== undefined && this.connections.some((c) => c.share?.tab.isPopup(tab))) chrome.tabs.remove(tab.id).catch(() => {});
   }
@@ -260,10 +282,12 @@ export class Copilot implements Owner {
   }
 
   debuggerDetached(source: chrome.debugger.Debuggee, reason: string): void {
-    const connection = this.of(source.tabId);
     // The user can also stop in the browser's own bar, even at the moment when the debugger goes by itself.
-    if (reason === 'canceled_by_user') connection?.end('USER_STOPPED', true);
-    // Otherwise, if it went by itself, the tab is still shared.
-    else if (connection?.share?.tab.attached) connection.end('TAB_CLOSED', true);
+    if (reason === 'canceled_by_user') {
+      if (source.tabId === undefined) return;
+      const tabId = this.current(source.tabId);
+      // Of a tab that was replaced just now, the debugger may be on the new one already.
+      this.of(tabId)?.end('USER_STOPPED', tabId === source.tabId);
+    } else this.of(source.tabId)?.share?.tab.debuggerLost();
   }
 }
