@@ -192,8 +192,8 @@ log goes to stderr.
 
 The application writes the manifests at each start when the release build names the
 extension (`-ldflags "-X main.extensionID=…"`). The build tasks take the ID from
-`CHROME_EXTENSION_ID`, and `go-packages.yml` from the repository variable of that name
-([chrome-web-store.md](../chrome-web-store.md)). For another one, such as an unpacked
+`CHROME_EXTENSION_ID`, and `go-packages.yml` from the repository variable of that name.
+For another one, such as an unpacked
 extension:
 
 ```sh

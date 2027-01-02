@@ -398,7 +398,7 @@ jobs:
     runs-on: blacksmith-2vcpu-ubuntu-2404
     needs: [tag, release]
     # Off until the repository variable is set; one set only on the play-publish
-    # environment doesn't count here (docs/android-play-store.md).
+    # environment doesn't count here.
     # always(): `release` may run after a failed package build (see above).
     if: >-
       always() &&
@@ -423,7 +423,7 @@ jobs:
     runs-on: blacksmith-2vcpu-ubuntu-2404
     needs: [tag, release]
     # Off until the repository variable is set. It has a name of its own, so that neither
-    # Google Play's setup nor the extension ID turns this on (docs/chrome-web-store.md).
+    # Google Play's setup nor the extension ID turns this on.
     # always(): `release` may run after a failed package build (see above).
     if: >-
       always() &&
