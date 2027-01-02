@@ -252,7 +252,7 @@ func (s *Server) refresh(ctx context.Context, fort, token string) {
 		s.Auth.RejectBackground(fort, token)
 	}
 	if changed && fort == s.main() {
-		s.hub.services(fort, d.Services())
+		s.hub.services(fort, d.Services(), d.Icon())
 		if s.ServicesChanged != nil {
 			go s.ServicesChanged()
 		}
@@ -277,7 +277,7 @@ func (s *Server) Forget(fort string) {
 	f.forgotten++
 	f.mu.Unlock()
 	if fort == s.main() {
-		s.hub.services(fort, nil)
+		s.hub.services(fort, nil, nil)
 	}
 	s.Wake()
 }

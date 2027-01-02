@@ -17,6 +17,7 @@
 import { create, type DescMessage, type JsonObject, type JsonValue, type MessageShape } from '@bufbuild/protobuf';
 import { timestampDate } from '@bufbuild/protobuf/wkt';
 import {
+  FortIconInfoSchema,
   fromWireJson,
   MaintenanceNoticeSchema,
   NotificationDismissedSchema,
@@ -39,6 +40,7 @@ import { sanitizeEntityPrefixes, sanitizeIconKey } from './service-metadata';
 import { isValidSoundKey, sanitizeNotificationSounds } from './notification-sounds';
 
 export {
+  FortIconInfoSchema,
   fromWireJson,
   toWireJson,
   NotificationDismissedSchema,

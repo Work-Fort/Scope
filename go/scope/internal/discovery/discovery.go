@@ -37,7 +37,8 @@ type callerCatalog struct {
 }
 
 // Discovery holds one fort's services. The fort-wide ones are the same for every
-// caller; hosted ones and maintenance notices are kept per token and never shared.
+// caller; hosted ones, maintenance notices, and whether the caller may change the fort's
+// icon, are kept per token and never shared.
 type Discovery struct {
 	Log    *slog.Logger // nil: slog.Default()
 	client *http.Client
@@ -47,8 +48,10 @@ type Discovery struct {
 	services []domain.TrackedService
 	previews string // see PreviewSource
 	defaults domain.TokenDefaults
+	icon     *domain.FortIconVersion // see Icon
 	callers  map[string]callerCatalog
-	// rechecks counts the calls of Recheck: an answer that Pylon gave before one isn't kept.
+	// rechecks counts the calls of Recheck and the changes of icon: an answer that Pylon
+	// gave before one isn't kept.
 	rechecks uint64
 }
 
@@ -85,6 +88,33 @@ func (d *Discovery) TokenDefaults() domain.TokenDefaults {
 	return d.defaults
 }
 
+// Icon is the fort's icon as of the last Refresh, or nil when that isn't known.
+func (d *Discovery) Icon() *domain.FortIconVersion {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	return d.icon
+}
+
+// setIcon reports whether the icon is another one than before. Then nothing that
+// callers were told earlier counts any more.
+func (d *Discovery) setIcon(icon *domain.FortIcon) bool {
+	if icon == nil {
+		return false
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.icon != nil && d.icon.SHA256 == icon.SHA256 {
+		return false
+	}
+	d.icon = &icon.FortIconVersion
+	d.rechecks++
+	for token, c := range d.callers {
+		c.stale = true
+		d.callers[token] = c
+	}
+	return true
+}
+
 // Set replaces the services and reports whether that changed anything.
 func (d *Discovery) Set(services []domain.TrackedService) bool {
 	d.mu.Lock()
@@ -99,6 +129,7 @@ func (d *Discovery) Clear() {
 	d.Set(nil)
 	d.mu.Lock()
 	clear(d.callers)
+	d.icon = nil
 	d.rechecks++
 	d.previews = ""
 	d.defaults = domain.TokenDefaults{}
@@ -116,7 +147,7 @@ func (d *Discovery) Refresh(ctx context.Context, f domain.Fort, token string) (c
 			return d.Set(found), domain.DiscoveryOK, ""
 		}
 	}
-	services, _, outcome, signIn := d.catalog(ctx, f, token)
+	services, own, outcome, signIn := d.catalog(ctx, f, token)
 	if outcome != domain.DiscoveryOK && !f.Local {
 		return false, outcome, signIn
 	}
@@ -126,7 +157,8 @@ func (d *Discovery) Refresh(ctx context.Context, f domain.Fort, token string) (c
 			found = append(found, s)
 		}
 	}
-	return d.Set(found), outcome, signIn
+	newIcon := d.setIcon(own.Icon)
+	return d.Set(found) || newIcon, outcome, signIn
 }
 
 // ForCaller is what Pylon lists for the caller token belongs to, and for nobody else.
@@ -142,15 +174,12 @@ func (d *Discovery) ForCaller(ctx context.Context, f domain.Fort, token string) 
 	if ok && !known.stale && time.Since(known.at) < callerTTL {
 		return known.CallerCatalog
 	}
-	services, notices, outcome, _ := d.catalog(ctx, f, token)
+	services, own, outcome, _ := d.catalog(ctx, f, token)
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	switch outcome {
 	case domain.DiscoveryOK:
-		own := domain.CallerCatalog{
-			Hosted:  slices.DeleteFunc(services, func(s domain.TrackedService) bool { return !s.Hosted() }),
-			Notices: notices,
-		}
+		own.Hosted = slices.DeleteFunc(services, func(s domain.TrackedService) bool { return !s.Hosted() })
 		for k, c := range d.callers {
 			if time.Since(c.at) >= callerMaxAge {
 				delete(d.callers, k)
@@ -183,15 +212,17 @@ func (d *Discovery) Recheck(token string) {
 	}
 }
 
-func (d *Discovery) catalog(ctx context.Context, f domain.Fort, token string) ([]domain.TrackedService, []domain.MaintenanceNotice, domain.DiscoveryOutcome, string) {
-	fail := func(why string, err error) ([]domain.TrackedService, []domain.MaintenanceNotice, domain.DiscoveryOutcome, string) {
+// catalog is one answer of Pylon's service list: all its services, and what else it says
+// to the token's user alone (without Hosted).
+func (d *Discovery) catalog(ctx context.Context, f domain.Fort, token string) ([]domain.TrackedService, domain.CallerCatalog, domain.DiscoveryOutcome, string) {
+	fail := func(why string, err error) ([]domain.TrackedService, domain.CallerCatalog, domain.DiscoveryOutcome, string) {
 		d.errors.Add(1)
 		d.log().Warn("pylon services: "+why, "fort", f.Name, "error", err)
-		return nil, nil, domain.DiscoveryFailed, ""
+		return nil, domain.CallerCatalog{}, domain.DiscoveryFailed, ""
 	}
 	base := f.PylonURL()
 	if base == "" {
-		return nil, nil, domain.DiscoveryFailed, ""
+		return nil, domain.CallerCatalog{}, domain.DiscoveryFailed, ""
 	}
 	status, body, err := d.get(ctx, base+"/api/services", token)
 	if err != nil {
@@ -199,14 +230,14 @@ func (d *Discovery) catalog(ctx context.Context, f domain.Fort, token string) ([
 	}
 	if status == http.StatusUnauthorized {
 		d.log().Info("pylon refused the token", "fort", f.Name)
-		return nil, nil, domain.DiscoveryExpired, ""
+		return nil, domain.CallerCatalog{}, domain.DiscoveryExpired, ""
 	}
 	o, err := wire.ParseObject(body)
 	if err != nil {
 		return fail("unreadable answer", err)
 	}
 	if u := o.String("passport_url"); u != "" {
-		return nil, nil, domain.DiscoveryAuthRequired, strings.TrimRight(u, "/")
+		return nil, domain.CallerCatalog{}, domain.DiscoveryAuthRequired, strings.TrimRight(u, "/")
 	}
 	if status/100 != 2 {
 		return fail("refused", errStatus(status))
@@ -219,7 +250,7 @@ func (d *Discovery) catalog(ctx context.Context, f domain.Fort, token string) ([
 	d.previews = wire.PreviewSource(o)
 	d.defaults = wire.TokenDefaults(o)
 	d.mu.Unlock()
-	return services, wire.MaintenanceNotices(o), domain.DiscoveryOK, ""
+	return services, domain.CallerCatalog{Notices: wire.MaintenanceNotices(o), Icon: wire.FortIcon(o)}, domain.DiscoveryOK, ""
 }
 
 type errStatus int

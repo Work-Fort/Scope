@@ -4,6 +4,8 @@
  * the tokens; the page only learns where to go and whether it worked.
  */
 
+import { forgetFortIcon } from './fort-icon';
+
 export interface SignInMethods {
   /** The fort's identity provider: passkeys and whatever else it offers. */
   oidc: boolean;
@@ -76,9 +78,13 @@ export async function startBrowserSignIn(fort: string): Promise<string> {
  */
 export async function browserSignOut(fort: string): Promise<boolean> {
   const res = await fetch(`${base(fort)}/sign-out`, { method: 'POST' });
-  if (res.status === 204) return true;
+  if (res.status === 204) {
+    forgetFortIcon(fort);
+    return true;
+  }
   const body = res.ok ? await res.json().catch(() => null) : null;
   if (body?.signed_out !== true) throw new Error(`sign-out: ${res.status}`);
+  forgetFortIcon(fort);
   return body.upstream_ended === true;
 }
 

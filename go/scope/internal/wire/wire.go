@@ -172,6 +172,18 @@ func TokenDefaults(o Object) domain.TokenDefaults {
 	return domain.TokenDefaults{Audience: strings.TrimSpace(l.OidcAudience), JWKSURL: strings.TrimSpace(l.OidcJwksUrl)}
 }
 
+// FortIcon is what Pylon's GET /api/services answer says about the fort's icon to
+// whoever asked. nil for a Pylon that has no fort icons, or an unreadable one.
+func FortIcon(o Object) *domain.FortIcon {
+	var l pylonv1.ServiceList
+	if !o.Has("fort_icon") || (Object{"fort_icon": o["fort_icon"]}).into(&l) != nil || l.FortIcon == nil {
+		return nil
+	}
+	icon := &domain.FortIcon{CanEdit: l.FortIcon.CanEdit}
+	icon.SHA256, icon.Sizes = l.FortIcon.GetSha256(), append([]uint32{}, l.FortIcon.Sizes...)
+	return icon
+}
+
 // CeremonyOrigins turns Pylon's GET /api/services answer into the JSON of a
 // ListCeremonyOriginsResponse. An error for anything but a service list.
 func CeremonyOrigins(body []byte) ([]byte, error) {

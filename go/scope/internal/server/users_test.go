@@ -329,7 +329,7 @@ func TestBadgeBeforeItsService(t *testing.T) {
 	w := newWorld(t, time.Hour)
 	c := w.shell(w.alice)
 	all := w.s.state("one").Services()
-	w.s.hub.services("one", nil)
+	w.s.hub.services("one", nil, nil)
 	w.next(c, "services_changed")
 	w.s.users.mu.Lock()
 	var u *user
@@ -339,7 +339,7 @@ func TestBadgeBeforeItsService(t *testing.T) {
 	u.hub.event(domain.NotificationEvent{Badge: &domain.Badge{Service: "sharkfin", Count: 3}})
 	u.hub.event(domain.NotificationEvent{Read: &domain.NotificationsRead{ReadIDs: []int64{1}}})
 	w.next(c, "notifications_read") // so the shell is past the badge, which it didn't send
-	w.s.hub.services("one", all)
+	w.s.hub.services("one", all, nil)
 	w.next(c, "services_changed")
 	if got := w.next(c, "service_badges"); !reflect.DeepEqual(got, map[string]any{"sharkfin": 3.0}) {
 		t.Errorf("badges: %v", got)

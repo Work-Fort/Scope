@@ -14,6 +14,7 @@ import { fetchForts, fetchServices, type FortInfo } from './api';
 import { hostHas, invokeHost } from './host';
 import { clearCatalogInstalls } from './catalog-installs';
 import { clearFortLocation } from './last-location';
+import { applyFortIcon, forgetFortIcon } from './fort-icon';
 import { endOutboxes } from './outbox';
 import { hasPendingWork } from './updates';
 import { confirmUnsent } from '../stores/unsent';
@@ -34,6 +35,7 @@ export const fortLabel = (fort: string): string => fortList().find((f) => f.name
 export async function loadForts(): Promise<FortInfo[]> {
   const list = await fetchForts();
   if (!Array.isArray(list)) return fortList();
+  for (const f of list) if (f.signed_in === false) forgetFortIcon(f.name);
   setFortList(list);
   return list;
 }
@@ -161,7 +163,10 @@ async function reachable(fort: string): Promise<boolean> {
   const answer = hostHas('check_fort')
     ? invokeHost<{ reachable?: boolean } | null>('check_fort', { fort }).then((r) => r?.reachable === true, () => false)
     : fetchServices(fort).then(
-        (answer) => answer.services.length > 0,
+        (answer) => {
+          applyFortIcon(fort, answer.fort_icon);
+          return answer.services.length > 0;
+        },
         // It answers, but not to somebody who isn't signed in.
         (e: unknown) => /: 40[13]$/.test(e instanceof Error ? e.message : ''),
       );
@@ -233,6 +238,7 @@ export async function removeFort(fort: string, discard = 0): Promise<string | nu
   endOutboxes(fort);
   clearFortLocation(fort);
   clearCatalogInstalls(fort);
+  forgetFortIcon(fort);
   return shown;
 }
 

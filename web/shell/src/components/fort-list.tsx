@@ -17,6 +17,7 @@ import {
 import { matchesWords } from '../lib/hosted-services';
 import { voidOn } from '../lib/void-events';
 import { requestOpenSettings } from '../stores/settings-request';
+import FortIcon from './fort-icon';
 
 /**
  * The user's forts, in the launcher and on the pages in front of a fort. One that can't be
@@ -89,18 +90,19 @@ const FortList: Component<{ current: string; onBack: () => void; onDone: () => v
             return (
               <li class={['fort-list__row', { 'fort-list__row--current': current() }]} data-fort={f().name}>
                 <button type="button" class="fort-list__open" aria-current={current() ? 'true' : undefined} onClick={() => pick(f().name)}>
+                  <FortIcon fort={f().name} size={32} />
+                  <span class="fort-list__text">
+                    <span class="fort-list__name" title={f().label ?? fortLabel(f().name)}>{f().label ?? fortLabel(f().name)}</span>
+                    <span class={['fort-list__state', { 'fort-list__state--down': state() === 'unreachable' }]}>
+                      {FORT_STATE_TEXT[state()]}
+                    </span>
+                  </span>
                   <span class="fort-list__check" aria-hidden="true">
                     <Show when={current()}>
                       <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                         <polyline points="3 8.5 6.5 12 13 4.5" />
                       </svg>
                     </Show>
-                  </span>
-                  <span class="fort-list__text">
-                    <span class="fort-list__name" title={f().label ?? fortLabel(f().name)}>{f().label ?? fortLabel(f().name)}</span>
-                    <span class={['fort-list__state', { 'fort-list__state--down': state() === 'unreachable' }]}>
-                      {FORT_STATE_TEXT[state()]}
-                    </span>
                   </span>
                 </button>
                 <Show when={state() === 'unreachable'}>
