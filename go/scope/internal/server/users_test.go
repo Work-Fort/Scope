@@ -131,7 +131,7 @@ func (w *world) ask(method, path, cookie, body string) (int, map[string]any) {
 }
 
 var userRoutes = [][2]string{{"GET", "/api/notifications"}, {"POST", "/api/notifications/read"}, {"POST", "/api/notifications/1/read"},
-	{"GET", "/api/preferences/sharkfin"}, {"PUT", "/api/preferences/sharkfin"}}
+	{"GET", "/api/preferences/sharkfin"}, {"PUT", "/api/preferences/sharkfin"}, {"GET", "/api/shell-preferences"}, {"PATCH", "/api/shell-preferences"}}
 
 func (w *world) refused(cookie string, want int) {
 	w.t.Helper()

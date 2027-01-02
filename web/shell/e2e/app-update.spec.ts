@@ -11,6 +11,7 @@
  */
 import { expect, test, type Page } from '@playwright/test';
 import { CHAT_PATH, ShellHarness } from './harness';
+import { saveSettings } from './settings';
 
 const STATE = {
   current_version: 'v0.37.0',
@@ -50,7 +51,7 @@ function mockUpdateChecker(state: typeof STATE): void {
 const card = (page: Page) => page.locator('.shell-banners void-toast');
 
 async function openShell(page: Page, scheme: 'light' | 'dark' = 'dark', state = STATE): Promise<ShellHarness> {
-  await page.addInitScript((t) => localStorage.setItem('wf-theme', t), scheme);
+  await saveSettings(page, { 'wf-theme': scheme });
   const h = new ShellHarness(page, 'desktop');
   await h.install();
   await page.addInitScript(mockUpdateChecker, state);

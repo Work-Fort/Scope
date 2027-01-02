@@ -7,6 +7,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import type { JsonValue } from '@bufbuild/protobuf';
 import { allEntries, complete, partial, partialEntries, secondPage } from '../src/storage/storage.fixture';
+import { saveSettings } from './settings';
 
 const SHOTS = process.env.STORAGE_SHOTS;
 const FORT = 'home';
@@ -15,7 +16,7 @@ const SIZES = { desktop: { width: 1280, height: 1000 }, phone: { width: 390, hei
 
 async function stub(page: Page, theme: string, services: unknown[], answers: Record<string, JsonValue>): Promise<string[]> {
   const writes: string[] = [];
-  await page.addInitScript((t) => localStorage.setItem('wf-theme', t), theme);
+  await saveSettings(page, { 'wf-theme': theme });
   await page.routeWebSocket(/\/ws\/shell$/, () => {});
   await page.route((u) => u.pathname === '/api/forts', (r) => r.fulfill({ json: [{ name: FORT, local: true }] }));
   await page.route((u) => u.pathname === '/api/notifications', (r) => r.fulfill({ json: { notifications: [], unread: 0 } }));

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { savedSettings } from '../lib/saved-settings.fixture';
 import { stackUpdates, upToDate } from '../lib/local-stack.fixture';
 
 const desktop = vi.hoisted(() => ({
@@ -39,7 +40,7 @@ describe('local stack update store', () => {
     desktop.listeners.clear();
     desktop.getLocalStackUpdates.mockReset().mockResolvedValue(stackUpdates());
     desktop.applyLocalStackUpdates.mockReset();
-    localStorage.clear();
+    savedSettings.clear();
     store.resetLocalStack();
   });
 
@@ -86,7 +87,7 @@ describe('local stack update store', () => {
   it('remembers a dismissed set until the pending set changes', async () => {
     await store.refresh();
     dismissBanner(cards()[0].key);
-    expect(localStorage.getItem('wf-local-stack-update-dismissed')).toBe('f00d');
+    expect(savedSettings.getItem('wf-local-stack-update-dismissed')).toBe('f00d');
     removeBanner('local-stack-update:f00d');
     await store.refresh();
     expect(cards()).toHaveLength(0);

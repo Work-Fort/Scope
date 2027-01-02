@@ -9,6 +9,7 @@
  */
 import { readFileSync } from 'node:fs';
 import { expect, type Page, type WebSocketRoute } from '@playwright/test';
+import { saveSettings } from './settings';
 
 export type Mode = 'web' | 'desktop';
 
@@ -51,8 +52,8 @@ function installProbes(): void {
  * - `commands[name] = (args) => answer`: the commands of one spec; a thrown string is the app's refusal.
  * - `emit(event, detail)` / `listening(event)`.
  *
- * The shell's settings stay in `localStorage` (no `get_shell_preferences`);
- * `loopback-host.spec.ts` covers the ones that the host keeps.
+ * The shell's settings are at the server (`settings.ts`), as there is no
+ * `get_shell_preferences`; `loopback-host.spec.ts` covers the ones that the host keeps.
  */
 export function installHostMock(): void {
   const w = window as any;
@@ -60,8 +61,7 @@ export function installHostMock(): void {
     calls: [] as { cmd: string; args: any }[],
     commands: {
       check_oidc_session: () => ({ authenticated: true, identity: { role: 'user' } }),
-      // Stand-in for the app's own file: kept apart from the shell's
-      // `localStorage` key so specs can drop one of them.
+      // Stand-in for the app's own file, which outlives the page.
       get_last_location: () => JSON.parse(localStorage.getItem('__mock_last_location_file') ?? 'null'),
       set_last_location: ({ location }) => localStorage.setItem('__mock_last_location_file', JSON.stringify(location)),
     } as Record<string, (args: any) => unknown>,
@@ -159,6 +159,7 @@ export class ShellHarness {
     const { page } = this;
     await page.clock.install();
     await page.addInitScript(installProbes);
+    await saveSettings(page);
     if (this.mode === 'desktop') await page.addInitScript(installHostMock);
 
     await page.routeWebSocket(/\/ws\/shell(\?.*)?$/, (ws) => {

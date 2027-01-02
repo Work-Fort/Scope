@@ -8,8 +8,8 @@ export interface UpdateAvailableDetail {
   uiHash?: string;
 }
 
-const RELOAD_GUARD_KEY = 'wf-reloaded-ui-hash';
-const RELOAD_GUARDS_KEY = 'wf-reloaded-ui-hashes';
+/** Where `history.state` has the UI hashes that were reloaded for. A reload keeps it; nothing else does. */
+const RELOADED_STATE = 'wfReloaded';
 const RECENT_INPUT_WINDOW_MS = 5000;
 const AUTO_RELOAD_DELAY_MS = 300;
 const SETTLED_POLL_MS = 2000;
@@ -101,38 +101,20 @@ export function isShellBusyForReload(): boolean {
   return hasPendingWork(document, { dialogs: true });
 }
 
-function readReloadedMap(): Record<string, string> {
-  try {
-    const raw = sessionStorage.getItem(RELOAD_GUARDS_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' ? (parsed as Record<string, string>) : {};
-  } catch {
-    return {};
-  }
+function readReloaded(): Map<string, string> {
+  const saved: unknown = typeof window === 'undefined' ? null : window.history.state?.[RELOADED_STATE];
+  if (!saved || typeof saved !== 'object') return new Map();
+  return new Map(Object.entries(saved).filter((e): e is [string, string] => typeof e[1] === 'string'));
 }
 
-function wasAlreadyReloaded(serviceKey: string, uiHash: string): boolean {
-  const guardToken = `${serviceKey}:${uiHash}`;
-  try {
-    if (sessionStorage.getItem(RELOAD_GUARD_KEY) === guardToken) return true;
-  } catch {
-    // Ignore storage errors in restricted webviews.
-  }
-  return readReloadedMap()[serviceKey] === uiHash;
-}
+/** UI hash by service that this page, or one it was reloaded from, was reloaded for. */
+let reloaded = new Map<string, string>();
 
+/** Leaves them for the page that the reload brings. */
 function rememberReloaded(entries: Array<[string, string]>): void {
   if (entries.length === 0) return;
-  try {
-    const next = readReloadedMap();
-    for (const [serviceKey, uiHash] of entries) next[serviceKey] = uiHash;
-    const [lastKey, lastHash] = entries[entries.length - 1];
-    sessionStorage.setItem(RELOAD_GUARD_KEY, `${lastKey}:${lastHash}`);
-    sessionStorage.setItem(RELOAD_GUARDS_KEY, JSON.stringify(next));
-  } catch {
-    // Ignore storage errors in restricted webviews.
-  }
+  for (const [serviceKey, uiHash] of entries) reloaded.set(serviceKey, uiHash);
+  window.history.replaceState({ ...window.history.state, [RELOADED_STATE]: Object.fromEntries(reloaded) }, '');
 }
 
 function stopSettledWatch(): void {
@@ -150,7 +132,7 @@ function stopSettledWatch(): void {
 
 /**
  * Records every pending update (and the explicitly requested one) in the
- * sessionStorage dedupe guard, stops all timers/listeners, then reloads.
+ * dedupe guard, stops all timers/listeners, then reloads.
  */
 function triggerReload(serviceKey?: string, uiHash?: string): void {
   const entries: Array<[string, string]> = [...pending].map(([k, p]) => [k, p.uiHash]);
@@ -220,11 +202,12 @@ function showPendingBanners(): void {
  * Reloads the host shell right away when idle; otherwise shows a banner with
  * a manual Reload button and keeps re-checking (every 2s and on focusout /
  * visibilitychange) until the shell is settled, then reloads once. Each
- * service/ui_hash pair reloads at most once per session (sessionStorage guard).
+ * service/ui_hash pair reloads once: the guard goes along in `history.state`.
  */
 export function installUpdateHandler(options: UpdateHandlerOptions = {}): () => void {
   if (installed || typeof window === 'undefined') return () => {};
   installed = true;
+  reloaded = readReloaded();
   if (options.reload) reloadPage = options.reload;
 
   const markActivity = () => {
@@ -238,8 +221,8 @@ export function installUpdateHandler(options: UpdateHandlerOptions = {}): () => 
     const version = detail?.version?.trim() || '';
     const uiHash = detail?.ui_hash?.trim() || detail?.uiHash?.trim() || version || 'latest';
 
-    if (wasAlreadyReloaded(serviceKey, uiHash)) {
-      // This build was already applied once this session; do not loop. Offer
+    if (reloaded.get(serviceKey) === uiHash) {
+      // This build was already reloaded for; do not loop. Offer
       // a manual reload only.
       if (pending.get(serviceKey)?.uiHash === uiHash) pending.delete(serviceKey);
       showUpdateBanner(serviceKey, displayLabel, version, uiHash, false);

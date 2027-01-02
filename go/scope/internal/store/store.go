@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -29,7 +30,7 @@ import (
 var migrations embed.FS
 
 // shellPreferences is a table that only the Go apps use, so it is not among the
-// migrations.
+// migrations. The users of a web server have theirs in user_shell_preferences.
 const shellPreferences = "CREATE TABLE IF NOT EXISTS shell_preferences (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
 
 // appForts is another one: scope-server takes its fort from the table forts, so
@@ -148,7 +149,7 @@ func (s *DB) migratePostgres(ctx context.Context) error {
 }
 
 func (s *DB) migrateSQLite(ctx context.Context) error {
-	for _, f := range []string{"001_initial.sql", "002_oidc_sessions.sql", "003_notification_cursors.sql"} {
+	for _, f := range []string{"001_initial.sql", "002_oidc_sessions.sql", "003_notification_cursors.sql", "006_user_shell_preferences.sql"} {
 		if err := run(ctx, s.db, "sqlite/"+f); err != nil {
 			return err
 		}
@@ -654,23 +655,36 @@ func (s *DB) UpdateNotificationCursor(ctx context.Context, fort, service string,
 }
 
 func (s *DB) ShellPreferences(ctx context.Context) (map[string]string, error) {
+	q, args := "SELECT key, value FROM shell_preferences", []any{}
+	if !s.owner.Local() {
+		q, args = "SELECT key, value FROM user_shell_preferences WHERE user_id = ?1 AND fort = ?2", []any{s.owner.UserID, s.owner.Fort}
+	}
 	out := map[string]string{}
 	err := s.query(ctx, func(r *sql.Rows) error {
 		var k, v string
 		err := r.Scan(&k, &v)
 		out[k] = v
 		return err
-	}, "SELECT key, value FROM shell_preferences")
+	}, q, args...)
 	return out, err
 }
 
 func (s *DB) UpdateShellPreferences(ctx context.Context, changes map[string]*string) error {
+	remove := "DELETE FROM shell_preferences WHERE key = ?1"
+	set := "INSERT INTO shell_preferences (key, value) VALUES (?1, ?2) ON CONFLICT (key) DO UPDATE SET value = excluded.value"
+	var owner []any
+	if !s.owner.Local() {
+		remove = "DELETE FROM user_shell_preferences WHERE user_id = ?1 AND fort = ?2 AND key = ?3"
+		set = `INSERT INTO user_shell_preferences (user_id, fort, key, value) VALUES (?1, ?2, ?3, ?4)
+			ON CONFLICT (user_id, fort, key) DO UPDATE SET value = excluded.value`
+		owner = []any{s.owner.UserID, s.owner.Fort}
+	}
 	return dbErr(s.inTx(ctx, func(tx *sql.Tx) error {
-		for k, v := range changes {
-			q, args := "DELETE FROM shell_preferences WHERE key = ?1", []any{k}
-			if v != nil {
-				q = "INSERT INTO shell_preferences (key, value) VALUES (?1, ?2) ON CONFLICT (key) DO UPDATE SET value = excluded.value"
-				args = append(args, *v)
+		// In order, so that two requests of a user never wait for each other's rows.
+		for _, k := range slices.Sorted(maps.Keys(changes)) {
+			q, args := remove, append(slices.Clone(owner), k)
+			if v := changes[k]; v != nil {
+				q, args = set, append(args, *v)
 			}
 			if _, err := tx.ExecContext(ctx, s.sql(q), args...); err != nil {
 				return err

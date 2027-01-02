@@ -73,7 +73,6 @@ function installFake({ items, android }: { items: FakeJob[]; android: boolean })
 
 async function open(page: Page, items: FakeJob[], { android = false, scheme = 'dark' } = {}): Promise<void> {
   await page.clock.install({ time: NOW });
-  await page.addInitScript((t) => localStorage.setItem('wf-theme', t), scheme);
   if (!android) await page.addInitScript(installHostMock);
   await page.addInitScript(installFake, { items, android });
   await page.setViewportSize(android ? { width: 390, height: 740 } : { width: 680, height: 620 });

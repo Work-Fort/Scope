@@ -11,6 +11,7 @@ import type { AddressInfo } from 'node:net';
 import { extname, join } from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
 import { CHAT_PATH, ShellHarness, installHostMock } from './harness';
+import { saveSettings } from './settings';
 
 const NOW = Date.UTC(2026, 11, 25, 9, 0, 0);
 const EVENT = 'workfort://sudo-approvals';
@@ -76,11 +77,10 @@ function installFakeApp({ requests, view, runs }: { requests: any[]; view: any; 
 
 async function open(page: Page, requests: Fake[], view: unknown, scheme = 'dark', origin = '', runs: Fake[] = []): Promise<void> {
   await page.clock.install({ time: NOW });
-  await page.addInitScript((t) => localStorage.setItem('wf-theme', t), scheme);
   await page.addInitScript(installHostMock);
   await page.addInitScript(installFakeApp, { requests, view, runs });
   await page.setViewportSize({ width: 680, height: 620 });
-  await page.goto(`${origin}/sudo-approval.html`);
+  await page.goto(`${origin}/sudo-approval.html?theme=${scheme}`);
 }
 
 const review = (id: string, from_list = false) => ({ kind: 'review', id, from_list });
@@ -1008,7 +1008,7 @@ if (dir) {
   }
   for (const scheme of ['dark', 'light']) {
     test(`screenshot settings ${scheme}`, async ({ page }) => {
-      await page.addInitScript((t) => localStorage.setItem('wf-theme', t), scheme);
+      await saveSettings(page, { 'wf-theme': scheme });
       const h = new ShellHarness(page, 'desktop');
       await h.install();
       await page.addInitScript(() => {

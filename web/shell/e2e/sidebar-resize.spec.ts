@@ -6,13 +6,14 @@
  */
 import { expect, test, type Page } from '@playwright/test';
 import { CHAT_PATH, ShellHarness } from './harness';
+import { saveSettings } from './settings';
 
 async function open(page: Page, scheme: 'light' | 'dark' = 'light') {
   await page.emulateMedia({ colorScheme: scheme });
-  await page.addInitScript((t) => {
+  await page.addInitScript(() => {
     (globalThis as any).__syntheticRemoteSidebar = true;
-    localStorage.setItem('wf-theme', t);
-  }, scheme);
+  });
+  await saveSettings(page, { 'wf-theme': scheme });
   const h = new ShellHarness(page, 'web');
   await h.install();
   await page.goto(`${CHAT_PATH}?channel=A`);

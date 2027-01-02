@@ -8,6 +8,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { CHAT_PATH, ShellHarness, type Mode } from './harness';
 import { stackUpdates } from '../src/lib/local-stack.fixture';
+import { saveSettings } from './settings';
 
 const SHOTS = process.env.SETTINGS_SIZE_SHOTS;
 const WEB_TABS = ['general', 'forts', 'notifications', 'theme', 'access', 'about'];
@@ -28,13 +29,7 @@ interface Options {
 
 async function openSettings(page: Page, mode: Mode, { scheme = 'dark', textScale = 1 }: Options = {}): Promise<void> {
   await page.emulateMedia({ reducedMotion: 'reduce' });
-  await page.addInitScript(
-    ([theme, scale]) => {
-      localStorage.setItem('wf-theme', theme);
-      localStorage.setItem('wf-text-scale', scale);
-    },
-    [scheme, String(textScale)] as const,
-  );
+  await saveSettings(page, { 'wf-theme': scheme, 'wf-text-scale': String(textScale) });
   const h = new ShellHarness(page, mode);
   await h.install();
   if (mode === 'desktop') {

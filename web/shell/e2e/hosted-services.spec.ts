@@ -7,6 +7,7 @@
  */
 import { expect, test, type Page, type Request } from '@playwright/test';
 import { CHAT_PATH, FORT, ShellHarness } from './harness';
+import { saveSettings } from './settings';
 
 const AREAS = ['Billing', 'Catalog', 'Checkout', 'Docs', 'Events', 'Identity', 'Ledger', 'Maps', 'Reports', 'Search'];
 const KINDS = ['Admin', 'Dashboard', 'Metrics', 'Preview', 'Queue'];
@@ -47,7 +48,7 @@ const shot = async (page: Page, name: string) => {
 
 for (const scheme of ['light', 'dark'] as const) {
   test(`find a hosted service by project (${scheme})`, async ({ page }) => {
-    await page.addInitScript((t) => localStorage.setItem('wf-theme', t), scheme);
+    await saveSettings(page, { 'wf-theme': scheme });
     await open(page);
     await page.locator('.app-launcher__trigger').click();
     const menu = page.locator('.app-launcher');
@@ -104,7 +105,7 @@ const CHAT_ENTRY = `/forts/${FORT}/api/chat/ui/remoteEntry.js`;
 
 for (const scheme of ['light', 'dark'] as const) {
   test(`a project-hosted UI is never loaded, and says so (${scheme})`, async ({ page }) => {
-    await page.addInitScript((t) => localStorage.setItem('wf-theme', t), scheme);
+    await saveSettings(page, { 'wf-theme': scheme });
     const { h, scripts } = await openService(page, CHAT_PATH, [CHAT, HOSTED_ADMIN]);
     // The fort's own app loads, so a hosted script would have been seen.
     await expect(page.locator('.synthetic-remote')).toBeVisible();
@@ -176,7 +177,7 @@ async function stubLaunch(page: Page) {
 
 for (const scheme of ['light', 'dark'] as const) {
   test(`a hosted service opens in its own tab, on a click only (${scheme})`, async ({ page, context }) => {
-    await page.addInitScript((t) => localStorage.setItem('wf-theme', t), scheme);
+    await saveSettings(page, { 'wf-theme': scheme });
     // Its address, as a link on another site would open it.
     const { scripts, pylon } = await openService(page, `/forts/${FORT}/rt_1`, [CHAT, OPENABLE]);
     await context.addCookies([{ name: 'session', value: 'scope-secret', url: page.url() }]);

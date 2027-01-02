@@ -60,8 +60,16 @@ func contract(t *testing.T, address string) {
 
 	check("no shell preferences", must(db.ShellPreferences(ctx)), map[string]string{})
 	ok(db.UpdateShellPreferences(ctx, map[string]*string{"wf-theme": ptr("dark"), "wf-clock": ptr("h12"), "gone": nil}))
-	ok(db.ForOwner(domain.Owner{UserID: "u", Fort: "f"}).UpdateShellPreferences(ctx, map[string]*string{"wf-theme": ptr("light"), "wf-clock": nil}))
-	check("shell preferences", must(db.ShellPreferences(ctx)), map[string]string{"wf-theme": "light"})
+	ok(db.ForOwner(domain.Owner{Fort: "f"}).UpdateShellPreferences(ctx, map[string]*string{"wf-theme": ptr("light"), "wf-clock": nil}))
+	check("shell preferences of the app's user", must(db.ShellPreferences(ctx)), map[string]string{"wf-theme": "light"})
+	u, v, elsewhere := db.ForOwner(domain.Owner{UserID: "u", Fort: "f"}), db.ForOwner(domain.Owner{UserID: "v", Fort: "f"}), db.ForOwner(domain.Owner{UserID: "u", Fort: "g"})
+	ok(u.UpdateShellPreferences(ctx, map[string]*string{"wf-theme": ptr("dark"), "wf-clock": ptr("h12"), "gone": nil}))
+	ok(u.UpdateShellPreferences(ctx, map[string]*string{"wf-theme": ptr("light"), "wf-clock": nil, "a": ptr("")}))
+	ok(v.UpdateShellPreferences(ctx, map[string]*string{"wf-theme": ptr("dark"), "a": nil}))
+	check("u's shell preferences", must(u.ShellPreferences(ctx)), map[string]string{"wf-theme": "light", "a": ""})
+	check("v's shell preferences", must(v.ShellPreferences(ctx)), map[string]string{"wf-theme": "dark"})
+	check("u's in another fort", must(elsewhere.ShellPreferences(ctx)), map[string]string{})
+	check("the app's user's after theirs", must(db.ShellPreferences(ctx)), map[string]string{"wf-theme": "light"})
 
 	fort := domain.Fort{Name: "a", Local: true, Pylon: ptr("https://p"), Services: []domain.ServiceConfig{{URL: "http://s1"}, {URL: "http://s2"}}}
 	ok(db.UpsertFort(ctx, fort))

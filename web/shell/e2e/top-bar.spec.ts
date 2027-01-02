@@ -8,6 +8,7 @@
  */
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { CHAT_PATH, ShellHarness } from './harness';
+import { saveSettings } from './settings';
 
 const SHOTS = process.env.TOP_BAR_SHOTS;
 const TRANSPARENT = 'rgba(0, 0, 0, 0)';
@@ -23,7 +24,7 @@ const tapSize = (button: Locator) =>
   });
 
 async function openShell(page: Page, theme: 'dark' | 'light', path = CHAT_PATH): Promise<ShellHarness> {
-  await page.addInitScript((t) => localStorage.setItem('wf-theme', t), theme);
+  await saveSettings(page, { 'wf-theme': theme });
   const h = new ShellHarness(page, 'web');
   await h.install();
   await page.goto(path);

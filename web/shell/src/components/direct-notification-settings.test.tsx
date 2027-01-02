@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { savedSettings } from '../lib/saved-settings.fixture';
 
 const TITLE = 'Direct notifications (skip Google and WorkFort relay)';
 const CAPTION = 'Connect directly to your Fort instead of using Google push or WorkFort relay.';
@@ -10,7 +11,7 @@ let dispose: (() => void) | undefined;
 let flush: () => void;
 beforeEach(() => {
   vi.resetModules();
-  localStorage.clear();
+  savedSettings.clear();
 });
 afterEach(() => {
   dispose?.();

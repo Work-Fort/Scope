@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { savedSettings } from './saved-settings.fixture';
 import {
   MAX_WAV_BYTES,
   appSoundMode,
@@ -159,7 +160,7 @@ describe('playback', () => {
     clearSoundCache();
     resetSoundCooldowns();
     resetAudioContext();
-    localStorage.clear();
+    savedSettings.clear();
     setAppSoundMode('alpha', 'app');
   });
 
@@ -197,7 +198,7 @@ describe('playback', () => {
     expect(await play({ service: 'alpha' })).toBe('muted');
     setAppSoundMode('alpha', 'system');
     expect(await play({ service: 'alpha' })).toBe('system');
-    expect(JSON.parse(localStorage.getItem('wf-notification-sounds')!)).toEqual({ alpha: 'system' });
+    expect(JSON.parse(savedSettings.getItem('wf-notification-sounds')!)).toEqual({ alpha: 'system' });
     // A preview ignores all of them.
     suppressed = true;
     expect(await play({ service: 'alpha', preview: true })).toBe('played');
@@ -260,7 +261,7 @@ describe('playback', () => {
 
 describe('service names and expectations', () => {
   beforeEach(() => {
-    localStorage.clear();
+    savedSettings.clear();
     for (const name of ['gamma', 'gamma-two', 'beta']) setAppSoundMode(name, 'app');
     clearSoundCache();
     resetSoundCooldowns();
@@ -336,7 +337,7 @@ describe('per-app mute bridge', () => {
   let started: number;
   const stops: Array<() => void> = [];
   const bridge = () => window.__WORKFORT_SOUNDS__!;
-  const stored = () => JSON.parse(localStorage.getItem('wf-notification-sounds') ?? '{}') as unknown;
+  const stored = () => JSON.parse(savedSettings.getItem('wf-notification-sounds') ?? '{}') as unknown;
   const follow = (service: string, cb: (muted: boolean) => void = () => {}) => {
     const spy = vi.fn(cb);
     stops.push(bridge().onMutedChange(service, spy));
@@ -348,7 +349,7 @@ describe('per-app mute bridge', () => {
     listed = [];
     registerSoundSources({ fort: () => 'home', services: () => listed, suppressed: () => false });
     for (const name of ['gamma', 'gamma-two', 'alpha', 'beta']) setAppSoundMode(name, 'app');
-    localStorage.clear();
+    savedSettings.clear();
     listed = [
       { name: 'gamma', notification_sounds: { default: '/ui/d.wav' } },
       { name: 'alpha', notification_sounds: { default: '/ui/d.wav' } },

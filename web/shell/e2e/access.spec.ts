@@ -6,13 +6,14 @@
  */
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { answerRead, bundleBody, bundlesBody, FLOW_REFUSAL, flowEntry, flowReport, FORT, HIVE, LONG_VERSION, NEXUS_BASE, nexusEntry, nexusPolicy, nexusReport, nexusSource, serviceEntry } from '../src/access/fixture';
+import { saveSettings } from './settings';
 
 const SHOTS = process.env.ACCESS_SHOTS;
 const EDITOR = `/forts/${FORT}/access/service/combine`;
 
 async function stub(page: Page, theme: 'dark' | 'light' = 'dark', flow: object = { ...flowEntry, capability_base_paths: {} }): Promise<string[]> {
   const writes: string[] = [];
-  await page.addInitScript((t) => localStorage.setItem('wf-theme', t), theme);
+  await saveSettings(page, { 'wf-theme': theme });
   await page.routeWebSocket(/\/ws\/shell$/, () => {});
   await page.route((u) => u.pathname === '/api/forts', (r) => r.fulfill({ json: [{ name: FORT, local: true, embedded: true }] }));
   await page.route((u) => u.pathname === '/api/notifications', (r) => r.fulfill({ json: { notifications: [], unread: 0 } }));

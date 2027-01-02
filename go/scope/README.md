@@ -37,7 +37,7 @@ Rust server before it made.
 | `internal/host`, `internal/loopback` | the apps' private backend, reachable by their own WebView only |
 | `internal/blackbox`, `internal/testfort` | the contract, checked against the running server; a fort for tests |
 
-Notifications, preferences, replay cursors and `/ws/shell` belong to one signed-in user of the fort. The web
+Notifications, preferences, the shell's settings (`/api/shell-preferences`), replay cursors and `/ws/shell` belong to one signed-in user of the fort. The web
 server asks the sign-in service whose session a request has before it reads anything else: `401` without one, `503`
 when it can't tell. Changes, `/ws/shell` and WebSockets to services must come from Scope's own origin (`403`): the request's `Host`, or
 `public_origin` in `config.yaml` behind a proxy that changes it. A user's notification streams run while they have a

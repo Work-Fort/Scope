@@ -8,6 +8,7 @@
  */
 import { expect, test, type Page } from '@playwright/test';
 import { FORT, ShellHarness } from './harness';
+import { saveSettings, savedJson } from './settings';
 
 type Entry = { name: string; label: string; base_url: string; connected: boolean; ui: boolean; [key: string]: unknown };
 const app = (label: string, more: Partial<Entry> = {}): Entry => {
@@ -20,11 +21,11 @@ const HOSTED = Array.from({ length: 12 }, (_, i) => app(`Service${i}`, { connect
 
 const row = (page: Page, label: string) => page.locator('.service-status__table tbody tr').filter({ hasText: label });
 const warning = (page: Page) => page.locator('[data-unencrypted-services]');
-const prefs = (page: Page) => page.evaluate(() => JSON.parse(localStorage.getItem('wf-notification-prefs') ?? '{}'));
+const prefs = (page: Page) => savedJson(page, 'wf-notification-prefs');
 
 async function open(page: Page, entries: Entry[], width = 1440) {
   await page.setViewportSize({ width, height: 900 });
-  await page.addInitScript(() => localStorage.setItem('wf-theme', 'dark'));
+  await saveSettings(page, { 'wf-theme': 'dark' });
   const h = new ShellHarness(page, 'web');
   await h.install();
   h.serviceEntries = () => entries;

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { savedSettings } from '../lib/saved-settings.fixture';
 import { flush } from 'solid-js';
 import { render } from '@solidjs/web';
 import { crowdedLines, plainWordButtons } from '../lib/settings-rules.fixture';
@@ -43,7 +44,7 @@ describe('LocalStackSettings', () => {
 
   beforeEach(() => {
     store.resetLocalStack();
-    localStorage.clear();
+    savedSettings.clear();
     desktop.getLocalStackUpdates.mockReset().mockResolvedValue(stackUpdates());
     desktop.applyLocalStackUpdates.mockReset();
   });

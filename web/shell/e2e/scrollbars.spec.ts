@@ -7,6 +7,7 @@
  */
 import { expect, test, type Page } from '@playwright/test';
 import { FORT, ShellHarness } from './harness';
+import { saveSettings } from './settings';
 
 // Headless Chromium hides scrollbars.
 test.use({ launchOptions: { ignoreDefaultArgs: ['--hide-scrollbars'] } });
@@ -37,7 +38,7 @@ const scrollbar = (page: Page, selector: string) =>
 for (const theme of ['dark', 'light'] as const) {
   test(`${theme}: Service Status and Settings scroll with a thin bar on a clear track`, async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 600 });
-    await page.addInitScript((t) => localStorage.setItem('wf-theme', t), theme);
+    await saveSettings(page, { 'wf-theme': theme });
     const h = new ShellHarness(page, 'web');
     await h.install();
     h.serviceEntries = () => SERVICES;

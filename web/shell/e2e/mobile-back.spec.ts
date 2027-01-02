@@ -6,6 +6,7 @@
  */
 import { expect, test, type Page } from '@playwright/test';
 import { CHAT_PATH, ShellHarness } from './harness';
+import { saveSettings } from './settings';
 
 test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: false });
 
@@ -132,7 +133,7 @@ test.describe('swipe', () => {
       const h = new ShellHarness(page, 'web');
       await h.install();
       await page.addInitScript(installSidebarFixture);
-      await page.addInitScript((v) => localStorage.setItem('wf-handedness', v), hand);
+      await saveSettings(page, { 'wf-handedness': hand });
       await openShell(page, h);
       await openSidebar(page);
 

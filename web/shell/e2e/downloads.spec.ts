@@ -9,6 +9,7 @@
  */
 import { expect, test, type Page } from '@playwright/test';
 import { CHAT_PATH, ShellHarness } from './harness';
+import { saveSettings } from './settings';
 
 const item = (id: number, over: object = {}) => ({
   id, name: 'WorkFort-demo-recording.mp4', state: 'running', downloaded: 142_000_000, total: 424_000_000,
@@ -41,7 +42,7 @@ function mockDownloads(initial: unknown[]): void {
 }
 
 async function openShell(page: Page, downloads: unknown[], scheme: 'light' | 'dark' = 'dark'): Promise<void> {
-  await page.addInitScript((t) => localStorage.setItem('wf-theme', t), scheme);
+  await saveSettings(page, { 'wf-theme': scheme });
   const h = new ShellHarness(page, 'desktop');
   await h.install();
   await page.addInitScript(mockDownloads, downloads);

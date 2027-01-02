@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { savedSettings } from '../lib/saved-settings.fixture';
 import { flush } from 'solid-js';
 import { render } from '@solidjs/web';
 import FortSettings from './fort-settings';
@@ -67,7 +68,7 @@ describe('Settings > Forts', () => {
     leaveNative();
     resetFortsForTests();
     document.body.innerHTML = '';
-    localStorage.clear();
+    savedSettings.clear();
     vi.unstubAllGlobals();
   });
 

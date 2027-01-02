@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { savedSettings } from '../lib/saved-settings.fixture';
 
 const api = vi.hoisted(() => ({
   fetchFortTheme: vi.fn<(fort: string) => Promise<unknown>>(),
@@ -28,7 +29,7 @@ const flush = () => new Promise((r) => setTimeout(r, 0));
 
 describe('fort theme', () => {
   beforeEach(() => {
-    localStorage.clear();
+    savedSettings.clear();
     api.fetchFortTheme.mockReset();
     resetToFortDefault();
   });

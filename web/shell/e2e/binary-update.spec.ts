@@ -7,6 +7,7 @@
  */
 import { expect, test, type Page } from '@playwright/test';
 import { CHAT_PATH, ShellHarness } from './harness';
+import { saveSettings } from './settings';
 
 /** Answers the commands for a replaced binary on top of the harness's app. */
 function mockBinaryUpdate(): void {
@@ -21,7 +22,7 @@ function mockBinaryUpdate(): void {
 const card = (page: Page) => page.locator('.shell-banners void-toast');
 
 async function openShell(page: Page, scheme: 'light' | 'dark' = 'dark'): Promise<void> {
-  await page.addInitScript((t) => localStorage.setItem('wf-theme', t), scheme);
+  await saveSettings(page, { 'wf-theme': scheme });
   const h = new ShellHarness(page, 'desktop');
   await h.install();
   await page.addInitScript(mockBinaryUpdate);

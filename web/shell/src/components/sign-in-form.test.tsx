@@ -28,7 +28,6 @@ describe('SignInForm', () => {
     dispose?.();
     dispose = undefined;
     document.body.innerHTML = '';
-    window.sessionStorage.clear();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
     leaveNative();

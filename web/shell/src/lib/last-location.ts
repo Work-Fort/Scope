@@ -6,7 +6,7 @@
  * - Stored in the shell's settings (`shell-storage.ts`, `wf-last-location-v1`) on every platform, and in
  *   the desktop app also in a crash-safe file (`last-location.json`, written with
  *   an atomic rename): WebKitGTK hard exits
- *   and Android process kills can drop `localStorage` writes.
+ *   and Android process kills can drop the last request.
  * - Only shallow state is kept: one-shot jump parameters (`seq`, `message_id`,
  *   `messageId`, `install`) are stripped, so a restart never replays a jump to
  *   a message.
@@ -96,7 +96,7 @@ export function parseLastLocation(raw: unknown): LastLocation | null {
 
 let current: LastLocation | null = null;
 
-function readLocalStorage(): LastLocation | null {
+function readSettings(): LastLocation | null {
   try {
     return parseLastLocation(shellStorage.getItem(LAST_LOCATION_STORAGE_KEY));
   } catch {
@@ -106,7 +106,7 @@ function readLocalStorage(): LastLocation | null {
 
 /** The saved location (after {@link hydrateLastLocation}, or from the shell's settings). */
 export function getLastLocation(): LastLocation | null {
-  if (!current) current = readLocalStorage();
+  if (!current) current = readSettings();
   return current;
 }
 
@@ -120,7 +120,7 @@ export function savedSubRoute(fort: string): string | null {
  * crash-safe file is read too (with a short timeout); the newer value wins.
  */
 export async function hydrateLastLocation(timeoutMs = 1500): Promise<void> {
-  const local = readLocalStorage();
+  const local = readSettings();
   let file: LastLocation | null = null;
   if (hostHas('get_last_location')) {
     file = await Promise.race([

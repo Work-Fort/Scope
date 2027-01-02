@@ -72,8 +72,9 @@ type Store interface {
 	Preference(ctx context.Context, service string) (Level, error)
 	SetPreference(ctx context.Context, service string, l Level) error
 
-	// ShellPreferences are the shell's own settings in the apps: opaque text by key,
-	// for the one user of the machine. ForOwner doesn't change them.
+	// ShellPreferences are the shell's own settings: opaque text by key. On the web
+	// server each user has their own. In the apps they are those of the one user of
+	// the machine, for all forts.
 	ShellPreferences(ctx context.Context) (map[string]string, error)
 	// UpdateShellPreferences stores all changes or none; nil deletes a key.
 	UpdateShellPreferences(ctx context.Context, changes map[string]*string) error

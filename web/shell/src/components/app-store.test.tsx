@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { savedSettings } from '../lib/saved-settings.fixture';
 import { flush } from 'solid-js';
 import { renderAtRoute } from '../test-router';
 import AppStore from './app-store';
@@ -94,7 +95,7 @@ describe('App Store', () => {
     dispose?.();
     stopPolling();
     document.body.innerHTML = '';
-    localStorage.clear();
+    savedSettings.clear();
     vi.unstubAllGlobals();
   });
 
@@ -241,7 +242,7 @@ describe('App Store', () => {
   });
 
   it('ignores a catalog address that this browser saved earlier', async () => {
-    localStorage.setItem('workfort:app-store:catalog-url', 'http://apps.lan/catalog.json');
+    savedSettings.setItem('workfort:app-store:catalog-url', 'http://apps.lan/catalog.json');
     await mount();
     expect($('[data-catalog-app="example-app"]')).not.toBeNull();
     expect(calls.some((c) => c.url.includes('apps.lan'))).toBe(false);
@@ -423,7 +424,7 @@ describe('App Store', () => {
         expect(said('[data-step]')).toBe('Step 2 of 2');
         expect(envFile()).toContain('OIDC_AUDIENCE=fort-apps');
         // Nothing was entered, so nothing is kept that could go stale.
-        expect(localStorage.getItem(OIDC)).toBeNull();
+        expect(savedSettings.getItem(OIDC)).toBeNull();
 
         await press('back');
         if (!$('[data-oidc="audience"]')) toggleAdvanced();
@@ -449,7 +450,7 @@ describe('App Store', () => {
       });
 
       it('goes on with the saved audience and the issuer when Pylon tells nothing', async () => {
-        localStorage.setItem(OIDC, JSON.stringify({ audience: 'saved-apps' }));
+        savedSettings.setItem(OIDC, JSON.stringify({ audience: 'saved-apps' }));
         await open();
         expect(asked()).toEqual([]);
         toggleAdvanced();
@@ -485,7 +486,7 @@ describe('App Store', () => {
       expect($('.app-store-dialog void-field[error]')).toBeNull();
       await press('next');
       expect(said('[data-step]')).toBe('Step 2 of 3');
-      expect(JSON.parse(localStorage.getItem(OIDC)!)).toEqual({ audience: 'workfort' });
+      expect(JSON.parse(savedSettings.getItem(OIDC)!)).toEqual({ audience: 'workfort' });
 
       dispose();
       await open();
@@ -511,7 +512,7 @@ describe('App Store', () => {
     });
 
     it('asks for the one address that only works where the Fort runs, with its key address', async () => {
-      localStorage.setItem(OIDC, JSON.stringify({ audience: 'workfort' }));
+      savedSettings.setItem(OIDC, JSON.stringify({ audience: 'workfort' }));
       routes[TOKENS] = () => json({ issuer_url: 'https://id.example.com', jwks_url: 'http://pylon:18000/jwks' });
       await open();
       expect([...document.querySelectorAll('[data-oidc]')].map((e) => e.getAttribute('data-oidc'))).toEqual(['issuer', 'jwksUrl']);
@@ -531,7 +532,7 @@ describe('App Store', () => {
     });
 
     it('opens Advanced settings when something there is wrong', async () => {
-      localStorage.setItem(OIDC, JSON.stringify({ audience: 'workfort' }));
+      savedSettings.setItem(OIDC, JSON.stringify({ audience: 'workfort' }));
       await open();
       type('[data-bind="library"]', '/srv/library');
       toggleAdvanced();
@@ -543,7 +544,7 @@ describe('App Store', () => {
     });
 
     it('goes from the settings to the files to adding the app', async () => {
-      localStorage.setItem(OIDC, JSON.stringify({ audience: 'workfort' }));
+      savedSettings.setItem(OIDC, JSON.stringify({ audience: 'workfort' }));
       const write = vi.fn(async () => {});
       vi.stubGlobal('navigator', Object.assign(Object.create(navigator), { clipboard: { writeText: write } }));
       routes['POST /forts/home/api/admin/services?wait=true'] = (_u, init) => json({ id: 'svc_new', ...JSON.parse(init.body as string) }, 201);
@@ -584,7 +585,7 @@ describe('App Store', () => {
     });
 
     it('keeps the window open with the reason when the app cannot be added', async () => {
-      localStorage.setItem(OIDC, JSON.stringify({ audience: 'workfort' }));
+      savedSettings.setItem(OIDC, JSON.stringify({ audience: 'workfort' }));
       routes['POST /forts/home/api/admin/services?wait=true'] = () => json({ error: 'the name is taken' }, 409);
       await open();
       type('[data-bind="library"]', '/srv/library');
@@ -621,7 +622,7 @@ describe('App Store', () => {
     const NOTE = 'No longer listed in the catalog. It stays registered until you remove it.';
     const core = { id: 'svc_c0re', name: 'flow', url: 'http://flow:17200', label: 'Flow' };
     const installed = { service: 'svc_0a1b', catalog: DEFAULT_CATALOG_URL, id: 'notes-id', name: 'notes' };
-    const remember = (over = {}) => localStorage.setItem(INSTALLS, JSON.stringify([{ ...installed, ...over }]));
+    const remember = (over = {}) => savedSettings.setItem(INSTALLS, JSON.stringify([{ ...installed, ...over }]));
     const flagged = () => document.querySelectorAll('[data-delisted], [data-delisted-note]').length;
 
     beforeEach(() => {
@@ -644,7 +645,7 @@ describe('App Store', () => {
       click('[data-action="confirm-delete"]');
       await settle();
       expect($('[data-installed="svc_0a1b"]')).toBeNull();
-      expect(localStorage.getItem(INSTALLS)).toBeNull();
+      expect(savedSettings.getItem(INSTALLS)).toBeNull();
     });
 
     it('never flags core services and custom apps', async () => {
@@ -718,7 +719,7 @@ describe('App Store', () => {
       type('[data-field="name"]', 'wiki');
       click('[data-action="save"]');
       await settle();
-      expect(localStorage.getItem(INSTALLS)).toBeNull();
+      expect(savedSettings.getItem(INSTALLS)).toBeNull();
 
       $('[data-catalog-app="example-app"] void-card-title a')!.click();
       await settle();
@@ -732,7 +733,7 @@ describe('App Store', () => {
         click(`[data-action="${action}"]`);
         await settle();
       }
-      expect(JSON.parse(localStorage.getItem(INSTALLS)!)).toEqual([
+      expect(JSON.parse(savedSettings.getItem(INSTALLS)!)).toEqual([
         { service: 'svc_1', catalog: DEFAULT_CATALOG_URL, id: 'example-app', name: 'example-app' },
       ]);
       expect(flagged()).toBe(0);
@@ -793,7 +794,7 @@ describe('App Store on Local WorkFort (Phase B)', () => {
     dispose = undefined;
     stopPolling();
     document.body.innerHTML = '';
-    localStorage.clear();
+    savedSettings.clear();
     vi.unstubAllGlobals();
   });
 
@@ -1106,7 +1107,7 @@ describe('App Store sources', () => {
     dispose = undefined;
     stopPolling();
     document.body.innerHTML = '';
-    localStorage.clear();
+    savedSettings.clear();
     vi.unstubAllGlobals();
   });
 
@@ -1364,7 +1365,7 @@ describe('App Store sources', () => {
   it('keeps an app of two sources apart, and opens the one a link names', async () => {
     routes[`GET ${COMPANY.url}`] = () => json(catalogOf([entry('flow')]));
     routes['GET /forts/home/api/admin/services'] = () => json({ services: [{ id: 'svc_1', name: 'flow', url: 'http://flow', label: 'flow' }] });
-    localStorage.setItem('workfort:app-store:installs:home', JSON.stringify([{ service: 'svc_1', catalog: COMPANY.url, id: 'flow', name: 'flow' }]));
+    savedSettings.setItem('workfort:app-store:installs:home', JSON.stringify([{ service: 'svc_1', catalog: COMPANY.url, id: 'flow', name: 'flow' }]));
     await open('/forts/home/apps?install=flow&source=src_1');
     expect(names()).toEqual(['flow', 'hive', 'flow']);
     const cards = [...document.querySelectorAll('[data-catalog-app="flow"]')];
@@ -1414,7 +1415,7 @@ describe('App Store deep links', () => {
     dispose?.();
     stopPolling();
     document.body.innerHTML = '';
-    localStorage.clear();
+    savedSettings.clear();
     vi.unstubAllGlobals();
   });
 

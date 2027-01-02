@@ -6,6 +6,7 @@
  */
 import { expect, test, type Page, type Route } from '@playwright/test';
 import { CHAT_PATH, FORT, ShellHarness } from './harness';
+import { saveSettings, serveLook } from './settings';
 
 const SHOTS = process.env.LOADING_SHOTS;
 const SLOW = 'Still loading. This can take a moment on a slow connection.';
@@ -174,8 +175,9 @@ test("Chat's shapes don't pulse for people who turned motion off", async ({ page
 
 for (const [theme, background] of [['dark', 'rgb(0, 0, 0)'], ['light', 'rgb(255, 255, 255)']]) {
   test(`a page starts with the ${theme} background, then the fort's bar, icon and name at once`, async ({ page }) => {
-    await page.addInitScript((t) => {
-      localStorage.setItem('wf-theme', t);
+    await saveSettings(page, { 'wf-theme': theme! });
+    await serveLook(page);
+    await page.addInitScript(() => {
       // What each painted frame shows of the first screen, and how clearly.
       const frames: string[] = ((globalThis as any).__frames = []);
       const look = () => {
@@ -185,7 +187,7 @@ for (const [theme, background] of [['dark', 'rgb(0, 0, 0)'], ['light', 'rgb(255,
         requestAnimationFrame(look);
       };
       requestAnimationFrame(look);
-    }, theme);
+    });
     await new ShellHarness(page, 'web').install();
     const script = await hold(page, '/src/index.tsx');
     await hold(page, `/forts/${FORT}/api/session`);

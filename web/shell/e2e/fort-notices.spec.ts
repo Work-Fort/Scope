@@ -6,6 +6,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { CHAT_PATH, FORT, ShellHarness } from './harness';
 import { FakeNotices, NOTICES_ON, TELEMETRY_SENT } from '../src/lib/fort-notices.fixture';
+import { saveSettings } from './settings';
 
 const SHOTS = process.env.FORT_NOTICES_SHOTS;
 const shot = async (page: Page, name: string) => {
@@ -16,7 +17,7 @@ async function start(page: Page, { role = 'admin', setup = false, scheme = 'dark
   const h = new ShellHarness(page, 'web');
   h.otherForts = others;
   const pylon = new FakeNotices();
-  await page.addInitScript((theme) => localStorage.setItem('wf-theme', theme), scheme);
+  await saveSettings(page, { 'wf-theme': scheme });
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await h.install();
   const api = `/forts/${FORT}/api`;

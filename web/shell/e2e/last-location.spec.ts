@@ -7,6 +7,7 @@
  */
 import { expect, test } from '@playwright/test';
 import { CHAT_PATH, FORT, ShellHarness, type Mode } from './harness';
+import { saveSettings, savedJson } from './settings';
 
 const MODES: Mode[] = ['web', 'desktop'];
 const STORAGE_KEY = 'wf-last-location-v1';
@@ -26,7 +27,7 @@ for (const mode of MODES) {
       await h.waitForRemote('A');
       await expect(page.locator('.synthetic-remote #msg-95')).toHaveClass(/highlighted/);
       await expect
-        .poll(() => page.evaluate((k) => JSON.parse(localStorage.getItem(k) ?? 'null'), STORAGE_KEY))
+        .poll(() => savedJson(page, STORAGE_KEY))
         .toMatchObject({ version: 1, lastFort: FORT, perFort: { [FORT]: '/chat?channel=A' } });
 
       // Cold start: the app always opens at `/`.
@@ -43,7 +44,7 @@ for (const mode of MODES) {
       await page.goto(`/forts/${FORT}/status`);
       await h.waitForShell();
       await expect
-        .poll(() => page.evaluate((k) => JSON.parse(localStorage.getItem(k) ?? 'null')?.perFort, STORAGE_KEY))
+        .poll(() => savedJson(page, STORAGE_KEY).perFort)
         .toEqual({ [FORT]: '/status' });
 
       await page.goto('/');
@@ -71,7 +72,7 @@ for (const mode of MODES) {
     });
 
     if (mode === 'desktop') {
-      test('the crash-safe file restores the location when localStorage lost the write', async ({ page }) => {
+      test('the crash-safe file restores the location when the settings lost the write', async ({ page }) => {
         await page.goto(`${CHAT_PATH}?channel=B`);
         await h.waitForShell();
         await h.waitForRemote('B');
@@ -79,8 +80,9 @@ for (const mode of MODES) {
           .poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('__mock_last_location_file') ?? 'null')?.perFort))
           .toEqual({ [FORT]: '/chat?channel=B' });
 
-        // A hard exit before WebView storage was flushed.
-        await page.evaluate((k) => localStorage.removeItem(k), STORAGE_KEY);
+        // A hard exit before the last request arrived. The page that leaves must not send it again.
+        await page.goto('about:blank');
+        (await saveSettings(page)).delete(STORAGE_KEY);
         await page.goto('/');
         await h.waitForShell();
         await h.waitForRemote('B');
