@@ -16,7 +16,16 @@ on:
         description: Sign for a release, as far as the secrets are set. Only release-cli.yml does (CODE_SIGNING.md)
         type: boolean
         default: false
+      use_blacksmith:
+        description: Run the Linux and macOS jobs on Blacksmith's runners, as releases do; else on GitHub's
+        type: boolean
+        default: false
   workflow_dispatch:
+    inputs:
+      use_blacksmith:
+        description: Run the Linux and macOS jobs on Blacksmith's runners, as releases do; else on GitHub's
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -30,7 +39,7 @@ env:
 jobs:
   mfe-verifier:
     name: Microfrontend verifier
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.use_blacksmith && 'blacksmith-2vcpu-ubuntu-2404' || 'ubuntu-latest' }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
@@ -63,8 +72,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { arch: amd64, runner: ubuntu-24.04 }
-          - { arch: arm64, runner: ubuntu-24.04-arm }
+          - arch: amd64
+            runner: ${{ inputs.use_blacksmith && 'blacksmith-4vcpu-ubuntu-2404' || 'ubuntu-24.04' }}
+          - arch: arm64
+            runner: ${{ inputs.use_blacksmith && 'blacksmith-4vcpu-ubuntu-2404-arm' || 'ubuntu-24.04-arm' }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -98,10 +109,20 @@ jobs:
       - name: Tests with the shell inside, as a direct download
         working-directory: go/scope
         run: go test -count=1 -tags desktop,embed_web,direct_download ./internal/webdist ./internal/desktop/update ./cmd/scope-server
-      # kernel.apparmor_restrict_unprivileged_userns stays 1 in this job.
+      # kernel.apparmor_restrict_unprivileged_userns stays 1 in this job. Blacksmith's kernel
+      # may not have it. The test proves nothing then, and must not hold back a release:
+      # ci.yml runs it on GitHub's runners for each change.
       - name: WebKit's sandbox on a stock Ubuntu 24.04
         if: matrix.arch == 'amd64'
-        run: bash .mise/tasks/test-go-linux-package
+        env:
+          USE_BLACKSMITH: ${{ inputs.use_blacksmith }}
+        run: |
+          restricted="$(sysctl -n kernel.apparmor_restrict_unprivileged_userns || true)"
+          if [ "$USE_BLACKSMITH" = true ] && [ "$restricted" != 1 ]; then
+            echo "::warning::Skipped the WebKit sandbox test: this runner doesn't restrict user namespaces. ci.yml runs it."
+            exit 0
+          fi
+          bash .mise/tasks/test-go-linux-package
       - uses: actions/upload-artifact@v7
         with:
           name: release-linux-${{ matrix.arch }}
@@ -115,7 +136,7 @@ jobs:
 
   macos:
     name: macOS disk images
-    runs-on: blacksmith-6vcpu-macos-15
+    runs-on: ${{ inputs.use_blacksmith && 'blacksmith-6vcpu-macos-15' || 'macos-15' }}
     # Apple's notary service can take a while: four requests, one after the other.
     timeout-minutes: 200
     steps:
@@ -391,7 +412,7 @@ jobs:
 
   android:
     name: Android App Bundle
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.use_blacksmith && 'blacksmith-4vcpu-ubuntu-2404' || 'ubuntu-latest' }}
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7
@@ -416,7 +437,24 @@ jobs:
       - uses: gradle/actions/setup-gradle@v6
         with:
           cache-provider: basic # the default one is proprietary
+      # As in android-play-publish.yml: the SDK from mise.toml, so that nothing depends on
+      # one in Blacksmith's image.
+      - uses: jdx/mise-action@v5
+        if: inputs.use_blacksmith
+        with:
+          cache: false
+      - name: Install the Android SDK packages (Blacksmith)
+        if: inputs.use_blacksmith
+        run: |
+          printf 'y\n%.0s' {1..50} | mise exec -- sdkmanager --sdk_root="$ANDROID_HOME" \
+            "platforms;android-36" "build-tools;36.0.0" "ndk;30.0.16248370" > /dev/null
+          test -d "$NDK_HOME"
+          # The image may point these at an NDK of its own.
+          for name in ANDROID_NDK ANDROID_NDK_HOME ANDROID_NDK_ROOT; do
+            echo "$name=$NDK_HOME" >> "$GITHUB_ENV"
+          done
       - name: Install the Android SDK packages
+        if: ${{ !inputs.use_blacksmith }}
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0" "ndk;30.0.16248370" >/dev/null
       # The upload key stays with android-play-publish.yml.
       - name: Build with a key for tests, and check for Google Play
@@ -430,7 +468,7 @@ jobs:
 
   server:
     name: Web server and container
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.use_blacksmith && 'blacksmith-4vcpu-ubuntu-2404' || 'ubuntu-latest' }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7

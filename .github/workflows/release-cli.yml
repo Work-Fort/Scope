@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     steps:
       - uses: actions/checkout@v7
         with:
@@ -31,7 +31,7 @@ jobs:
 
   aur-build:
     name: Build & verify AUR package
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     steps:
       - uses: actions/checkout@v7
       - uses: actions/cache@v6
@@ -44,7 +44,7 @@ jobs:
 
   tag:
     name: Create Version Tag
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-2vcpu-ubuntu-2404
     # No tag, release or AUR push unless the AUR package builds and installs.
     needs: [test, aur-build]
     outputs:
@@ -102,11 +102,12 @@ jobs:
     with:
       version: ${{ needs.tag.outputs.new_tag }}
       sign: true
+      use_blacksmith: true
     secrets: inherit
 
   release:
     name: Create GitHub Release
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-2vcpu-ubuntu-2404
     needs: [tag, packages]
     # A failed desktop or Android build must not hold back the server's release and the
     # AUR push: the release then ships without the missing installers.
@@ -264,7 +265,7 @@ jobs:
 
   publish-image:
     name: Publish the container image
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 20
     needs: [tag, release]
     # always(): `release` may run after a failed package build (see above).
@@ -331,7 +332,7 @@ jobs:
 
   aur:
     name: Publish to AUR
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-2vcpu-ubuntu-2404
     needs: [tag, release]
     # always(): `release` may run after a failed package build (see above).
     if: always() && needs.tag.outputs.should_release == 'true' && needs.release.result == 'success'
@@ -380,7 +381,7 @@ jobs:
 
   android-play:
     name: Start the Google Play publish
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-2vcpu-ubuntu-2404
     needs: [tag, release]
     # Off until the repository variable is set; one set only on the play-publish
     # environment doesn't count here (docs/android-play-store.md).
@@ -405,7 +406,7 @@ jobs:
 
   chrome-extension:
     name: Start the Chrome Web Store publish
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-2vcpu-ubuntu-2404
     needs: [tag, release]
     # Off until the repository variable is set. It has a name of its own, so that neither
     # Google Play's setup nor the extension ID turns this on (docs/chrome-web-store.md).

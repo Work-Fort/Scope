@@ -10,6 +10,8 @@ the connection, sharing a tab, approvals and files.
 
     agent <- leased stream, binary Protobuf -> desktop app <- this protocol -> extension -> one tab
 
+Each shared tab has a connection of its own, and everything below is about one of them.
+
 ## Connection
 
 - The host is `app.workfort.browser_bridge`. The extension starts it with
@@ -23,8 +25,12 @@ the connection, sharing a tab, approvals and files.
   JSON is longer than Protobuf, so check the length of the JSON. The extension sends
   answers of up to 1 MiB in Protobuf, which are longer in JSON.
 - The host writes nothing but frames to stdout.
-- The extension connects when its popup opens, and stays connected while the popup is
-  open or a tab is shared. It never connects again by itself.
+- A connection has at most one shared tab at a time. The host takes a second `share` before
+  the `share_ended` of the first for an error, and ends the connection. For several tabs the
+  extension connects several times, and Chrome starts a host for each.
+- The extension connects when its popup opens on a tab that isn't shared, unless it has a
+  connection without a tab. It stays connected while the popup is open or the tab is shared.
+  It never connects again by itself.
 - Both send `hello` first. If the desktop app isn't running, the host exits without
   one. The popup shows `WorkFort desktop app is not running.` when there is no
   `hello` within 5 seconds, when the version is another, or when the host can't start.
@@ -151,7 +157,7 @@ attaches it again. It stays while an action runs, and while a `blocked` step wai
 isn't approved. If the browser doesn't let it attach, the action fails with `INVALID_REQUEST`
 and `not_executed`.
 
-**End of a share.** On **Stop sharing**, Cancel in the browser's own bar, or a closed
+**End of a share.** On **Stop sharing this tab**, **Stop** or **Stop all** in the list of the other shared tabs, Cancel in the browser's own bar, or a closed
 tab, the extension sends, in this order: an error for each open request (`CANCELLED` or
 `TARGET_CLOSED`), the same error for the session with an empty `request_id`, and
 `share_ended`. Nothing more happens on the page from the first of these on. Then the

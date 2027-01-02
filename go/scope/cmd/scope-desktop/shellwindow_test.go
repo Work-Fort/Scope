@@ -19,6 +19,7 @@ import (
 	"github.com/Work-Fort/Scope/go/scope/internal/devicebridge"
 	"github.com/Work-Fort/Scope/go/scope/internal/local/stack"
 	"github.com/Work-Fort/Scope/go/scope/internal/shellbridge"
+	"github.com/Work-Fort/Scope/go/scope/internal/webview"
 	"github.com/Work-Fort/Scope/go/scope/internal/wire"
 	"github.com/Work-Fort/Scope/go/scope/internal/wire/shellv1"
 )
@@ -216,6 +217,28 @@ func TestShellMainInvokeCannotEnableOrRetarget(t *testing.T) {
 	window, main := s.Bootstrap(), a.host.Bootstrap()
 	if !slices.Equal(window.Capabilities, shellWindowCommands) || window.Origin == main.Origin || window.Token == main.Token {
 		t.Errorf("the window's server: %v", window.Capabilities)
+	}
+}
+
+func TestShellWindowOpensAndEnds(t *testing.T) {
+	a := parts(t)
+	ask := shellAsk{task: taskAccess, fort: "team", fortID: "team x"}
+	var got webview.Options
+	a.shells.openWindow = func(o webview.Options) (*webview.Window, error) { got = o; return &webview.Window{}, nil }
+	if err := a.shells.create(ask); err != nil || a.shells.window == nil {
+		t.Fatal(err)
+	}
+	if got.Page.Token != a.shells.server.Bootstrap().Token || got.Title != "Shells - WorkFort" || got.Width != 640 || got.Height != 640 {
+		t.Errorf("%+v", got)
+	}
+	got.Closed()
+	if a.shells.window != nil || a.shells.server != nil || a.shells.cancel != nil {
+		t.Error("the window isn't forgotten")
+	}
+	// One that is gone before Open returns would else block every later one.
+	a.shells.openWindow = func(o webview.Options) (*webview.Window, error) { o.Closed(); return &webview.Window{}, nil }
+	if err := a.shells.create(ask); err == nil || a.shells.window != nil || a.shells.server != nil {
+		t.Errorf("kept a window that is gone: %v", err)
 	}
 }
 

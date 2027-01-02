@@ -229,7 +229,7 @@ func TestBrowserClientFromPackagedRuntime(t *testing.T) {
 	// The agent's machine runs already, with the address, when the user lends the tab.
 	t.Run("the address in the environment", func(t *testing.T) {
 		b := runningApp(t)
-		x := share(t)
+		x := share(t, b)
 		f := newFort(t, b)
 		id := f.device(true)
 		g := newGuest(t, f, x, archive)
@@ -261,7 +261,7 @@ func TestBrowserClientFromPackagedRuntime(t *testing.T) {
 	// Only Nexus's list says what is lent; the machine's environment never changes.
 	t.Run("the list of lent devices", func(t *testing.T) {
 		b := runningApp(t)
-		x := share(t)
+		x := share(t, b)
 		f := newFort(t, b)
 		id := f.device(true)
 		g := newGuest(t, f, x, archive)

@@ -112,7 +112,7 @@ func list(cursor string) *browserv1.BrowserBridgeRequest {
 func TestSharingFilesOverTheBridge(t *testing.T) {
 	b := runningApp(t)
 	s := newShelf(t, b.tabs)
-	x := share(t)
+	x := share(t, b)
 	f := newFort(t, b)
 	id := f.device(true)
 	home := t.TempDir()

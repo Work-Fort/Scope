@@ -1,468 +1,269 @@
 // SPDX-License-Identifier: Apache-2.0
 
-import { BrowserErrorCode } from '@workfort/proto';
-import { Debuggee } from './debuggee';
-import { originOf } from './origin';
-import {
-  decodeHostMessage,
-  encodeResponse,
-  HOST_NAME,
-  MAX_UNASKED,
-  PROTOCOL_VERSION,
-  type ExtensionMessage,
-  type HostMessage,
-  type Request,
-  type ShareEndReason,
-} from './protocol';
-import { ActionError, Session } from './session';
-import { IDLE, SharedTab, type FileInfo } from './tab';
+import { Connection, type Owner, type Share } from './connection';
+import { IDLE } from './tab';
 import { Toolbar } from './toolbar';
 
-/** What the popup shows. */
-export type View =
-  | { status: 'connecting' | 'disconnected' | 'idle' | 'failed' }
-  /** `working`: an agent is connected. `agent` is its name, '' if it has sent none. */
-  | {
-      status: 'shared';
-      working: boolean;
-      agent: string;
-      origin: string;
-      /** The desktop app can show who may use the tab. */
-      access: boolean;
-    };
-
-/** What the popup asks for. */
-export type PopupRequest = { share: number } | { access: true } | { files: true } | { stop: true };
-
-interface Share {
-  id: string;
-  /** The desktop app has been told of it. */
-  known: boolean;
-  tab: SharedTab;
-  session: Session | null;
-  lastGeneration: bigint;
+/** A shared tab, as the popup shows it. */
+export interface Tab {
+  tabId: number;
+  title: string;
+  /** An agent is connected. */
+  working: boolean;
+  /** Its name, '' if it has sent none. */
   agent: string;
   origin: string;
-  title: string;
 }
 
-interface Transfer {
-  received: number;
-  /** Ends when the page has every part so far. */
-  taken: Promise<void>;
-  take(part: string): Promise<void>;
-  done(file: FileInfo): void;
-  failed(e: Error): void;
+/** What the popup shows about its own tab, the one in front. */
+export type State =
+  | { status: 'connecting' | 'disconnected' | 'idle' | 'failed' }
+  /** `access`: the desktop app can show who may use the tab. */
+  | { status: 'shared'; working: boolean; agent: string; origin: string; access: boolean };
+
+/** What the popup shows. `others` are the other shared tabs, the oldest first. */
+export type View = State & { others: Tab[] };
+
+/** What the popup says: first which tab it is for, then what the user wants. The numbers are tabs. */
+export type PopupRequest =
+  | { tab: number }
+  | { share: number }
+  | { access: number }
+  | { files: number }
+  | { stop: number }
+  | { goTo: number }
+  | { stopOthers: true };
+
+interface Popup {
+  tab: number;
+  /** Its tab could not be shared. */
+  failed: boolean;
 }
 
-/** How long the desktop app may take to say hello. */
-const HELLO_TIME = 5000;
-/**
- * Tells the desktop app that this extension knows `tab_title_wanted` and
- * `device_access_offered`. Older apps take any version, but no other field.
- */
-const KNOWS = '+tab_title.open_device_access';
-const MAX_TITLE = 300;
-/** Where the shared tab is remembered, should the browser restart this worker. */
-const ATTACHED = 'attachedTab';
+/** Where the shared tabs are remembered, should the browser restart this worker. */
+const SHARED = 'sharedTabs';
 
-/** At most one shared tab, and the connection to the desktop app. */
-export class Copilot {
-  private readonly popups = new Set<chrome.runtime.Port>();
-  private host: chrome.runtime.Port | null = null;
-  private greeted = false;
-  private wantsTitles = false;
-  private offersAccess = false;
-  private helloTimer: ReturnType<typeof setTimeout> | undefined;
-  private share: Share | null = null;
-  /** The popup whose tab could not be shared. */
-  private failed: chrome.runtime.Port | null = null;
+/** The shared tabs, each with its own connection to the desktop app, and the popup. */
+export class Copilot implements Owner {
+  /** Each has a tab, except one that waits for the button in a popup. Those with tabs are in the order of sharing. */
+  private connections: Connection[] = [];
+  private readonly popups = new Map<chrome.runtime.Port, Popup>();
+  /** The tab that the user looks at, as far as it is known. */
+  private front: number | undefined;
+  private looks = 0;
   private readonly toolbar = new Toolbar();
-  private readonly transfers = new Map<string, Transfer>();
-  /** Whatever must be over before another tab can be shared. */
-  private settled: Promise<unknown>;
+  /** The tabs whose share is over, until the debugger has gone. */
+  private readonly closing = new Map<number, Promise<unknown>>();
+  /** Done when the tabs of a worker that has ended are free. */
+  private readonly recovered: Promise<unknown>;
+  /** What is saved, one after the other. */
+  private saved: Promise<unknown>;
 
-  /** `idleTime`: how long the debugger stays on the tab after the last action, in ms. */
+  /** `idleTime`: how long the debugger stays on a tab after the last action, in ms. */
   constructor(private readonly idleTime = IDLE) {
     // The browser keeps the icon of a worker that has ended.
     this.toolbar.show(null);
-    // A worker that has ended can't go on with its tab: let go of it.
-    this.settled = chrome.storage.session
-      .get(ATTACHED)
+    // A worker that has ended can't go on with its tabs: let go of them.
+    this.recovered = chrome.storage.session
+      .get(SHARED)
       .then(async (stored) => {
-        const tabId = stored[ATTACHED];
-        if (typeof tabId !== 'number') return;
-        await chrome.debugger.detach({ tabId }).catch(() => {});
-        await chrome.storage.session.remove(ATTACHED);
+        const tabs = stored[SHARED];
+        if (!Array.isArray(tabs)) return;
+        await Promise.all(tabs.map((tabId) => chrome.debugger.detach({ tabId }).catch(() => {})));
+        await chrome.storage.session.remove(SHARED);
       })
       .catch(() => {});
+    this.saved = this.recovered;
+  }
+
+  /** The connection of this shared tab. */
+  private of(tabId: number | undefined): Connection | undefined {
+    return tabId === undefined ? undefined : this.connections.find((c) => c.share?.tab.tabId === tabId);
+  }
+
+  /** The connection that the next tab can have. */
+  private spare(): Connection | undefined {
+    const spare = this.connections.filter((c) => !c.share);
+    return spare.find((c) => c.greeted) ?? spare[0];
+  }
+
+  /** The shares that the desktop app knows of. */
+  private shares(): Share[] {
+    return this.connections.flatMap(({ share }) => (share?.known ? [share] : []));
   }
 
   // The popup
 
   popup(port: chrome.runtime.Port): void {
     if (port.name !== 'popup') return port.disconnect();
-    this.popups.add(port);
+    const popup: Popup = { tab: chrome.tabs.TAB_ID_NONE, failed: false };
+    this.popups.set(port, popup);
     port.onDisconnect.addListener(() => {
       this.popups.delete(port);
-      if (this.failed === port) this.failed = null;
       this.rest();
     });
     port.onMessage.addListener((m: PopupRequest) => {
-      if ('share' in m) void this.start(m.share, port);
-      else if ('access' in m) this.openAccess();
-      else if ('files' in m) this.shareFiles();
-      else if ('stop' in m) this.end('USER_STOPPED');
+      if ('tab' in m) {
+        popup.tab = m.tab;
+        this.front = m.tab;
+        this.prepare();
+        port.postMessage(this.view(popup));
+        this.showDot();
+      } else if ('share' in m) void this.start(m.share, popup);
+      else if ('access' in m) this.of(m.access)?.openAccess();
+      else if ('files' in m) this.of(m.files)?.shareFiles();
+      else if ('stop' in m) this.of(m.stop)?.end('USER_STOPPED');
+      else if ('goTo' in m) void this.goTo(m.goTo);
+      else if ('stopOthers' in m) {
+        for (const { tab } of this.shares()) if (tab.tabId !== popup.tab) this.of(tab.tabId)?.end('USER_STOPPED');
+      }
     });
-    this.connect();
-    port.postMessage(this.view(port));
   }
 
-  private view(popup: chrome.runtime.Port): View {
-    const { share } = this;
-    if (share) {
-      // Until the desktop app knows of it, there is nothing to choose for.
-      const access = this.offersAccess && share.known;
-      return { status: 'shared', working: share.session !== null, agent: share.agent, origin: share.origin, access };
+  private view(popup: Popup): View {
+    const others = this.shares()
+      .filter((s) => s.tab.tabId !== popup.tab)
+      .map(({ tab, title, session, agent, origin }) => ({ tabId: tab.tabId, title, working: session !== null, agent, origin }));
+    return { ...this.state(popup, others.length > 0), others };
+  }
+
+  private state(popup: Popup, others: boolean): State {
+    const own = this.of(popup.tab);
+    if (own?.share) {
+      const { session, agent, origin } = own.share;
+      return { status: 'shared', working: session !== null, agent, origin, access: own.access };
     }
-    if (!this.host) return { status: 'disconnected' };
-    if (this.failed === popup) return { status: 'failed' };
-    return { status: this.greeted ? 'idle' : 'connecting' };
+    const spare = this.spare();
+    // With other tabs shared the desktop app runs, and only this connection was lost.
+    if (!spare) return { status: others ? 'failed' : 'disconnected' };
+    if (popup.failed) return { status: 'failed' };
+    return { status: spare.greeted ? 'idle' : 'connecting' };
   }
 
-  private show(): void {
-    for (const popup of this.popups) popup.postMessage(this.view(popup));
-    if (!this.share) this.toolbar.show(null);
-    else this.toolbar.show(this.share.session ? 'working' : 'waiting');
+  changed(): void {
+    for (const [port, popup] of this.popups) port.postMessage(this.view(popup));
+    this.showDot();
+  }
+
+  /** The dot is for the tab in front. In front of any other tab it says that there are shared ones. */
+  private showDot(): void {
+    const shares = this.shares();
+    const own = shares.filter((s) => s.tab.tabId === this.front);
+    const shown = own.length > 0 ? own : shares;
+    if (shown.length === 0) this.toolbar.show(null);
+    else this.toolbar.show(shown.some((s) => s.session) ? 'working' : 'waiting');
+  }
+
+  private async goTo(tabId: number): Promise<void> {
+    if (!this.of(tabId)) return;
+    try {
+      const tab = await chrome.tabs.update(tabId, { active: true });
+      if (tab) await chrome.windows.update(tab.windowId, { focused: true });
+    } catch {
+      // It was closed at this moment.
+    }
   }
 
   // Sharing
 
+  /** Connects for a popup whose tab may be shared next. Only what the user does leads here. */
+  private prepare(): void {
+    if (this.spare() || ![...this.popups.values()].some((p) => !this.of(p.tab))) return;
+    this.connections.push(new Connection(this, this.idleTime));
+  }
+
   /** The user pressed the button for this tab. */
-  private async start(tabId: number, popup: chrome.runtime.Port): Promise<void> {
-    if (this.share || !this.greeted) return;
-    this.failed = null;
-    const share: Share = {
-      id: crypto.randomUUID(),
-      known: false,
-      session: null,
-      lastGeneration: 0n,
-      agent: '',
-      origin: '',
-      title: '',
-      tab: new SharedTab(
-        new Debuggee(tabId),
-        {
-          blocked: ({ id, kind, origin, url }) => this.send({ blocked: { share_id: share.id, block_id: id, kind, origin, url } }),
-          blockGone: (id) => this.send({ block_gone: { share_id: share.id, block_id: id } }),
-          file: (request, fileId, origin, signal, take) => this.file(request, fileId, origin, signal, take),
-        },
-        this.idleTime,
-      ),
-    };
-    this.share = share;
-    try {
-      await this.settled;
-      const tab = await chrome.tabs.get(tabId);
-      share.origin = originOf(tab.url);
-      share.title = tab.title ?? '';
-      if (!tab.active || !share.origin) throw new Error('not a tab that can be shared');
-      if (this.share !== share) return;
-      // The debugger comes later, with the first action that needs it.
-      await chrome.storage.session.set({ [ATTACHED]: tabId });
-    } catch {
-      // Not `end`: the desktop app doesn't know of it yet.
-      if (this.share === share) {
-        this.share = null;
-        if (this.popups.has(popup)) this.failed = popup;
-      }
-      await this.letGo(share);
-      return;
+  private async start(tabId: number, popup: Popup): Promise<void> {
+    if (this.of(tabId)) return;
+    const connection = this.spare();
+    if (!connection) {
+      this.prepare();
+      return this.changed();
     }
-    if (this.share !== share) return void this.letGo(share);
-    share.known = true;
-    this.send({ share: { share_id: share.id, target_origin: share.origin } });
-    this.tellTitle();
-    this.show();
+    if (!connection.greeted) return;
+    popup.failed = false;
+    this.connections = [...this.connections.filter((c) => c !== connection), connection];
+    const started = connection.start(tabId);
+    this.prepare(); // for another popup
+    if (await started) return;
+    popup.failed = true;
+    await this.remember();
+    this.changed();
+    this.rest();
   }
 
-  private tellTitle(): void {
-    const { share } = this;
-    if (!this.wantsTitles || !share?.known) return;
-    this.send({ tab_title: { share_id: share.id, title: share.title.slice(0, MAX_TITLE), origin: share.origin } });
+  free(tabId: number): Promise<unknown> {
+    return Promise.all([this.recovered, this.closing.get(tabId)]);
   }
 
-  /** The desktop app opens its window, where the user chooses who may use the tab. */
-  private openAccess(): void {
-    if (this.offersAccess && this.share?.known) this.send({ open_device_access: { share_id: this.share.id } });
+  remember(): Promise<unknown> {
+    this.saved = this.saved
+      .then(() => {
+        const shared = this.connections.flatMap(({ share }) => (share ? [share.tab.tabId] : []));
+        const tabs = [...new Set([...shared, ...this.closing.keys()])];
+        return tabs.length > 0 ? chrome.storage.session.set({ [SHARED]: tabs }) : chrome.storage.session.remove(SHARED);
+      })
+      .catch(() => {});
+    return this.saved;
   }
 
-  /** The desktop app opens its window, where the user chooses. */
-  private shareFiles(): void {
-    // Until it is known there, `start` still runs.
-    if (this.share?.known) this.send({ share_files: { share_id: this.share.id } });
+  ended({ tab }: Share): void {
+    const { tabId } = tab;
+    const closed: Promise<unknown> = Promise.allSettled([this.closing.get(tabId), tab.close()]).then(async () => {
+      if (this.closing.get(tabId) === closed) this.closing.delete(tabId);
+      await this.remember();
+      this.rest();
+    });
+    this.closing.set(tabId, closed);
+    this.changed();
   }
 
-  /** The end of sharing. It is final: no other tab takes its place. */
-  private end(reason: ShareEndReason, detached = false): void {
-    const { share } = this;
-    if (!share) return;
-    this.share = null;
-    if (detached) share.tab.lost();
-    // First of all nothing more happens on the page; the messages come after that.
-    if (reason === 'TAB_CLOSED') share.session?.end(BrowserErrorCode.TARGET_CLOSED, 'The tab was closed.');
-    else if (reason === 'HOST_ENDED') share.session?.end();
-    else share.session?.end(BrowserErrorCode.CANCELLED, 'The user has stopped sharing.');
-    this.send({ share_ended: { share_id: share.id, reason } });
-    void this.letGo(share);
+  lost(connection: Connection): void {
+    this.connections = this.connections.filter((c) => c !== connection);
+    this.changed();
   }
 
-  private letGo(share: Share): Promise<unknown> {
-    this.settled = this.settled
-      .then(() => share.tab.close())
-      .then(() => chrome.storage.session.remove(ATTACHED))
-      .catch(() => {})
-      .then(() => this.rest());
-    this.show();
-    return this.settled;
+  /** Leaves the connections that nobody needs. An open popup needs one without a tab. */
+  private rest(): void {
+    // A connection keeps this worker alive, until every debugger has gone.
+    if (this.closing.size > 0) return;
+    const kept = this.popups.size > 0 ? this.spare() : undefined;
+    for (const c of this.connections.filter((c) => !c.share && c !== kept)) c.disconnect();
   }
 
   // Events of the browser
 
   tabRemoved(tabId: number): void {
-    if (this.share?.tab.tabId === tabId) this.end('TAB_CLOSED', true);
+    this.of(tabId)?.end('TAB_CLOSED', true);
   }
 
   tabCreated(tab: chrome.tabs.Tab): void {
-    if (tab.id !== undefined && this.share?.tab.isPopup(tab)) chrome.tabs.remove(tab.id).catch(() => {});
+    if (tab.id !== undefined && this.connections.some((c) => c.share?.tab.isPopup(tab))) chrome.tabs.remove(tab.id).catch(() => {});
   }
 
   tabUpdated(tabId: number, tab: chrome.tabs.Tab): void {
-    const { share } = this;
-    if (share?.tab.tabId !== tabId) return;
-    const origin = originOf(tab.url);
-    const moved = share.origin !== origin;
-    if (!moved && share.title === (tab.title ?? '')) return;
-    share.title = tab.title ?? '';
-    share.origin = origin;
-    this.tellTitle();
-    if (moved) this.show();
+    this.of(tabId)?.updated(tab);
+  }
+
+  /** The user may look at another tab now, in this window or another. */
+  async frontChanged(): Promise<void> {
+    if (this.shares().length === 0) return; // no dot; the popup says which tab it is for
+    const look = ++this.looks;
+    const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true }).catch(() => []);
+    if (look !== this.looks) return;
+    this.front = tab?.id;
+    this.showDot();
   }
 
   debuggerEvent(source: chrome.debugger.DebuggerSession, method: string, params?: object): void {
-    if (source.tabId !== undefined && source.tabId === this.share?.tab.tabId && !source.sessionId) {
-      this.share.tab.onEvent(method, params ?? {});
-    }
+    if (!source.sessionId) this.of(source.tabId)?.share?.tab.onEvent(method, params ?? {});
   }
 
   debuggerDetached(source: chrome.debugger.Debuggee, reason: string): void {
-    const { share } = this;
-    if (source.tabId === undefined || source.tabId !== share?.tab.tabId) return;
+    const connection = this.of(source.tabId);
     // The user can also stop in the browser's own bar, even at the moment when the debugger goes by itself.
-    if (reason === 'canceled_by_user') this.end('USER_STOPPED', true);
+    if (reason === 'canceled_by_user') connection?.end('USER_STOPPED', true);
     // Otherwise, if it went by itself, the tab is still shared.
-    else if (share.tab.attached) this.end('TAB_CLOSED', true);
-  }
-
-  // The desktop app
-
-  private connect(): void {
-    if (this.host) return;
-    const host = chrome.runtime.connectNative(HOST_NAME);
-    this.host = host;
-    host.onMessage.addListener((m: unknown) => {
-      if (this.host === host) this.receive(m);
-    });
-    host.onDisconnect.addListener(() => {
-      void chrome.runtime.lastError; // read, so that Chrome doesn't log it
-      if (this.host === host) this.disconnected();
-    });
-    this.helloTimer = setTimeout(() => this.disconnect(), HELLO_TIME);
-    this.send({ hello: { protocol_version: PROTOCOL_VERSION, extension_version: chrome.runtime.getManifest().version + KNOWS } });
-  }
-
-  private disconnect(): void {
-    this.host?.disconnect();
-    this.disconnected();
-  }
-
-  private disconnected(): void {
-    clearTimeout(this.helloTimer);
-    this.host = null;
-    this.greeted = false;
-    this.wantsTitles = false;
-    this.offersAccess = false;
-    this.end('HOST_ENDED');
-    this.show();
-  }
-
-  /** Nobody needs the desktop app: no popup, no shared tab. */
-  private rest(): void {
-    if (this.host && this.popups.size === 0 && !this.share) this.disconnect();
-  }
-
-  private send(m: ExtensionMessage): void {
-    this.host?.postMessage(m);
-  }
-
-  private receive(raw: unknown): void {
-    let m: HostMessage;
-    try {
-      m = decodeHostMessage(raw);
-    } catch {
-      const { share } = this;
-      if (share?.session && typeof raw === 'object' && raw !== null && 'request' in raw) {
-        share.session.end(BrowserErrorCode.INVALID_REQUEST, 'The request can not be read.');
-        this.sessionOver(share);
-      } else {
-        this.end('FAILED');
-        this.disconnect();
-      }
-      return;
-    }
-    if (m.kind === 'hello') {
-      if (m.protocolVersion !== PROTOCOL_VERSION) return this.disconnect();
-      clearTimeout(this.helloTimer);
-      this.greeted = true;
-      return this.show();
-    }
-    if (m.kind === 'tab_title_wanted') {
-      this.wantsTitles = true;
-      return this.tellTitle();
-    }
-    if (m.kind === 'device_access_offered') {
-      this.offersAccess = true;
-      return this.show();
-    }
-    if (m.kind === 'file_chunk') return this.fileChunk(m);
-    if (m.kind === 'file_refused') {
-      return this.transfers.get(m.transferId)?.failed(new ActionError(m.code, 'The user has not approved this file for this website.'));
-    }
-    const { share } = this;
-    if (!share) return;
-    if (m.kind === 'request') return share.session?.receive(m.request);
-    // About a tab that isn't shared any more.
-    if (m.shareId !== share.id) return;
-    switch (m.kind) {
-      case 'session_start':
-        void this.startSession(share, m);
-        break;
-      case 'policy':
-        if (!share.session) break;
-        share.session.policy = m.policy;
-        share.tab.allow(m.policy);
-        break;
-      case 'decision':
-        share.tab.decide(m.blockId, m.approved);
-        break;
-      case 'session_end':
-        if (share.session?.generation !== m.generation) break;
-        share.session.end();
-        this.sessionOver(share);
-        break;
-      case 'share_end':
-        this.end('HOST_ENDED');
-        break;
-    }
-  }
-
-  private async startSession(share: Share, m: Extract<HostMessage, { kind: 'session_start' }>): Promise<void> {
-    // A generation is never used again.
-    if (m.generation <= share.lastGeneration) return;
-    share.lastGeneration = m.generation;
-    share.session?.end();
-    const session = new Session(
-      m.generation,
-      m.policy,
-      share.tab,
-      (r) => this.send(encodeResponse(r)),
-      () => this.sessionOver(share),
-    );
-    share.session = session;
-    share.agent = m.agentName;
-    share.tab.begin(m.policy, m.agentName);
-    this.show();
-    const origin = await share.tab.origin();
-    if (share.session === session && !session.ended && this.share === share) {
-      this.send({ session_ready: { share_id: share.id, session_generation: String(m.generation), target_origin: origin } });
-    }
-  }
-
-  /** The agent is gone, the tab is still shared. */
-  private sessionOver(share: Share): void {
-    share.session = null;
-    share.agent = '';
-    share.tab.allow(null);
-    this.show();
-  }
-
-  // Files come as content. Neither side ever names a path.
-
-  private file(
-    request: Request,
-    fileId: string,
-    origin: string,
-    signal: AbortSignal,
-    take: (part: string) => Promise<void>,
-  ): Promise<FileInfo> {
-    const id = crypto.randomUUID();
-    return new Promise<FileInfo>((resolve, reject) => {
-      const over = () => {
-        this.transfers.delete(id);
-        signal.removeEventListener('abort', stop);
-      };
-      const failed = (e: Error) => {
-        over();
-        reject(e);
-      };
-      const stop = () => {
-        failed(new ActionError(BrowserErrorCode.CANCELLED, 'Cancelled.'));
-        this.send({ file_cancel: { transfer_id: id } });
-      };
-      const done = (file: FileInfo) => {
-        over();
-        resolve(file);
-      };
-      signal.addEventListener('abort', stop, { once: true });
-      this.transfers.set(id, { received: 0, taken: Promise.resolve(), take, done, failed });
-      this.send({
-        file_request: {
-          transfer_id: id,
-          request_id: request.requestId,
-          session_generation: String(request.sessionGeneration),
-          file_id: fileId,
-          origin,
-        },
-      });
-    });
-  }
-
-  private fileChunk(m: Extract<HostMessage, { kind: 'file_chunk' }>): void {
-    const transfer = this.transfers.get(m.transferId);
-    if (!transfer) return; // cancelled meanwhile
-    const size = (m.data.length / 4) * 3 - (m.data.match(/=*$/)?.[0].length ?? 0);
-    const received = transfer.received + size;
-    if (m.offset !== transfer.received || received > m.totalBytes || (size === 0 && m.totalBytes > 0)) {
-      return this.breakOff(m.transferId, new ActionError(BrowserErrorCode.INVALID_REQUEST, 'The file could not be read.'));
-    }
-    transfer.received = received;
-    // In order, and each part only once: what the page has isn't kept here.
-    transfer.taken = transfer.taken
-      .then(async () => {
-        if (this.transfers.get(m.transferId) !== transfer) return; // over meanwhile
-        if (size > 0) await transfer.take(m.data);
-        if (this.transfers.get(m.transferId) !== transfer) return;
-        if (received === m.totalBytes) transfer.done({ name: m.name, mimeType: m.mimeType });
-        else if (m.totalBytes > MAX_UNASKED) this.send({ file_received: { transfer_id: m.transferId, offset: received } });
-      })
-      .catch((e) => this.breakOff(m.transferId, e));
-  }
-
-  /** Nobody needs the rest of the file. */
-  private breakOff(id: string, why: Error): void {
-    const transfer = this.transfers.get(id);
-    if (!transfer) return;
-    transfer.failed(why);
-    this.send({ file_cancel: { transfer_id: id } });
+    else if (connection?.share?.tab.attached) connection.end('TAB_CLOSED', true);
   }
 }

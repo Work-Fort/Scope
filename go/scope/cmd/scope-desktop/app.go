@@ -124,7 +124,7 @@ func (a *app) secondInstance(args []string) {
 func (a *app) start(launch *update.Launch) error {
 	a.ctx, a.cancel = context.WithCancel(context.Background())
 	a.commands = map[string]invoke{}
-	a.review, a.newBrowser, a.printers, a.shells = review{app: a}, newBrowser{app: a}, printers{app: a}, shellWindow{app: a}
+	a.review, a.newBrowser, a.printers, a.shells = review{app: a}, newBrowser{app: a}, printers{app: a}, shellWindow{app: a, openWindow: webview.Open}
 	a.request.init(a)
 	a.fileShare.init(a)
 	paths := stack.NewLocalPaths(a.at.config)

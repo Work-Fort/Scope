@@ -127,6 +127,8 @@ type browserRequest struct {
 	show  func() error
 	close func()
 	fit   func(height int)
+	// openWindow is webview.Open.
+	openWindow func(webview.Options) (*webview.Window, error)
 
 	mu    sync.Mutex
 	shown step // without an id: none
@@ -143,6 +145,7 @@ func (r *browserRequest) init(a *app) {
 	r.app, r.main, r.answering = a, webview.Do, map[string]bool{}
 	r.waiting = func() []step { return a.browsers.waiting() }
 	r.theme = func(ctx context.Context) string { return a.host.Theme(ctx) }
+	r.openWindow = webview.Open
 	r.show, r.close, r.fit = r.showWindow, r.closeWindow, r.fitWindow
 }
 
@@ -308,9 +311,11 @@ func (r *browserRequest) showWindow() error {
 		return err
 	}
 	var window *webview.Window
-	window, err = webview.Open(webview.Options{Title: browserRequestTitle, Page: r.server.Bootstrap(), HourCycle: r.app.cycle,
+	gone := false
+	window, err = r.openWindow(webview.Options{Title: browserRequestTitle, Page: server.Bootstrap(), HourCycle: r.app.cycle,
 		Width: browserRequestWidth, Height: browserRequestHeight, MinWidth: browserRequestMinWidth, MinHeight: browserRequestMinHeight,
 		Closed: func() {
+			gone = true
 			server.Close()
 			// Only the user closes the window that is still ours: see closeWindow.
 			if window != nil && r.window == window {
@@ -321,6 +326,9 @@ func (r *browserRequest) showWindow() error {
 	if err != nil {
 		server.Close()
 		return err
+	}
+	if gone { // already: nothing would ever close it again
+		return errors.New("the window closed while it opened")
 	}
 	r.window, r.server = window, server
 	r.window.Show() // in front of the browser

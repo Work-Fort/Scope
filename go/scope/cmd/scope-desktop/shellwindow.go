@@ -58,6 +58,8 @@ type shellWindow struct {
 	window *webview.Window
 	server *loopback.Server
 	cancel context.CancelFunc // ends what the window asked for
+	// openWindow is webview.Open.
+	openWindow func(webview.Options) (*webview.Window, error)
 }
 
 // invokeMain answers the main page, which learns nothing but whether the window comes.
@@ -148,13 +150,21 @@ func (w *shellWindow) open(ask shellAsk) {
 	})
 }
 
-func (w *shellWindow) create(ask shellAsk) (err error) {
-	if w.server, err = w.serve(ask); err != nil {
+func (w *shellWindow) create(ask shellAsk) error {
+	server, err := w.serve(ask)
+	if err != nil {
 		return err
 	}
+	w.server = server
 	size := shellSizes[ask.task]
-	w.window, err = webview.Open(webview.Options{Title: shellsTitle, Page: w.server.Bootstrap(), HourCycle: w.app.cycle,
+	window, err := w.openWindow(webview.Options{Title: shellsTitle, Page: w.server.Bootstrap(), HourCycle: w.app.cycle,
 		Width: size[0], Height: size[1], MinWidth: shellsMinWidth, MinHeight: shellsMinHeight, Closed: w.end})
+	if err == nil && w.server == nil { // gone already: nothing would ever close it again
+		err = errors.New("the window closed while it opened")
+	}
+	if err == nil {
+		w.window = window
+	}
 	return err
 }
 

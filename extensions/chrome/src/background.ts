@@ -11,3 +11,5 @@ chrome.tabs.onRemoved.addListener((id) => copilot.tabRemoved(id));
 chrome.tabs.onReplaced.addListener((_added, removed) => copilot.tabRemoved(removed));
 chrome.debugger.onEvent.addListener((source, method, params) => copilot.debuggerEvent(source, method, params));
 chrome.debugger.onDetach.addListener((source, reason) => copilot.debuggerDetached(source, reason));
+chrome.tabs.onActivated.addListener(() => void copilot.frontChanged());
+chrome.windows.onFocusChanged.addListener(() => void copilot.frontChanged());

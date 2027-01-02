@@ -31,8 +31,8 @@ import (
 	"github.com/Work-Fort/Scope/go/scope/internal/wire/browserv1"
 )
 
-// sharedTabs are the tabs that the user shares from their own browsers. Each browser
-// profile has a connection of its own with at most one tab.
+// sharedTabs are the tabs that the user shares from their own browsers. A connection has at
+// most one tab, so the extension makes one for each tab.
 type sharedTabs struct {
 	generations generations
 	lessee      func(localID string) string

@@ -5,13 +5,13 @@ import type { JSX } from '@solidjs/web';
 import { voidOn } from '../lib/void-events';
 
 export const Button: Component<{
-  onPress: () => void; variant?: 'outline' | 'filled' | 'ghost'; size?: 'sm' | 'md'; color?: 'default' | 'error'; label?: string;
-  disabled?: boolean; children: JSX.Element;
+  onPress: () => void; variant?: 'outline' | 'filled' | 'ghost'; size?: 'sm' | 'md'; label?: string;
+  color?: 'default' | 'caution' | 'error'; disabled?: boolean; children: JSX.Element;
 }> = (props) => (
   <void-button
     variant={props.variant ?? 'outline'}
+    color={props.color}
     size={props.size ?? 'md'}
-    color={props.color ?? 'default'}
     aria-label={props.label}
     prop:disabled={props.disabled ?? false}
     ref={voidOn('void-button', 'void-click', () => { if (!props.disabled) props.onPress(); })}
