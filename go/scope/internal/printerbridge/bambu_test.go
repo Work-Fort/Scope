@@ -28,7 +28,6 @@ import (
 
 	"github.com/Work-Fort/Replicator/pkg/driver/bambu"
 	mochi "github.com/mochi-mqtt/server/v2"
-	"github.com/mochi-mqtt/server/v2/listeners"
 	"github.com/mochi-mqtt/server/v2/packets"
 )
 
@@ -110,20 +109,13 @@ func newFakeBambu(t *testing.T) *fakeBambu {
 		return &c, nil
 	}})
 	p.mqtt = mochi.New(&mochi.Options{InlineClient: true, Logger: slog.New(slog.DiscardHandler)})
-	for _, err := range []error{p.mqtt.AddHook(&bambuLogin{p: p}, nil), p.mqtt.AddListener(listeners.NewNet("t", secure)), p.mqtt.Serve(),
+	for _, err := range []error{p.mqtt.AddHook(&bambuLogin{p: p}, nil), p.mqtt.AddListener(newMQTTListener(secure)), p.mqtt.Serve(),
 		p.mqtt.Subscribe("device/"+bambuSerial+"/request", 1, p.onRequest)} {
 		if err != nil {
 			t.Fatal(err)
 		}
 	}
-	t.Cleanup(func() {
-		done := make(chan struct{})
-		go func() { p.mqtt.Close(); close(done) }()
-		select {
-		case <-done:
-		case <-time.After(2 * time.Second): // as in newFakePrinter
-		}
-	})
+	t.Cleanup(func() { p.mqtt.Close() })
 
 	free, err := net.ListenPacket("udp4", "127.0.0.1:0")
 	if err != nil {
@@ -216,6 +208,24 @@ func availability(l *fakeLink) string {
 func (r *rig) available(l *fakeLink, want string) {
 	r.t.Helper()
 	eventually(r.t, "the fort to hear "+want, func() bool { return availability(l) == want })
+}
+
+// A test can end while the bridge is still connecting. The fakes have to close cleanly then:
+// a race there fails every test that runs at that moment.
+func TestFakesCloseWhileConnecting(t *testing.T) {
+	for range 50 {
+		t.Run("", func(t *testing.T) {
+			for _, port := range []int{newFakeBambu(t).port, newFakePrinter(t).mqttPort} {
+				for range 4 {
+					c, err := net.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", port))
+					if err != nil {
+						t.Fatal(err)
+					}
+					t.Cleanup(func() { c.Close() })
+				}
+			}
+		})
+	}
 }
 
 func TestFindsEveryMaker(t *testing.T) {
