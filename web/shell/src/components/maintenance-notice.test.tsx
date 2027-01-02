@@ -140,30 +140,45 @@ describe('MaintenanceNotice', () => {
     expect(alerts()).toEqual([before]); // the same element: it doesn't appear again at each poll
   });
 
-  it('follows the time zone and the clock of the reader', async () => {
-    const at = { starts_at: '2027-01-02T22:00:00Z', ends_at: '2027-01-02T22:30:00Z' };
+  const TEXT = '.maintenance-notice__time';
+  const text = () => alerts()[0].querySelector(TEXT)!.textContent!.replace(/\u202f/g, ' ');
+
+  it('follows the time zone and the clock of the reader, and the day', async () => {
+    vi.setSystemTime('2027-01-01T18:00:00Z');
     publishTimeZone({ timeZone: '-06:00', offsets: [{ fromUtcMs: 0, offsetMinutes: -360 }] });
     setClockPreference('h12');
-    await show(notice('a', at));
-    const time = () => alerts()[0].querySelector('.maintenance-notice__time')!.textContent!.replace(/\u202f/g, ' ');
-    expect(time()).toBe('Jan 2, 4:00 PM to 4:30 PM');
+    await show(notice('a', { starts_at: '2027-01-02T22:00:00Z', ends_at: '2027-01-02T22:30:00Z', expires_at: '2027-01-09T00:00:00Z' }));
+    expect(text()).toBe('Tomorrow, 4:00 PM to 4:30 PM');
     setClockPreference('h23');
     flush();
-    expect(time()).toBe('Jan 2, 16:00 to 16:30');
+    expect(text()).toBe('Tomorrow, 16:00 to 16:30');
     publishTimeZone({ timeZone: '+09:00', offsets: [{ fromUtcMs: 0, offsetMinutes: 540 }] });
     flush();
-    expect(time()).toBe('Jan 3, 07:00 to 07:30');
+    expect(text()).toBe('Tomorrow, 07:00 to 07:30'); // it is January 2 there already
+    await settle(21 * 3_600_000 + 30_000);
+    expect(text()).toBe('Today, 07:00 to 07:30');
+  });
+
+  it('has no time line when the maintenance has no time', async () => {
+    await show(notice('a'));
+    expect(alerts()[0].querySelector(TEXT)).toBeNull();
   });
 
   it.each([
-    [{ starts_at: '2027-01-02T22:00:00Z', ends_at: '2027-01-03T01:00:00Z' }, 'Jan 2, 22:00 to Jan 3, 01:00'],
-    [{ starts_at: '2027-01-02T22:00:00Z' }, 'Starts Jan 2, 22:00'],
-    [{ ends_at: '2027-01-02T22:00:00Z' }, 'Ends Jan 2, 22:00'],
-    [{ expires_at: '2027-01-02T23:00:00Z' }, 'Shown until Jan 2, 23:00'],
-    [{}, ''],
-  ])('says the time of %j', (times, text) => {
+    ['2027-01-02T22:00:00Z', '2027-01-02T22:30:00Z', 'Today, 22:00 to 22:30'],
+    ['2027-01-02T23:30:00Z', '2027-01-03T01:00:00Z', 'Today, 23:30 to tomorrow, 01:00'],
+    ['2027-01-03T22:00:00Z', '2027-01-03T22:30:00Z', 'Tomorrow, 22:00 to 22:30'],
+    ['2027-01-04T22:00:00Z', '2027-01-04T22:30:00Z', 'Jan 4, 22:00 to 22:30'],
+    ['2027-01-04T23:30:00Z', '2027-01-05T01:00:00Z', 'Jan 4, 23:30 to Jan 5, 01:00'],
+    ['2027-01-01T23:30:00Z', '2027-01-02T13:00:00Z', 'Jan 1, 23:30 to today, 13:00'],
+    ['2027-01-02T22:00:00Z', undefined, 'Starts today, 22:00'],
+    ['2027-01-05T22:00:00Z', undefined, 'Starts Jan 5, 22:00'],
+    [undefined, '2027-01-03T22:00:00Z', 'Ends tomorrow, 22:00'],
+    [undefined, undefined, ''],
+  ])('from %s to %s is %j', (starts_at, ends_at, expected) => {
     publishTimeZone({ timeZone: 'UTC', offsets: [{ fromUtcMs: 0, offsetMinutes: 0 }] });
     setClockPreference('h23');
-    expect(noticeTime(decodeMaintenanceNotices([{ id: 'a', issuer: 'ops', revision: '1', ...times }])[0])).toBe(text);
+    const [n] = decodeMaintenanceNotices([{ id: 'a', issuer: 'ops', revision: '1', starts_at, ends_at, expires_at: '2027-01-09T00:00:00Z' }]);
+    expect(noticeTime(n, new Date('2027-01-02T12:00:00Z'))).toBe(expected);
   });
 });

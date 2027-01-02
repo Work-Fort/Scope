@@ -18,8 +18,8 @@ const notice = (id: string, severity: string, fields: Record<string, unknown> = 
 const ROLLOUT = notice('rollout', 'WARNING', {
   title: 'Planned update tonight',
   body: 'The Fort restarts once. Running work continues after it.',
-  starts_at: '2027-01-03T04:00:00Z',
-  ends_at: '2027-01-03T04:30:00Z',
+  starts_at: '2099-01-03T04:00:00Z',
+  ends_at: '2099-01-03T04:30:00Z',
 });
 
 /** The fort with notices, which keeps what was dismissed as Pylon does. */
@@ -88,16 +88,32 @@ test('a long text on a phone scrolls inside, with Dismiss in reach', async ({ pa
   await expect(alert(page)).toHaveCount(0);
 });
 
+/** Moments of today in the page's time zone (UTC-6 on that day). */
+const NOW = new Date('2027-01-02T18:00:00Z');
+const TONIGHT = { ...ROLLOUT, starts_at: '2027-01-03T04:00:00Z', ends_at: '2027-01-03T04:30:00Z', published_at: '2027-01-02T12:00:00Z', expires_at: '2027-01-03T05:00:00Z' };
+const LONG = {
+  ...TONIGHT,
+  title: 'Security update for every app in this Fort',
+  body: 'All apps restart one after the other, so each is away for about a minute. Running agents pause and then continue on their own. '
+    + 'Messages and files that you send during the update arrive when Chat is back. You do not need to do anything.',
+};
+const LATER = [notice('a', 'INFO', { expires_at: TONIGHT.expires_at }), notice('b', 'INFO', { expires_at: TONIGHT.expires_at })];
+
 for (const [name, width, height] of [['desktop', 1440, 900], ['phone', 390, 844]] as const) {
-  test(`the alert fits a ${name}`, async ({ page }) => {
-    await page.setViewportSize({ width, height });
-    await openShell(page, [ROLLOUT, notice('a', 'INFO'), notice('b', 'INFO')]);
-    await expect(alert(page)).toContainText('2 more notices');
-    const box = (await alert(page).boundingBox())!;
-    expect(box.x).toBeGreaterThanOrEqual(0);
-    expect(box.x + box.width).toBeLessThanOrEqual(width);
-    const dir = process.env.SCREENSHOT_DIR;
-    if (!dir) return;
-    await page.screenshot({ path: `${dir}/maintenance-${name}-dark.png` });
-  });
+  for (const [kind, notices] of [['one', [TONIGHT]], ['long', [LONG, ...LATER]]] as const) {
+    test(`the alert fits a ${name}, ${kind}`, async ({ page }) => {
+      await page.setViewportSize({ width, height });
+      await page.clock.setSystemTime(NOW);
+      await openShell(page, [...notices]);
+      await page.clock.setSystemTime(NOW);
+      await page.reload();
+      await expect(alert(page)).toContainText(/Today, 10:00\sPM to 10:30\sPM/);
+      await expect(alert(page)).toContainText(kind === 'long' ? '2 more notices' : 'The Fort restarts once');
+      const box = (await alert(page).boundingBox())!;
+      expect(box.x).toBeGreaterThanOrEqual(0);
+      expect(box.x + box.width).toBeLessThanOrEqual(width);
+      const dir = process.env.SCREENSHOT_DIR;
+      if (dir) await page.screenshot({ path: `${dir}/maintenance-${kind}-${name}-dark.png` });
+    });
+  }
 }
