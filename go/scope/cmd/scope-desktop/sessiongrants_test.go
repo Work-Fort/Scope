@@ -108,7 +108,7 @@ func testSessionGrants(t *testing.T, archive string) {
 	// Ada, Bo and Cy are active agents, and Bo has no rule for devices at all: being on the
 	// list is enough. Cy is there through a team, and Eve isn't.
 	n := &sessionNexus{fort: newFort(t, b), members: map[string][]string{"tm_design": {"Cy"}}}
-	x := share(t)
+	x := share(t, b)
 	n.registered()
 
 	var g *guest
