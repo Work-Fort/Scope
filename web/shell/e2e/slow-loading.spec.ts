@@ -124,6 +124,7 @@ test('on a phone the notice and its button fit', async ({ page }, info) => {
   const shapes = await places(page);
   await page.clock.fastForward(5_000);
   await expect(reload(page)).toBeInViewport({ ratio: 1 });
+  expect((await reload(page).boundingBox())!.height).toBeGreaterThanOrEqual(44);
   expect(await places(page)).toEqual(shapes);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
   await shot(page, 'app-loading-slow-phone', info.project.name);
@@ -170,3 +171,33 @@ test("Chat's shapes don't pulse for people who turned motion off", async ({ page
   await page.emulateMedia({ reducedMotion: 'no-preference' });
   await expect.poll(pulsing).toBeGreaterThan(0);
 });
+
+for (const [theme, background] of [['dark', 'rgb(0, 0, 0)'], ['light', 'rgb(255, 255, 255)']]) {
+  test(`a page starts with the ${theme} background, then the fort's bar, icon and name at once`, async ({ page }) => {
+    await page.addInitScript((t) => {
+      localStorage.setItem('wf-theme', t);
+      // What each painted frame shows of the first screen, and how clearly.
+      const frames: string[] = ((globalThis as any).__frames = []);
+      const look = () => {
+        const shown = ['.fort-bar', '.loading-view__icon', '.loading-view__label'].filter((s) => document.querySelector(s));
+        const view = document.querySelector('[data-loading-view]');
+        if (shown.length) frames.push(`${shown.join(' ')} ${view && getComputedStyle(view).opacity}`);
+        requestAnimationFrame(look);
+      };
+      requestAnimationFrame(look);
+    }, theme);
+    await new ShellHarness(page, 'web').install();
+    const script = await hold(page, '/src/index.tsx');
+    await hold(page, `/forts/${FORT}/api/session`);
+    await page.goto(CHAT_PATH, { waitUntil: 'commit' });
+    await expect.poll(script.asked).toBe(1);
+    expect(await page.evaluate(() => getComputedStyle(document.documentElement).backgroundColor)).toBe(background);
+
+    await script.release();
+    await expect(view(page).getByRole('status')).toHaveText(`Loading ${FORT}`);
+    await page.clock.runFor(400);
+    expect(await page.evaluate(() => [...new Set((globalThis as any).__frames as string[])])).toEqual([
+      '.fort-bar .loading-view__icon .loading-view__label 1',
+    ]);
+  });
+}

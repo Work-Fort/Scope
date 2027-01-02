@@ -1861,6 +1861,11 @@ void-nav-bar {
 .loading-view__notice void-button {
   width: 100%;
 }
+@media (max-width: 640px) {
+  .loading-view__notice {
+    --void-button-height: max(44px, 2.75rem);
+  }
+}
 /* At once, without the wait: the page would be empty until then. */
 .loading-view--shapes {
   padding: 0;
@@ -1938,8 +1943,25 @@ void-nav-bar {
   padding-block: var(--void-space-xs);
   padding-inline: calc(3.5rem - 2.5rem) max(var(--void-space-md), 12px);
 }
-.chat-shapes__message > void-skeleton {
+/* One grey in the sidebar and beside it: a `void-skeleton`'s in the sidebar. It pulses like one too. */
+.chat-shapes__shape {
+  border-radius: var(--void-radius-md);
+  background: color-mix(in srgb, var(--void-color-text) 8%, var(--void-color-bg-aside));
+  animation: chat-shapes-pulse 1.8s ease-in-out infinite;
+}
+@keyframes chat-shapes-pulse {
+  50% { opacity: 0.4; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .chat-shapes__shape {
+    animation: none;
+  }
+}
+.chat-shapes__avatar {
   flex: none;
+  width: 2.5rem;
+  height: 2.5rem;
+  border-radius: var(--void-radius-full);
   margin-top: var(--void-space-1);
 }
 .chat-shapes__body {

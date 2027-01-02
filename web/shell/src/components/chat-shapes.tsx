@@ -3,7 +3,8 @@
  * Grey shapes like Chat's sidebar, messages and message box, for while its code loads.
  * Chat draws the same ones until its first messages are there, and its real rows then take
  * the same places. Their sizes are Chat's own (`web/src/styles/chat.css` in Sharkfin), so
- * change them together with it.
+ * change them together with it. They are no `void-skeleton`: that one takes its grey from
+ * what is behind it, and is almost invisible on the black page beside the sidebar.
  */
 import { For, onSettled, type Component } from 'solid-js';
 
@@ -16,7 +17,7 @@ const CHANNELS = [93, 165, 102, 84, 102];
 const FOOTER = [75, 93];
 
 const Bar: Component<{ width: number }> = (props) => (
-  <void-skeleton style={{ height: '12px', 'max-width': '100%', width: `${props.width}px` }} />
+  <div class="chat-shapes__shape" style={{ height: '12px', 'max-width': '100%', width: `${props.width}px` }} />
 );
 
 /** All shapes pulse together, also with those that Chat shows next: each counts from the start of the page. */
@@ -34,7 +35,7 @@ const Rows: Component<{ widths: readonly number[] }> = (props) => (
   <For each={props.widths}>
     {(width) => (
       <div class="chat-shapes__row">
-        <void-skeleton style={{ width: '15px', height: '15px' }} />
+        <div class="chat-shapes__shape" style={{ width: '15px', height: '15px' }} />
         <Bar width={width} />
       </div>
     )}
@@ -43,8 +44,8 @@ const Rows: Component<{ widths: readonly number[] }> = (props) => (
 
 const Buttons: Component = () => (
   <div class="chat-shapes__buttons">
-    <span><void-skeleton style={{ width: '16px', height: '16px' }} /></span>
-    <span><void-skeleton style={{ width: '16px', height: '16px' }} /></span>
+    <span><div class="chat-shapes__shape" style={{ width: '16px', height: '16px' }} /></span>
+    <span><div class="chat-shapes__shape" style={{ width: '16px', height: '16px' }} /></span>
   </div>
 );
 
@@ -60,7 +61,7 @@ export const ChatShapes: Component = () => (
       <For each={MESSAGES}>
         {([name, text]) => (
           <div class="chat-shapes__message">
-            <void-skeleton shape="circular" />
+            <div class="chat-shapes__shape chat-shapes__avatar" />
             <div class="chat-shapes__body">
               <div class="chat-shapes__name"><Bar width={name} /><Bar width={54} /></div>
               <div class="chat-shapes__text"><Bar width={text} /></div>

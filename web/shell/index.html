@@ -5,6 +5,23 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <link rel="icon" type="image/svg+xml" href="/src/assets/workfort-icon-small.svg" />
   <title>WorkFort</title>
+  <!-- The saved theme and its background before any other script or stylesheet is there, so that no page
+       starts with a flash. The layer comes first, so every style of the theme wins over it. -->
+  <script>
+    try {
+      const saved = (key) => sessionStorage.getItem(key) ?? localStorage.getItem(key);
+      const root = document.documentElement;
+      if (saved('wf-theme') === 'light') root.dataset.theme = 'light';
+      const preset = JSON.parse(saved('wf-void-theme') ?? '{}').theme;
+      if (typeof preset === 'string') root.dataset.voidTheme = preset;
+    } catch { /* no storage: the defaults above */ }
+  </script>
+  <style>
+    @layer first-paint {
+      html { background: #000; color-scheme: dark; }
+      html[data-theme='light'] { background: #fff; color-scheme: light; }
+    }
+  </style>
 </head>
 <body>
   <div id="app"></div>

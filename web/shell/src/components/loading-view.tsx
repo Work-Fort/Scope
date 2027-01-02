@@ -9,6 +9,8 @@ export const SLOW_AFTER_MS = 5_000;
 
 /** How long the view waits before it shows, so that a page that is there at once doesn't flash it first. */
 const SHOW_AFTER_MS = 200;
+/** As long as `loading-view-in` in global.css. */
+const FADE_MS = 200;
 /** Loading views this close together are one wait to people: the next one shows without a gap. */
 const SAME_WAIT_MS = 100;
 
@@ -17,10 +19,14 @@ let waitStart = -Infinity;
 let lastGone = -Infinity;
 let shown = 0;
 
-/** Counts a view into the current wait; returns how long that has been going on. */
-function joinWait(): number {
+/**
+ * Counts a view into the current wait; returns how long that has been going on. With
+ * `atOnce` the wait is over, also for the views that follow.
+ */
+function joinWait(atOnce: boolean): number {
   const now = performance.now();
   if (shown === 0 && now - lastGone > SAME_WAIT_MS) waitStart = now;
+  if (atOnce) waitStart = Math.min(waitStart, now - SHOW_AFTER_MS - FADE_MS);
   shown += 1;
   onCleanup(() => {
     shown -= 1;
@@ -40,6 +46,8 @@ const LoadingView: Component<{
   icon?: JSX.Element;
   /** Grey shapes like the page that comes, in place of the icon, the name and the spinner. They show at once. */
   shapes?: JSX.Element;
+  /** Shows without the wait and without fading in: for what comes first on a page, which is empty until then. */
+  atOnce?: boolean;
   slowAfterMs?: number;
   /** False where the page already says what is wrong and has its own way to try again. */
   slowNotice?: boolean;
@@ -51,7 +59,7 @@ const LoadingView: Component<{
   const [slow, setSlow] = createSignal(false);
   const timer = setTimeout(() => setSlow(true), props.slowAfterMs ?? SLOW_AFTER_MS);
   onCleanup(() => clearTimeout(timer));
-  const waited = joinWait();
+  const waited = joinWait(props.atOnce === true);
   const notice = () => slow() && props.slowNotice !== false;
   const reload = () => (props.onReload ? props.onReload() : window.location.reload());
   const SLOW = 'Still loading. This can take a moment on a slow connection.';

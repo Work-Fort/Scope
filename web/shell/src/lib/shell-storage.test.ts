@@ -95,6 +95,21 @@ describe('on a loopback host', () => {
     await saved('wf-clock', choice === 'system' ? undefined : choice);
   });
 
+  it('keeps the look for the first paint of the next load in this window', async () => {
+    sessionStorage.clear();
+    const storage = await launch();
+    storage.setItem('wf-theme', 'light');
+    storage.setItem('wf-void-theme', '{"theme":"paper"}');
+    storage.setItem('wf-clock', 'h23');
+    expect({ ...sessionStorage }).toEqual({ 'wf-theme': 'light', 'wf-void-theme': '{"theme":"paper"}' });
+    storage.removeItem('wf-void-theme');
+    expect({ ...sessionStorage }).toEqual({ 'wf-theme': 'light' });
+    await saved('wf-theme', 'light');
+    sessionStorage.clear();
+    await launch();
+    expect(sessionStorage.getItem('wf-theme')).toBe('light');
+  });
+
   it('sends changes in order, one request at a time, and removals', async () => {
     const storage = await launch();
     storage.setItem('k', '1');

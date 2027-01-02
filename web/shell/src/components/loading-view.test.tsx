@@ -83,6 +83,18 @@ describe('LoadingView', () => {
     expect(delay()).toBe(200);
   });
 
+  it('shows at once as the first on a page, and so does the one that follows', () => {
+    const delay = () => parseInt(root().querySelector<HTMLElement>('[data-loading-view]')!.style.animationDelay, 10);
+    pass(120_000);
+    mount(() => <LoadingView label="home" atOnce />);
+    // The 200 ms of fading in are over too.
+    expect(delay()).toBe(-200);
+    pass(50);
+    dispose!();
+    mount(() => <LoadingView label="Files" />);
+    expect(delay()).toBe(-250);
+  });
+
   it('reloads when Reload is pressed', () => {
     const onReload = vi.fn();
     mount(() => <LoadingView label="Chat" slowAfterMs={100} onReload={onReload} />);
