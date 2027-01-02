@@ -8,11 +8,16 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"io/fs"
 	"log/slog"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -23,6 +28,7 @@ import (
 
 	"github.com/Work-Fort/Scope/go/scope/internal/domain"
 	"github.com/Work-Fort/Scope/go/scope/internal/store"
+	"github.com/Work-Fort/Scope/go/scope/internal/store/storetest"
 	"github.com/Work-Fort/Scope/go/scope/internal/testfort"
 	"github.com/Work-Fort/Scope/go/scope/internal/webdist"
 )
@@ -420,4 +426,174 @@ func TestStandalone(t *testing.T) {
 	if _, err := Start(context.Background(), Config{Database: ":memory:", Web: shell("x"), Standalone: &Standalone{}}); err == nil || err.Error() != "no forts configured" {
 		t.Errorf("without forts: %v", err)
 	}
+}
+
+// readOnlyHost gives the process a home, a folder for temporary files and a working
+// directory that nothing can be written to. Call it after what the test itself writes.
+func readOnlyHost(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(dir, 0o700) })
+	for _, name := range []string{"TMPDIR", "TEMP", "TMP", "SQLITE_TMPDIR", "HOME", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME"} {
+		t.Setenv(name, dir)
+	}
+	t.Chdir(dir) // for relative paths
+	// Root may write anyway; then only what is left behind shows.
+	if f, err := os.CreateTemp("", "control"); err == nil {
+		f.Close()
+		os.Remove(f.Name())
+		if os.Getuid() > 0 {
+			t.Fatal("the folder can be written to")
+		}
+	}
+	return dir
+}
+
+func nothingIn(t *testing.T, dir string) {
+	t.Helper()
+	if err := filepath.WalkDir(dir, func(path string, _ fs.DirEntry, err error) error {
+		if err == nil && path != dir {
+			t.Errorf("written to the host's disk: %s", path)
+		}
+		return err
+	}); err != nil {
+		t.Error(err)
+	}
+}
+
+// TestCloudModeZeroHostDisk: in WorkFort Cloud the module keeps nothing on the host's
+// disk, not even for a moment. internal/boundaries checks the same in the source.
+func TestCloudModeZeroHostDisk(t *testing.T) {
+	t.Run("memory", func(t *testing.T) { zeroHostDisk(t, ":memory:") })
+	t.Run("postgres", func(t *testing.T) { zeroHostDisk(t, storetest.Postgres(t)) })
+	// The control: a database that is a file does need the disk.
+	t.Run("file", func(t *testing.T) {
+		if os.Getuid() <= 0 {
+			t.Skip("needs a user that a read-only folder stops")
+		}
+		cfg := config(testfort.New(t), "one")
+		dir := readOnlyHost(t)
+		cfg.Database = filepath.Join(dir, "sub", "scope.db")
+		m, err := Start(context.Background(), cfg)
+		if err == nil {
+			m.Close(context.Background())
+		}
+		if !errors.Is(err, fs.ErrPermission) {
+			t.Errorf("a database file in a read-only folder: %v", err)
+		}
+		nothingIn(t, dir)
+	})
+}
+
+func zeroHostDisk(t *testing.T, database string) {
+	const origin = "http://example.com" // httptest's
+	f := testfort.New(t)
+	cfg := config(f, "one")
+	cfg.Database = database
+	var mu sync.Mutex
+	var log bytes.Buffer
+	cfg.Logger = slog.New(slog.NewTextHandler(writer(func(p []byte) (int, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		return log.Write(p)
+	}), &slog.HandlerOptions{Level: slog.LevelWarn}))
+	defer func() { // a write that failed may show only here
+		mu.Lock()
+		defer mu.Unlock()
+		if log.Len() > 0 {
+			t.Errorf("logged:\n%s", &log)
+		}
+	}()
+	dir := readOnlyHost(t)
+	m := start(t, context.Background(), cfg)
+
+	cookies := map[string]string{}
+	do := func(method, path, kind string, body io.Reader, want int) *httptest.ResponseRecorder {
+		t.Helper()
+		r := httptest.NewRequest(method, path, body)
+		for name, value := range cookies {
+			r.AddCookie(&http.Cookie{Name: name, Value: value})
+		}
+		if body != nil {
+			r.Header.Set("Origin", origin)
+			r.Header.Set("Content-Type", kind)
+		}
+		w := httptest.NewRecorder()
+		m.Handler().ServeHTTP(w, r)
+		if w.Code != want {
+			t.Fatalf("%s %s: %d %s", method, path, w.Code, w.Body)
+		}
+		for _, c := range w.Result().Cookies() {
+			if c.MaxAge < 0 {
+				delete(cookies, c.Name)
+			} else {
+				cookies[c.Name] = c.Value
+			}
+		}
+		return w
+	}
+
+	if body := do("GET", "/", "", nil, 200).Body.String(); body != "<title>one</title>" {
+		t.Errorf("shell: %s", body)
+	}
+	if body := do("GET", "/api/forts", "", nil, 200).Body.String(); !strings.Contains(body, `"name":"one"`) {
+		t.Errorf("forts: %s", body)
+	}
+
+	// Sign in with OpenID Connect, through the provider's page.
+	var page struct {
+		URL string `json:"auth_url"`
+	}
+	w := do("POST", "/forts/one/api/sign-in/start", "application/json", strings.NewReader(`{"return_to":"/forts/one/chat"}`), 200)
+	if err := json.Unmarshal(w.Body.Bytes(), &page); err != nil {
+		t.Fatal(err)
+	}
+	client := http.Client{Transport: &http.Transport{DisableKeepAlives: true}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err := client.Get(page.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	callback, err := url.Parse(resp.Header.Get("Location"))
+	if err != nil || callback.Path != "/auth/callback" {
+		t.Fatalf("the provider sent the browser to %q (%v)", callback, err)
+	}
+	if to := do("GET", callback.RequestURI(), "", nil, 303).Header().Get("Location"); to != "/forts/one/chat" {
+		t.Fatalf("not signed in: sent to %s", to)
+	}
+	if body := do("GET", "/forts/one/api/session", "", nil, 200).Body.String(); !strings.Contains(body, `"authenticated":true`) {
+		t.Errorf("session: %s", body)
+	}
+
+	eventually(t, "the services", func() bool {
+		return strings.Contains(do("GET", "/forts/one/api/services", "", nil, 200).Body.String(), `"name":"sharkfin"`)
+	})
+	do("GET", "/forts/one/api/sharkfin/api/v1/messages", "", nil, 200)
+	do("PUT", "/api/preferences/sharkfin", "application/json", strings.NewReader(`{"level":"mute"}`), 200)
+	if body := do("GET", "/api/preferences/sharkfin", "", nil, 200).Body.String(); !strings.Contains(body, `"level":"mute"`) {
+		t.Errorf("preference: %s", body)
+	}
+	// An upload larger than what net/http keeps of a form in memory.
+	var form bytes.Buffer
+	parts := multipart.NewWriter(&form)
+	part, err := parts.CreateFormFile("file", "large.bin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	part.Write(make([]byte, 48<<20))
+	parts.Close()
+	size := strconv.Itoa(form.Len())
+	if body := do("POST", "/forts/one/api/sharkfin/api/v1/files", parts.FormDataContentType(), &form, 201).Body.String(); !strings.Contains(body, " "+size+" ") {
+		t.Errorf("upload of %s bytes: %s", size, body)
+	}
+	if w := get(m.MetricsHandler(), "/metrics", ""); w.Code != 200 || !strings.Contains(w.Body.String(), "scope_server_store_up 1\n") {
+		t.Errorf("metrics: %d %s", w.Code, w.Body)
+	}
+
+	nothingIn(t, dir)
+	closeIn(t, m)
+	nothingIn(t, dir)
 }

@@ -37,7 +37,7 @@ var (
 	tools = []string{"internal/netx", "internal/wire"}
 	// fixtures are for tests only.
 	fixtures = []string{"internal/testfort", "internal/webview/webviewtest", "internal/local/stack/stacktest", "internal/desktop/internal/fakebus",
-		"internal/hardwarekey/screen/screentest"}
+		"internal/hardwarekey/screen/screentest", "internal/store/storetest"}
 
 	proto     = []string{"github.com/Work-Fort/Proto", "google.golang.org/protobuf", "github.com/golang/protobuf"}
 	drivers   = []string{"github.com/Work-Fort/Replicator"}
