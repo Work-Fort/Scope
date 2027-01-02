@@ -2174,6 +2174,8 @@ void-nav-bar {
 .app-sources {
   --void-card-padding: 0;
   --void-rows-rule-edge: 0;
+  /* Voidable ends rows with a control here on a wide page, so the frame ends with them. */
+  max-inline-size: var(--void-measure-form);
 }
 .app-sources void-row {
   padding-inline: var(--void-space-5);
