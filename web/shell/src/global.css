@@ -4,7 +4,7 @@
   /* Fixed: the type scale is in rem, so a root size that followed the text size
      setting would apply it twice (150% drew text at 225%). */
   html {
-    font-size: 87.5%;
+    font-size: 100%;
   }
 
   body, #app {
@@ -105,6 +105,13 @@
 .shell-banners {
   margin-top: env(safe-area-inset-top, 0px);
   overflow-wrap: anywhere;
+}
+
+/* On a phone, Voidable's 20rem would cover the menu button. */
+@media (max-width: 40rem) {
+  .shell-banners > void-toast {
+    min-width: 17.5rem;
+  }
 }
 
 .critical-alert__more {
@@ -475,7 +482,7 @@ void-nav-bar {
 /* Columns of one width in every row, whatever buttons it has now. */
 .sharing-list__row {
   display: grid;
-  grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr) var(--sharing-edit, 4.5rem) var(--sharing-use, 7.5rem) 2.25rem;
+  grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr) var(--sharing-edit, 5rem) var(--sharing-use, 7.5rem) 2.25rem;
   align-items: center;
   column-gap: var(--void-space-3);
   min-block-size: 3.875rem;
@@ -485,7 +492,7 @@ void-nav-bar {
 }
 
 .sharing-list__table--menu .sharing-list__row {
-  grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr) var(--sharing-edit, 4.5rem) var(--sharing-use, 7.5rem) 2rem 2.25rem;
+  grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr) var(--sharing-edit, 5rem) var(--sharing-use, 7.5rem) 2rem 2.25rem;
 }
 
 .sharing-list__table--failed {
@@ -532,7 +539,7 @@ void-nav-bar {
 
 /* "Connect again" is the longest button here. */
 .sharing-list__table--printers {
-  --sharing-use: 8.5rem;
+  --sharing-use: 9rem;
 }
 
 .printer__state {
@@ -554,7 +561,7 @@ void-nav-bar {
 /* Another fort's name stays readable: the model makes room for it. */
 .printer__fort {
   flex-shrink: 0;
-  max-width: 65%;
+  max-width: 80%;
   white-space: pre;
 }
 
@@ -1315,6 +1322,9 @@ void-nav-bar {
   display: flex;
   flex-direction: column;
   padding: 0;
+  /* A <void-shell> in here, also a service's, fills the room under the top bar. */
+  container-type: size;
+  --void-shell-height: 100cqh;
 }
 
 .shell-unavailable {
@@ -2076,10 +2086,10 @@ void-nav-bar {
   display: flex;
   align-items: center;
   gap: var(--void-space-sm);
-  height: 1.21875rem;
+  height: calc(var(--void-text-sm) * var(--void-leading-normal));
 }
 .chat-shapes__text {
-  height: 1.3125rem;
+  height: calc(var(--void-text-base) * var(--void-leading-normal));
   margin-top: 2px;
 }
 .chat-shapes__composer {
@@ -2185,7 +2195,7 @@ void-nav-bar {
   flex: 1;
   min-height: 0;
 }
-/* The warning's icon and text. Goes when Voidable's warning alert has an icon of its own (#workfort-design#473). */
+/* The warning's yellow sign and text. */
 .service-status__warning {
   display: flex;
   align-items: flex-start;
@@ -2314,14 +2324,11 @@ void-nav-bar {
 }
 
 /* --- App Store --- */
-/* A <void-shell> inside the shell: it fills the room under the top bar, and only the page scrolls. */
+/* A <void-shell> inside the shell: .shell-content gives it its height, and only the page scrolls. */
 .app-store {
   flex: 1 1 0;
   min-height: 0;
   align-items: stretch;
-}
-.app-store > void-sidebar {
-  height: auto;
 }
 .app-store__main {
   flex: 1 1 0;
@@ -2393,7 +2400,6 @@ void-nav-bar {
 .app-store__grid {
   --void-card-grid-gap: var(--void-space-6);
   --void-card-padding: var(--void-space-5);
-  --void-card-header-rule: 0;
   grid-template-columns: repeat(auto-fill, minmax(min(max(21.5rem, 300px), 100%), 1fr));
 }
 /* Inside the card's title: the icon beside the name and the tagline. */
@@ -2484,6 +2490,8 @@ void-nav-bar {
 .app-sources {
   --void-card-padding: 0;
   --void-rows-rule-edge: 0;
+  /* Voidable ends rows with a control here on a wide page, so the frame ends with them. */
+  max-inline-size: var(--void-measure-form);
 }
 .app-sources void-row {
   padding-inline: var(--void-space-5);

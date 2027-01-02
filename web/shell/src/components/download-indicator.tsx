@@ -97,7 +97,6 @@ const DownloadIndicator: Component = () => {
             <span>Downloads</span>
             <Show when={running() < downloads().length}>
               <void-button
-                variant="ghost"
                 size="sm"
                 ref={voidOn('void-button', 'void-click', () => void clearEndedDownloads())}
               >

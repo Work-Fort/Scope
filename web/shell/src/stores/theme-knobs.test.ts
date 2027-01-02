@@ -234,9 +234,9 @@ describe('theme knobs store', () => {
   it('scales the theme font size by the text size', async () => {
     const s = await load();
     s.setFontScale(1.2);
-    expect(html().style.getPropertyValue('--void-font-size')).toBe('1.0500rem'); // 0.875 * 1.2
+    expect(html().style.getPropertyValue('--void-font-size')).toBe('1.2000rem'); // 1 * 1.2
     s.setPreset('dune');
-    expect(html().style.getPropertyValue('--void-font-size')).toBe('1.1250rem'); // 0.9375 * 1.2
+    expect(html().style.getPropertyValue('--void-font-size')).toBe('1.2750rem'); // 1.0625 * 1.2
     s.setFontScale(1);
     expect(html().style.getPropertyValue('--void-font-size')).toBe('');
     s.setKnob('--void-font-size', '1rem');

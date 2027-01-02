@@ -64,6 +64,8 @@ test('the unencrypted connection alert has a yellow warning triangle left of its
   const icon = alert.locator('svg');
   await expect(icon).toBeVisible();
   await expect(icon).toHaveAttribute('aria-hidden', 'true');
+  // Voidable's own sign would be a second one.
+  expect(await alert.evaluate((el) => getComputedStyle(el, '::before').content)).toBe('none');
   await page.evaluate(() => document.fonts.ready);
 
   const colors = await icon.evaluate((el) => {

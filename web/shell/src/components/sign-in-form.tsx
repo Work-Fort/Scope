@@ -455,7 +455,6 @@ const SignInForm: Component<SignInFormProps> = (props) => {
                         </void-button>
                         <void-button
                           size="sm"
-                          variant="ghost"
                           ref={voidOn('void-button', 'void-click', () => setHttpProvider(''))}
                         >
                           Cancel
@@ -525,7 +524,6 @@ const SignInForm: Component<SignInFormProps> = (props) => {
                 </void-button>
                 <void-button
                   size="sm"
-                  variant="ghost"
                   prop:disabled={loading()}
                   ref={voidOn('void-button', 'void-click', () => setHttpFallback(null))}
                 >
@@ -538,7 +536,6 @@ const SignInForm: Component<SignInFormProps> = (props) => {
 
         <Show when={starting()}>
           <void-button
-            variant="ghost"
             data-action="cancel-sign-in"
             style="margin-top: var(--void-space-sm); width: 100%;"
             ref={voidOn('void-button', 'void-click', cancelSignIn)}
@@ -574,7 +571,6 @@ const SignInForm: Component<SignInFormProps> = (props) => {
               </void-button>
               <void-button
                 size="sm"
-                variant="ghost"
                 data-action="cancel-sign-in"
                 prop:disabled={loading()}
                 ref={voidOn('void-button', 'void-click', cancelSignIn)}

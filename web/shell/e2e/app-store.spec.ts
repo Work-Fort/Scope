@@ -739,6 +739,9 @@ for (const theme of ['dark', 'light'] as const) {
         // The menu is as far from the right edge as the name is from the left one, and only one line separates two rows.
         const [m, r, n] = [(await menu.boundingBox())!, (await row.boundingBox())!, (await row.locator('strong').boundingBox())!];
         expect(r.x + r.width - m.x - m.width).toBeCloseTo(n.x - r.x, 0);
+        // The frame ends where its rows end, also on a wide page.
+        const frame = (await page.locator('.app-sources').boundingBox())!;
+        expect(frame.x + frame.width - r.x - r.width).toBeLessThanOrEqual(2);
         expect(await page.locator('.app-sources void-rows, .app-sources void-row').evaluateAll((els) =>
           els.flatMap((el) => [getComputedStyle(el).borderTopWidth, getComputedStyle(el).borderBottomWidth]).filter((w) => w !== '0px').length)).toBe(1);
         await shot(page, `${theme}-sources-${width}`);

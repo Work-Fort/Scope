@@ -141,7 +141,7 @@ describe('ThemeSettings', () => {
       expect(value(k.name), k.name).toBeTruthy();
     }
     expect(value('--void-radius')).toBe('8 px'); // aurora's radius
-    expect(value('--void-font-size')).toBe('0.875 rem');
+    expect(value('--void-font-size')).toBe('1 rem');
     // A float-noisy slider value is shown rounded; the slider keeps its value.
     fire(knob('--void-contrast'), 'void-change', { value: 0.30000000000000004 });
     expect(value('--void-contrast')).toBe('0.3');

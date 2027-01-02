@@ -67,7 +67,7 @@
   display: flex;
   flex-direction: column;
   gap: var(--void-space-2, 0.5rem);
-  margin-block-end: var(--void-space-2h, 0.625rem);
+  margin-block-end: var(--void-space-2, 0.5rem);
 }
 
 .new-browser__add {

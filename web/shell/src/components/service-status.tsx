@@ -68,8 +68,8 @@ const ServiceStatus: Component = () => {
           <p>Fort: {params.fort}</p>
         </void-page-head>
         <Show when={anyUnencrypted()}>
-          <void-alert color="warning" data-unencrypted-services>
-            {/* The shell's own icon row, until Voidable gives `<void-alert color="warning">` a built-in icon (#workfort-design#473). */}
+          <void-alert color="warning" hide-icon data-unencrypted-services>
+            {/* The shell's own sign, which is yellow: Voidable's has the orange of the box (#workfort-design#471). */}
             <div class="service-status__warning">
               <svg class="service-status__warning-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z" />

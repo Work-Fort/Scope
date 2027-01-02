@@ -57,16 +57,21 @@ for (const width of [390, 1440, 2560]) {
       const { left, right } = el.getBoundingClientRect();
       const { paddingLeft, paddingRight } = getComputedStyle(el);
       const table = el.querySelector('table')!.parentElement!.getBoundingClientRect();
+      const area = el.parentElement!;
+      const outer = area.getBoundingClientRect();
       return {
-        left, right, edges: [parseFloat(paddingLeft), parseFloat(paddingRight)], table: [table.left, table.right],
+        area: [outer.left, outer.right], room: area.clientWidth, left, right, edges: [parseFloat(paddingLeft), parseFloat(paddingRight)], table: [table.left, table.right],
         overflow: el.scrollWidth - el.clientWidth,
       };
     });
-    expect([box.left, box.right]).toEqual([0, width]);
+    expect(box.area).toEqual([0, width]);
+    // The page is taller than the window: where a scrollbar takes up room (WebKit), the page fills the rest.
+    expect(width - box.room).toBeLessThanOrEqual(8);
+    expect([box.left, box.right]).toEqual([0, box.room]);
     expect(box.edges[0]).toBeGreaterThanOrEqual(width < 640 ? 12 : 32);
     // Layout rounds to 1/64 px.
     expect(box.table[0]).toBeCloseTo(box.edges[0], 1);
-    expect(box.table[1]).toBeCloseTo(width - box.edges[1], 1);
+    expect(box.table[1]).toBeCloseTo(box.room - box.edges[1], 1);
     expect(box.overflow).toBe(0);
     if (width !== 2560) await shot(page, `status-${width}x900-dark`);
   });

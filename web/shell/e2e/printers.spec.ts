@@ -47,7 +47,7 @@ async function shot(page: Page, name: string): Promise<void> {
 }
 
 /** As `printerHeights` in `go/scope/cmd/scope-desktop/printers.go`. */
-const HEIGHT: Record<string, number> = { add: 640, edit: 520, code: 340, reconnect: 400 };
+const HEIGHT: Record<string, number> = { add: 680, edit: 520, code: 340, reconnect: 400 };
 const CC2 = { model: 'Elegoo Centauri Carbon 2', driver: 'elegoo_cc2' };
 const WORKSHOP = { name: 'Workshop', ...CC2, fort_name: 'Home', allow_control: false, storage: [] };
 
