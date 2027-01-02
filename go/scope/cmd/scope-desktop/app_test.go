@@ -27,7 +27,8 @@ func parts(t *testing.T) *app {
 	a := &app{at: places{config: filepath.Join(dir, "c"), data: filepath.Join(dir, "d"), database: filepath.Join(dir, "scope.db")},
 		web: fstest.MapFS{"index.html": {Data: []byte("shell")}, "sudo-approval.html": {Data: []byte("review")}, "new-browser.html": {Data: []byte("setup")},
 			"browser-request.html": {Data: []byte("request")}, "share-files.html": {Data: []byte("files")}, "printer.html": {Data: []byte("printer")},
-			"shells.html": {Data: []byte("shells")}}}
+			"shells.html":          {Data: []byte("shells")},
+			"enroll-computer.html": {Data: []byte("enroll")}, "restart-notice.html": {Data: []byte("notice")}}}
 	if err := a.start(update.Record(true)); err != nil {
 		t.Fatal(err)
 	}

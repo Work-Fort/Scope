@@ -32,6 +32,7 @@ import { Button, MenuAction, MoreActions, Search } from '../access/parts';
 import { showsFortNotices } from '../lib/fort-notices';
 import FortNoticeSettings from './fort-notices';
 import SettingsGroup from './settings-group';
+import ThisComputerSettings from './this-computer';
 import CertificateRenewalSettings from './certificate-renewal-settings';
 
 const STATE_COLOR = { checking: 'default', connected: 'success', signed_out: 'default', unreachable: 'error' } as const;
@@ -133,6 +134,12 @@ const FortSettings: Component = () => {
 
   return (
     <div class="fort-settings" ref={(el) => (root = el)}>
+      <div class="settings-group__heading">
+        <h3 class="settings-group__title">Forts</h3>
+        <Show when={canManageForts() && !adding()}>
+          <Button variant="filled" onPress={() => setAdding(true)}>Add Fort</Button>
+        </Show>
+      </div>
       <Show
         when={canManageForts()}
         fallback={
@@ -142,14 +149,7 @@ const FortSettings: Component = () => {
           </p>
         }
       >
-        <Show
-          when={adding()}
-          fallback={
-            <div class="fort-settings__add">
-              <Button variant="filled" onPress={() => setAdding(true)}>Add Fort</Button>
-            </div>
-          }
-        >
+        <Show when={adding()}>
           <void-panel variant="bordered" class="settings-form" aria-label="Add Fort">
             <void-panel-body>
               <form class="fort-settings__form" data-form="add-fort" onSubmit={add}>
@@ -265,6 +265,7 @@ const FortSettings: Component = () => {
           <Button onPress={() => setLimit((n) => n + PAGE)}>Show more ({found().length - limit()} left)</Button>
         </div>
       </Show>
+      <ThisComputerSettings />
       <Show when={isAdminSession() && showsFortNotices() && fortName()}>
         {(fort) => <FortNoticeSettings fort={fort()} />}
       </Show>

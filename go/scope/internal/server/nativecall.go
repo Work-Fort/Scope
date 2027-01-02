@@ -163,6 +163,16 @@ func (s *Server) AskPylon(ctx context.Context, fort, path string, asUser bool) (
 	}
 }
 
+// ServiceAddress is where a fort says that a service of it is, or "".
+func (s *Server) ServiceAddress(ctx context.Context, fort, name string) string {
+	for _, svc := range s.services(ctx, fort) {
+		if svc.Name == name && !svc.Hosted() {
+			return svc.BaseURL
+		}
+	}
+	return ""
+}
+
 // WSPath is the WebSocket of a fort's service that ends in suffix, as the service
 // advertises it, or "".
 func (s *Server) WSPath(ctx context.Context, fort, name, suffix string) string {

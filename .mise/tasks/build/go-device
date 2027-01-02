@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+#MISE description="Package workfort-device, the service of a computer that a Fort manages, for computers without the desktop app; arguments are processors (default: amd64 arm64)"
+set -euo pipefail
+
+source packaging/version.sh
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+[ $# -gt 0 ] || set -- amd64 arm64
+for arch in "$@"; do
+  name=workfort-device-linux-$arch
+  dir=$work/$name
+  mkdir "$dir"
+  (cd go/scope && CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -trimpath \
+    -ldflags "-s -w -X main.version=v$version" -o "$dir/workfort-device" ./cmd/workfort-device)
+  if [ "$arch" = "$(go env GOHOSTARCH)" ] && [ "$(go env GOHOSTOS)" = linux ]; then
+    test "$("$dir/workfort-device" --version)" = "workfort-device v$version"
+  fi
+  sed 's|/usr/bin/|/usr/local/bin/|' packaging/device/workfort-device.service > "$dir/workfort-device.service"
+  sed 's|/usr/bin/|/usr/local/bin/|' packaging/device/app.workfort.device.policy > "$dir/app.workfort.device.policy"
+  install -m755 packaging/device/install.sh "$dir/"
+  install -m644 docs/workfort-device.md "$dir/README.md"
+  install -m644 LICENSE.md THIRD-PARTY-NOTICES.txt "$dir/"
+  tar -C "$work" --owner=0 --group=0 -cJf "$out/$name.tar.xz" "$name"
+  echo "Built $out/$name.tar.xz"
+done

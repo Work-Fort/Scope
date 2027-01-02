@@ -1550,7 +1550,14 @@ void-nav-bar {
 .fort-settings__error { margin: 0; font-size: var(--void-text-sm); }
 .fort-settings__row { flex-wrap: wrap; gap: var(--void-space-sm); }
 .fort-settings__name { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--void-gap-tight); overflow-wrap: anywhere; }
-.fort-settings__add { align-self: flex-end; }
+
+[data-this-computer] > void-row-text { margin-inline-end: auto; }
+[data-dialog="this-computer"] { --void-rows-rule-edge: none; }
+.this-computer__icon { flex: none; color: var(--void-color-text-secondary); }
+.this-computer__fact { justify-content: space-between; gap: var(--void-space-md); }
+.this-computer__only { margin: var(--void-space-md) 0 0; overflow-wrap: anywhere; }
+.this-computer__label { color: var(--void-color-text-secondary); }
+.this-computer__value { min-width: 0; text-align: end; overflow-wrap: anywhere; }
 
 /* --- Notification bell --- */
 

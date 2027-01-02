@@ -48,6 +48,12 @@ of WorkFort. A machine can also take answers signed on an admin's other desktop.
 It is off until you set it up; see
 [`docs/sudo-approver.md`](docs/sudo-approver.md).
 
+## Letting a Fort manage a computer (Linux)
+
+A Fort with Devices can keep a computer up to date: Settings > Forts > This
+computer, or `sudo workfort-device enroll` on a server. Only that Fort can
+release it again; see [`docs/workfort-device.md`](docs/workfort-device.md).
+
 ## Updates
 
 The desktop app checks GitHub for a newer stable release shortly after it

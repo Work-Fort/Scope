@@ -123,7 +123,8 @@ check() {
   if "$@"; then echo "ok: ${*: -1}"; else echo "MISSING: $*" >&2; fail=1; fi
 }
 for bin in /usr/bin/workfort /usr/bin/workfort-server \
-  /usr/bin/workfort-sudo-approver /usr/bin/workfort-sudo-approve; do
+  /usr/bin/workfort-sudo-approver /usr/bin/workfort-sudo-approve \
+  /usr/bin/workfort-device; do
   check test -x "$bin"
   if ldd "$bin" | grep -F 'not found'; then
     echo "unresolved libraries in $bin" >&2
@@ -140,8 +141,15 @@ check test -f /usr/share/doc/workfort/sudo-approver.md
 # Off, and without a configuration, until an admin sets it up.
 check test ! -e /etc/workfort/sudo-approver.toml
 check test ! -e /etc/systemd/system/multi-user.target.wants/workfort-sudo-approver.service
+device=/usr/lib/systemd/system/workfort-device.service
+check test -f "$device"
+check test ! -e /etc/systemd/system/multi-user.target.wants/workfort-device.service
+check test ! -e /var/lib/workfort-device
+check grep -qF '>/usr/bin/workfort-device<' /usr/share/polkit-1/actions/app.workfort.device.policy
+check test "$(/usr/bin/workfort-device --version)" = 'workfort-device v0.0.0'
 if command -v systemd-analyze >/dev/null; then
   check systemd-analyze verify "$approver"
+  check systemd-analyze verify "$device"
   # --user needs a runtime directory, which the container has none of.
   runtime="$(mktemp -d)"
   check env XDG_RUNTIME_DIR="$runtime" \

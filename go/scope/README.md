@@ -137,3 +137,10 @@ sandbox is always on. See `docs/plans/go-desktop-host-lockdown.md`.
 
 `mise run test-go-sudo-approver-root` runs `packaging/sudo-approver/root-test.sh`. It adds accounts and sudo rules: only for
 throwaway machines, as in CI.
+
+## Managed computer (Linux)
+
+`cmd/workfort-device` is the command and root service of a computer that a Fort manages
+([`docs/workfort-device.md`](../../docs/workfort-device.md)). `internal/deviced` is the service, `internal/thiscomputer` the
+desktop app's side, and `internal/deviceipc` what both agree on. The tests have a Devices service of their own
+(`internal/deviced/sentinel_test.go`), which checks every signature.

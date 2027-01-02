@@ -1,0 +1,44 @@
+.restart-notice {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: var(--void-space-1, 0.25rem);
+  padding: var(--void-space-6, 1.5rem);
+}
+
+.restart-notice h1,
+.restart-notice p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.restart-notice h1 {
+  font-size: var(--void-text-lg);
+  font-weight: var(--void-weight-semibold, 600);
+}
+
+.restart-notice .restart-notice__fort {
+  margin-block-end: var(--void-space-2, 0.5rem);
+  color: var(--void-color-text-secondary);
+  font-size: var(--void-text-sm);
+}
+
+.restart-notice__limit {
+  color: var(--void-color-text-secondary);
+}
+
+.restart-notice__problem {
+  color: var(--void-color-error);
+}
+
+.restart-notice__problem:empty {
+  display: none;
+}
+
+.restart-notice__actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--void-space-2, 0.5rem);
+  padding-block-start: var(--void-space-4, 1rem);
+}

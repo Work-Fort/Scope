@@ -1,0 +1,90 @@
+.enroll-window {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+.enroll-window__header {
+  flex-shrink: 0;
+  padding: var(--void-space-4, 1rem) var(--void-space-6, 1.5rem);
+  border-bottom: 1px solid var(--void-color-border);
+}
+
+.enroll-window h1 {
+  margin: 0;
+  font-size: var(--void-text-lg);
+  font-weight: var(--void-weight-semibold, 600);
+}
+
+.enroll-window__body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--void-space-4, 1rem);
+  padding: var(--void-space-6, 1.5rem);
+}
+
+.enroll-window__body > * {
+  flex-shrink: 0;
+}
+
+.enroll-window__text,
+.enroll-window__problem {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.enroll-window__problem {
+  color: var(--void-color-error);
+}
+
+.enroll-window__problem:empty {
+  display: none;
+}
+
+.enroll-window__code {
+  --void-font-sans: var(--void-font-mono);
+}
+
+.enroll-window__footer {
+  flex-shrink: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--void-space-2, 0.5rem);
+  padding: var(--void-space-4, 1rem) var(--void-space-6, 1.5rem);
+  border-top: 1px solid var(--void-color-border);
+}
+
+.enroll-window__status {
+  margin-inline-end: auto;
+  color: var(--void-color-text-secondary);
+}
+
+/* The window's own close button is enough here. */
+@media (max-width: 480px) {
+  .enroll-window__header,
+  .enroll-window__body {
+    padding-inline: var(--void-space-4, 1rem);
+  }
+
+  .enroll-window__body {
+    flex: 0 1 auto;
+    padding-block-end: 0;
+  }
+
+  .enroll-window__footer {
+    flex-direction: column;
+    align-items: stretch;
+    padding: var(--void-space-4, 1rem);
+    border-top: 0;
+  }
+
+  .enroll-window__status:empty,
+  .enroll-window__cancel {
+    display: none;
+  }
+}

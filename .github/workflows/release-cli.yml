@@ -129,7 +129,7 @@ jobs:
           cd release-artifacts
           ls -l
           for arch in amd64 arm64; do
-            for file in "workfort-linux-$arch.xz" "workfort-sudo-approver-linux-$arch.tar.xz" "scope-browser-linux-$arch.tar.xz" "scope-shell-linux-$arch.tar.xz" workfort-web-shell.tar.xz workfort-third-party-notices.txt; do
+            for file in "workfort-linux-$arch.xz" "workfort-sudo-approver-linux-$arch.tar.xz" "scope-browser-linux-$arch.tar.xz" "scope-shell-linux-$arch.tar.xz" "workfort-device-linux-$arch.tar.xz" workfort-web-shell.tar.xz workfort-third-party-notices.txt; do
               [ -s "$file" ] || { echo "::error::no $file, so there is no release"; exit 1; }
             done
           done
@@ -209,6 +209,17 @@ jobs:
           sudo install -m755 scope-shell-linux-amd64/scope-shell /usr/local/bin/scope-shell
           \`\`\`
 
+          ### workfort-device (Linux, x86_64 and ARM64)
+          Lets a Fort manage a computer without the desktop app, such as a
+          server. The desktop app's packages have it too. For ARM64 write
+          \`arm64\` instead of \`amd64\`.
+          \`\`\`bash
+          wget https://github.com/${REPO}/releases/download/${TAG}/workfort-device-linux-amd64.tar.xz
+          tar -xJf workfort-device-linux-amd64.tar.xz
+          sudo ./workfort-device-linux-amd64/install.sh
+          sudo workfort-device enroll
+          \`\`\`
+
           ### Linux desktop app
           On Arch Linux use the AUR package below. For other systems, such as
           Ubuntu 24.04, unpack \`workfort-desktop-linux-amd64.tar.xz\` (or
@@ -258,6 +269,7 @@ jobs:
             release-artifacts/workfort-sudo-approver-linux-*.tar.xz
             release-artifacts/scope-browser-linux-*.tar.xz
             release-artifacts/scope-shell-linux-*.tar.xz
+            release-artifacts/workfort-device-linux-*.tar.xz
             release-artifacts/workfort-desktop-*
             release-artifacts/workfort-mfe-verifier*
             release-artifacts/workfort-third-party-notices.txt

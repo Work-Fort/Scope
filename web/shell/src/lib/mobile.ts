@@ -1431,3 +1431,28 @@ export const PRINTERS_CREDENTIALS = 'printers_credentials';
 export const openPrinterCredentials = (id: string): Promise<PrintersStatus> => invokeHost(PRINTERS_CREDENTIALS, { id });
 export const openReconnectPrinter = (id: string): Promise<PrintersStatus> => invokeHost('printers_reconnect', { id });
 export const removePrinter = (id: string): Promise<PrintersStatus> => invokeHost('printers_remove', { id });
+
+/** Whether a Fort manages this computer (`go/scope/internal/thiscomputer`). `checking`: the service is finding out. */
+export interface ThisComputer {
+  state: 'unsupported' | 'not_managed' | 'managed' | 'checking';
+  fort_name?: string;
+  /** One of the user's Forts has Devices. */
+  can_enroll: boolean;
+}
+/** What the Fort knows about it. Empty: unknown. */
+export interface ThisComputerDetails {
+  fort_name: string;
+  name: string;
+  type: string;
+  no_type: boolean;
+  enrolled_at: string;
+  last_contact_at: string;
+}
+
+export const THIS_COMPUTER_STATUS = 'this_computer_status';
+export const THIS_COMPUTER_EVENT = 'workfort://this-computer';
+
+export const getThisComputer = (): Promise<ThisComputer> => invokeHost(THIS_COMPUTER_STATUS);
+export const getThisComputerDetails = (): Promise<ThisComputerDetails> => invokeHost('this_computer_details');
+/** Only opens the app's window (`src/enroll`), where the user decides. */
+export const openEnrollThisComputer = (): Promise<void> => invokeHost('this_computer_enroll_open');
