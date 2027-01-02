@@ -92,8 +92,8 @@ describe('TestMaintenanceNoticeIsolation', () => {
   });
 
   it('dismisses through the server, never in the browser, until a new revision', async () => {
+    // No check for cookies here: test-setup.ts fails any test that touches document.cookie.
     const stored = vi.spyOn(Storage.prototype, 'setItem');
-    const cookie = document.cookie;
     answer([notice('a b', { revision: '9007199254740993' }), notice('b')]);
     const early = requestMaintenanceNotices('home');
     const done = dismissMaintenanceNotice(maintenanceNotices()[0]);
@@ -108,7 +108,6 @@ describe('TestMaintenanceNoticeIsolation', () => {
     answer([notice('a b', { revision: '9007199254740994' }), notice('b')]);
     expect(ids()).toEqual(['a b@9007199254740994', 'b@1']);
     expect(stored).not.toHaveBeenCalled();
-    expect(document.cookie).toBe(cookie);
   });
 
   it.each([
