@@ -7,13 +7,13 @@ import (
 	"database/sql"
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"reflect"
 	"testing"
 	"time"
 
 	"github.com/Work-Fort/Scope/go/scope/internal/domain"
+	"github.com/Work-Fort/Scope/go/scope/internal/store/storetest"
 )
 
 var ctx = context.Background()
@@ -37,39 +37,7 @@ func TestSQLite(t *testing.T) {
 
 func TestMemory(t *testing.T) { contract(t, ":memory:") }
 
-// TestPostgres runs a server of its own when the programs are installed, or uses
-// SCOPE_TEST_POSTGRES, an empty database.
-func TestPostgres(t *testing.T) {
-	address := os.Getenv("SCOPE_TEST_POSTGRES")
-	if address == "" {
-		initdb, err := exec.LookPath("initdb")
-		if err != nil || os.Getuid() == 0 {
-			t.Skip("needs initdb, not as root, or SCOPE_TEST_POSTGRES")
-		}
-		dir := must(os.MkdirTemp("", "pg")) // short: it holds a socket
-		t.Cleanup(func() { os.RemoveAll(dir) })
-		if out, err := exec.Command(initdb, "-D", dir+"/d", "-U", "scope", "-A", "trust", "--no-sync").CombinedOutput(); err != nil {
-			t.Fatalf("initdb: %v\n%s", err, out)
-		}
-		pg := exec.Command("postgres", "-D", dir+"/d", "-k", dir, "-c", "listen_addresses=", "-F")
-		if err := pg.Start(); err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { pg.Process.Signal(os.Interrupt); pg.Wait() })
-		address = "postgres:///postgres?user=scope&host=" + dir
-		for end := time.Now().Add(20 * time.Second); ; time.Sleep(50 * time.Millisecond) {
-			db, err := Open(ctx, address)
-			if err == nil {
-				db.Close()
-				break
-			}
-			if time.Now().After(end) {
-				t.Fatal(err)
-			}
-		}
-	}
-	contract(t, address)
-}
+func TestPostgres(t *testing.T) { contract(t, storetest.Postgres(t)) }
 
 func contract(t *testing.T, address string) {
 	db, err := Open(ctx, address)
