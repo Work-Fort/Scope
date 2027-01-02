@@ -7,7 +7,7 @@ are committed and this script only reruns when the design changes:
 
     python3 packaging/icons/tray/generate.py
 
-* tray-64.png: ../workfort-icon-small.svg in full color, for Linux
+* tray-64.png: ../workfort-icon.svg in full color, for Linux
   (Waybar / StatusNotifierItem) and Windows.
 * tray-template-64.png: tray-template.svg, a black glyph on transparent for
   the macOS menu bar; it is drawn as a template image, which macOS tints for
@@ -222,7 +222,7 @@ def png(size, raw):
 
 def main():
     size = 64
-    for name, svg in (("tray", "../workfort-icon-small.svg"), ("tray-template", "tray-template.svg")):
+    for name, svg in (("tray", "../workfort-icon.svg"), ("tray-template", "tray-template.svg")):
         data = render(size, os.path.join(HERE, svg))
         for folder in (HERE, EMBEDDED):
             out = os.path.normpath(os.path.join(folder, f"{name}-{size}.png"))

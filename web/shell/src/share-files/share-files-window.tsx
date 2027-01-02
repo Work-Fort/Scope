@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { For, Show, createSignal, onCleanup, type Component } from 'solid-js';
 import { Button } from '../access/parts';
-import logoUrl from '../assets/workfort-icon-small.svg?url';
+import logoUrl from '../assets/workfort-icon.svg?url';
 import { voidOn } from '../lib/void-events';
 import { websiteLabel } from '../new-browser/website';
 import {
