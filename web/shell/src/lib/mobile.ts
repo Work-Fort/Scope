@@ -410,16 +410,26 @@ export interface CertificateRenewal {
   issuer: string;
   /** From a file that the user imported, which counts instead of what the Fort says. */
   imported: boolean;
-  /** `stopped`: the install goes on only if the user renews again. That needs no new signature. */
-  state: 'installing' | 'stopped' | '';
-  /** The app waits for the end of the install, and says so with `CERTIFICATE_RENEWAL_EVENT`. */
-  following: boolean;
+  /**
+   * `installing`: the app waits for the end, and says so with `CERTIFICATE_RENEWAL_EVENT`. `stopped`: the install goes
+   * on only if the user opens the renewal again, without a new signature. `lost`: it ended, and needs new signatures.
+   */
+  state: 'installing' | 'stopped' | 'lost' | '';
+  /** When the install began, in Unix seconds. */
+  installing_since?: number;
   /** When the first certificate ends, in Unix seconds. Absent until the app has verified it. */
   not_after?: number;
 }
 
-/** The list may have changed. */
+/** The list may have changed. Its payload is a `CertificateRenewalNews` or `null`. */
 export const CERTIFICATE_RENEWAL_EVENT = 'workfort:certificate-renewal';
+
+/** `signed`: the hardware key has nothing more to do. */
+export interface CertificateRenewalNews {
+  what: 'signed' | 'installed';
+  /** When the first installed certificate ends, in Unix seconds. */
+  not_after?: number;
+}
 
 /** What the app knows by itself. */
 export const getCertificateRenewals = (): Promise<CertificateRenewal[]> => invokeHost('certificate_renewal_pins');

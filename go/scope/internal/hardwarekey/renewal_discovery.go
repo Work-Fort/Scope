@@ -41,6 +41,8 @@ type DiscoveredRenewal struct {
 	Issuer RenewalIssuer
 	// Ends is when the current certificate of each profile ends, in Unix seconds.
 	Ends []int64
+	// Begins is when it begins. Only known right after the fort was asked.
+	Begins []int64 `json:"-"`
 }
 
 // VerifyRenewalDescriptor checks the descriptor of a fort and derives the pins.
@@ -96,6 +98,7 @@ func VerifyRenewalDescriptor(d *wire.RenewalDescriptor, fort SelectedFort, now u
 		profile.Issuers, profile.Root = issuerDERs, root
 		i.Profiles = append(i.Profiles, profile)
 		out.Ends = append(out.Ends, current.tbs.notAfter.Unix())
+		out.Begins = append(out.Begins, current.tbs.notBefore.Unix())
 	}
 	if err := i.Check(); err != nil {
 		return nil, err

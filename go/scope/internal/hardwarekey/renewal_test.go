@@ -308,7 +308,7 @@ func (b *renewalBench) restart() {
 	b.t.Helper()
 	journal := get(OpenFileJournal(b.folder))
 	b.Renewal = get(NewRenewal(b.t.Context(), RenewalOptions{Issuer: b.settings, Journal: journal, Clock: func() uint64 { return b.now },
-		Token: func(context.Context) (string, error) { b.signIns++; return b.token(), nil }, Polls: 1, Every: time.Millisecond}))
+		Token: func(context.Context) (string, error) { b.signIns++; return b.token(), nil }, FollowEvery: time.Millisecond}))
 }
 
 func (b *renewalBench) want(got error, want any) {
@@ -995,7 +995,6 @@ type person struct {
 	b      *renewalBench
 	shown  []string
 	closes int // the n-th review
-	ended  chan struct{}
 }
 
 func (p *person) Ask(r Review, asksPIN, _ bool) screen.Answer {
@@ -1004,40 +1003,62 @@ func (p *person) Ask(r Review, asksPIN, _ bool) screen.Answer {
 			p.shown = append(p.shown, l.Value)
 		}
 	}
-	if len(p.shown) == p.closes || !asksPIN {
-		defer close(p.ended)
+	if p.closes--; p.closes == 0 || !asksPIN {
 		return screen.Answer{}
 	}
 	return screen.Answer{Kind: screen.Agreed, PIN: pin(thePIN)}
 }
-func (p *person) Wait(_ string, _ *Cancel, work func(uintptr)) { work(0) }
-func (p *person) Report(text string, _, _ bool)                { p.shown = append(p.shown, text); close(p.ended) }
-func (p *person) SystemAsksFIDOPIN() bool                      { return false }
+func (p *person) Wait(step screen.Step, _ *Cancel, work func(uintptr)) {
+	text := strings.ReplaceAll(step.Text, "\n", " ")
+	if step.Working {
+		text += " (" + step.Note + ")"
+	}
+	p.shown = append(p.shown, text)
+	work(0)
+}
+func (p *person) Report(text string, _, _ bool) { p.shown = append(p.shown, text) }
+func (p *person) SystemAsksFIDOPIN() bool       { return false }
 func (p *person) WithKey(_ bool, _ uintptr, work func(Key) error) error {
 	return work(Key{PIV: p.b.piv})
 }
 
-// Not parallel: only one request can be on the screen.
+// Not parallel: only one request can be on the screen. The window closes by itself as soon as
+// the issuer has the certificates, also while they aren't in use.
 func TestRenewalOnTheScreen(t *testing.T) {
+	const ready, uploading = "Getting the certificates ready… (This can take a few minutes.)", "Uploading the signed certificates… (This can take a few minutes.)"
+	const touch = "If your YubiKey blinks, touch it. Certificate "
 	b := newRenewalBench(t)
-	show := func(closes int, want ...string) {
+	show := func(closes int, end screen.RenewalEnd, want ...string) {
 		t.Helper()
-		p := &person{b: b, closes: closes, ended: make(chan struct{})}
-		screen.ShowRenewal(p, func(context.Context) (*screen.RenewalPlan, error) { return screen.Pinned(b.Renewal), nil }, nil)
+		p, ended := &person{b: b, closes: closes}, make(chan screen.RenewalEnd, 1)
+		screen.ShowRenewal(p, func(context.Context) (*screen.RenewalPlan, error) { return screen.Pinned(b.Renewal), nil },
+			func(_ *Renewal, end screen.RenewalEnd) { ended <- end })
 		select {
-		case <-p.ended:
+		case got := <-ended:
+			if got != end {
+				t.Errorf("ended as %+v, want %+v", got, end)
+			}
 		case <-time.After(20 * time.Second):
-			t.Fatal("nothing was shown")
+			t.Fatal("the window stays")
 		}
 		if !slices.Equal(p.shown, want) {
 			t.Errorf("shown %q, want %q", p.shown, want)
 		}
-		time.Sleep(50 * time.Millisecond) // until another one can be shown
 	}
-	show(2, "online", "agent") // closed at the second one
+	b.issuer.unused, b.issuer.waiting = true, wire.RenewalActivationNotObserved
+	show(2, screen.RenewalEnd{}, ready, ready, "online", touch+"1 of 2", ready, "agent") // closed at the second one
 	b.uses(1)
 	b.word("cancelled")
-	show(0, "agent", "Done.") // the first one isn't signed again
+	show(0, screen.RenewalEnd{Signed: true}, ready, ready, "agent", touch+"2 of 2", uploading) // the first one isn't signed again
+	b.uses(2)
+	b.word(StatusInstalling)
+
+	// The upload failed: this is said at once, and the next time sends them without the key.
+	b.issuer.unused, b.issuer.installs = false, 1
+	b.issuer.install()
+	show(0, screen.RenewalEnd{}, ready, ready, "Not all certificates are in use yet.")
+	b.issuer.installs = 2
+	show(0, screen.RenewalEnd{Installed: true}, ready, uploading)
 	b.uses(2)
 	b.word(StatusCompleted)
 }

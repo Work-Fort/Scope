@@ -29,6 +29,10 @@ type renewalRecord struct {
 	State Status `json:"state,omitempty"`
 	// Stopped: the issuer doesn't go on installing by itself.
 	Stopped bool `json:"stopped,omitempty"`
+	// Since is when the issuer began to install, in Unix seconds. 0: it doesn't.
+	Since int64 `json:"installing_since,omitempty"`
+	// Lost: the issuer had every certificate, and ended the renewal without them in use.
+	Lost bool `json:"lost,omitempty"`
 	// NotAfter is when the first certificate of the last completed renewal ends, in Unix
 	// seconds. It outlives the records of later renewals.
 	NotAfter int64 `json:"not_after,omitempty"`
@@ -50,6 +54,13 @@ func (e renewalSigned) request() RequestID {
 
 func (r *renewalRecord) signed() bool {
 	return len(r.Entries) > 0 && !slices.ContainsFunc(r.Entries, func(e renewalSigned) bool { return len(e.Certificate) == 0 })
+}
+
+func (r *renewalRecord) installing() bool { return r.State == StatusInstalling && !r.Stopped }
+
+// lost is the record after the issuer ended the renewal.
+func (r *renewalRecord) lost() renewalRecord {
+	return renewalRecord{State: Status(codeStale), Lost: r.State == StatusInstalling || r.State == StatusPartialInstall}
 }
 
 // ends is when the first of the signed certificates ends, or 0 if one isn't here.

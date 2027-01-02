@@ -353,10 +353,13 @@ func TestWaitingStaysUntilTheKeyIsDone(t *testing.T) {
 	cancel, finish, done := &hardwarekey.Cancel{}, make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(done)
-		Native{}.Wait(touchText+"\n\n"+keepText, cancel, func(uintptr) { <-finish })
+		Native{}.Wait(Step{Text: touchText, Note: keepText}, cancel, func(uintptr) { <-finish })
 	}()
 	if !w.Wait(true) {
 		t.Fatal("no window")
+	}
+	if !w.Shows(touchText) || !w.Shows(keepText) || w.Working() {
+		t.Error("it doesn't say that it is the person's turn")
 	}
 	picture(t, w, "waiting")
 	if cancel.Cancelled() {
@@ -378,6 +381,32 @@ func TestWaitingStaysUntilTheKeyIsDone(t *testing.T) {
 	<-done
 	if !w.Wait(false) {
 		t.Error("the window stays")
+	}
+}
+
+// While the computer works, a bar moves.
+func TestWorkingHasABar(t *testing.T) {
+	w := screentest.Window(waitTitle + " - WorkFort")
+	for name, step := range map[string]Step{"renewal-getting-ready": gettingReady, "renewal-uploading": uploading,
+		"renewal-touch": {Text: "If your YubiKey blinks, touch it.\nCertificate 1 of 2", Note: keepText}} {
+		finish, done := make(chan struct{}), make(chan struct{})
+		go func() {
+			defer close(done)
+			Native{}.Wait(step, &hardwarekey.Cancel{}, func(uintptr) { <-finish })
+		}()
+		if !w.Wait(true) {
+			t.Fatal("no window")
+		}
+		time.Sleep(700 * time.Millisecond)
+		if !w.Shows(step.Text) || !w.Shows(step.Note) || w.Working() != step.Working || !w.Enabled("Cancel") {
+			t.Errorf("%s: a part isn't right", name)
+		}
+		picture(t, w, name)
+		close(finish)
+		<-done
+		if !w.Wait(false) {
+			t.Error("the window stays")
+		}
 	}
 }
 

@@ -85,7 +85,7 @@ type discovery struct {
 	before    [2]int // sign-ins and calls to the issuer when the user clicked
 	refuses   bool   // the user doesn't agree to a question
 	noKey     bool
-	ended     chan struct{}
+	news      []carenewal.News
 }
 
 func newDiscovery(t *testing.T) *discovery {
@@ -130,8 +130,10 @@ func (d *discovery) current(i int) tbs {
 }
 
 // open starts the app, or starts it again.
-func (d *discovery) open() {
-	d.renewals = get(carenewal.Open(d.t.Context(), carenewal.Options{Config: d.config, Data: d.folder, Trusted: d.trusted, Clock: func() uint64 { return d.now },
+func (d *discovery) open() { d.openIn(d.t.Context()) }
+
+func (d *discovery) openIn(ctx context.Context) {
+	d.renewals = get(carenewal.Open(ctx, carenewal.Options{Config: d.config, Data: d.folder, Trusted: d.trusted, Clock: func() uint64 { return d.now },
 		Browse: func(page string) error {
 			d.mu.Lock()
 			d.signIns++
@@ -147,8 +149,16 @@ func (d *discovery) open() {
 			return err
 		},
 		Forts: func(context.Context) ([]host.KnownFort, error) { return []host.KnownFort{d.known}, nil }, Main: func() string { return "another" },
-		Ask: d.ask, Screen: d, Busy: screen.Open, Emit: func(string, any) {}, Pick: func(context.Context) ([]string, error) { return nil, nil },
-		Polls: 1, Every: time.Millisecond}))
+		Ask: d.ask, Screen: d, Busy: screen.Open, Emit: d.emit, Pick: func(context.Context) ([]string, error) { return nil, nil },
+		FollowEvery: time.Millisecond}))
+}
+
+func (d *discovery) emit(event string, detail any) {
+	if n, ok := detail.(carenewal.News); ok && event == carenewal.Changed {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		d.news = append(d.news, n)
+	}
 }
 
 // ask is the fort's Pylon.
@@ -186,9 +196,9 @@ func (d *discovery) Ask(r Review, asksPIN, _ bool) screen.Answer {
 	}
 	return screen.Answer{Kind: screen.Agreed, PIN: pin(thePIN)}
 }
-func (d *discovery) Wait(_ string, _ *Cancel, work func(uintptr)) { work(0) }
-func (d *discovery) Report(text string, _, _ bool)                { d.reports = append(d.reports, text) }
-func (d *discovery) SystemAsksFIDOPIN() bool                      { return false }
+func (d *discovery) Wait(_ screen.Step, _ *Cancel, work func(uintptr)) { work(0) }
+func (d *discovery) Report(text string, _, _ bool)                     { d.reports = append(d.reports, text) }
+func (d *discovery) SystemAsksFIDOPIN() bool                           { return false }
 func (d *discovery) WithKey(_ bool, _ uintptr, work func(Key) error) error {
 	if d.noKey {
 		return ErrNoDevice
@@ -298,7 +308,7 @@ func TestRenewalSelectedFortNoImport(t *testing.T) {
 	// After a restart, and with the fort down, it goes on without the key and a question.
 	d.down, d.noKey, d.issuer.installs = true, true, 2
 	d.open()
-	if got := d.renew(); got != "Done." || len(d.questions) != 0 || d.piv.keyUses != 2 {
+	if got := d.renew(); got != "" || len(d.questions) != 0 || d.piv.keyUses != 2 {
 		t.Fatalf("resumed: %q, %d questions, %d signatures", got, len(d.questions), d.piv.keyUses)
 	}
 	// The fort still has the earlier certificates. The new dates count.
@@ -321,7 +331,7 @@ func TestRenewalSelectedFortNoImport(t *testing.T) {
 		x.until = x.from + 13*day
 		o.Entries[0].TbsDer = x.der()
 	}
-	if got := d.renew(); got != "Done." || len(d.questions) != 0 || len(d.reviews) != 2 {
+	if got := d.renew(); got != "" || len(d.questions) != 0 || len(d.reviews) != 2 {
 		t.Errorf("again: %q, %d questions, reviews %q", got, len(d.questions), d.reviews)
 	}
 
@@ -335,36 +345,206 @@ func TestRenewalSelectedFortNoImport(t *testing.T) {
 	}
 }
 
-// The install goes on after the window was closed: the app hears when it has ended.
-func TestRenewalFollowsTheInstall(t *testing.T) {
+// installing is a renewal whose certificates are uploaded, and not in use yet.
+func installing(t *testing.T) *renewalBench {
+	t.Helper()
 	b := newRenewalBench(t)
-	b.issuer.unused = true
+	b.issuer.unused, b.issuer.waiting = true, wire.RenewalActivationNotObserved
 	b.sign()
 	b.sign()
 	_, _, err := b.Next(t.Context())
 	b.want(err, ErrUploaded)
-	if !b.Installing() || b.InstallStopped() || b.NeedsKey() {
-		t.Error("it isn't installing")
+	if !b.Installing() || b.InstallStopped() || b.NeedsKey() || b.InstallingSince() != int64(b.now) {
+		t.Fatal("it isn't installing")
 	}
-	journal := get(OpenFileJournal(b.folder))
-	signIns := 0
-	followed := get(NewRenewal(t.Context(), RenewalOptions{Issuer: b.settings, Journal: journal, Clock: func() uint64 { return b.now },
-		Token: func(context.Context) (string, error) { signIns++; return b.token(), nil }, Polls: 1, Every: time.Millisecond, FollowEvery: time.Millisecond}))
-	followed.Follow(t.Context(), func() { t.Error("followed without a sign-in") })
-	if _, _, err := followed.Next(t.Context()); err != ErrUploaded || signIns != 1 {
-		t.Fatalf("%v, %d sign-ins", err, signIns)
-	}
-	followed.Follow(t.Context(), func() {
-		if !followed.Following() {
-			t.Error("it doesn't say so")
+	return b
+}
+
+// The install goes on after the window was closed: the app hears when it has ended.
+func TestRenewalFollowsTheInstall(t *testing.T) {
+	t.Parallel()
+	// follow changes the issuer after a few looks, and returns when the install has ended.
+	follow := func(b *renewalBench, change func(*issuer)) {
+		looks := 0
+		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+		defer cancel()
+		if !b.Follow(ctx, func(context.Context) {
+			if looks++; looks == 3 {
+				b.issuer.mu.Lock()
+				defer b.issuer.mu.Unlock()
+				change(b.issuer)
+			}
+		}) || ctx.Err() != nil {
+			t.Error("not followed to its end")
 		}
-		b.issuer.mu.Lock()
-		defer b.issuer.mu.Unlock()
-		b.issuer.unused = false
-		b.issuer.install()
+	}
+
+	t.Run("installed", func(t *testing.T) {
+		b := installing(t)
+		follow(b, func(s *issuer) { s.unused = false; s.install() })
+		b.word(StatusCompleted)
+		if b.Installing() || b.InstallingSince() != 0 || b.NotAfter() != now-30+14*day || b.signIns != 1 {
+			t.Errorf("ends %d, %d sign-ins", b.NotAfter(), b.signIns)
+		}
+		if b.Follow(t.Context(), nil) {
+			t.Error("followed without an install")
+		}
 	})
-	if followed.Installing() || followed.Following() || followed.Status() != StatusCompleted || followed.NotAfter() != now-30+14*day || signIns != 1 {
-		t.Errorf("status %s, ends %d, %d sign-ins", followed.Status(), followed.NotAfter(), signIns)
+	t.Run("failed, and tried again without the key", func(t *testing.T) {
+		b := installing(t)
+		follow(b, func(s *issuer) { s.unused, s.installs = false, 1; s.install() })
+		for range 2 {
+			if b.Installing() || !b.InstallStopped() || b.InstallLost() || b.NeedsKey() {
+				t.Error("it doesn't say that it stopped")
+			}
+			b.restart()
+		}
+		b.issuer.installs = 2
+		b.finish(nil)
+		b.uses(2)
+	})
+	t.Run("ended by the issuer", func(t *testing.T) {
+		b := installing(t)
+		follow(b, func(s *issuer) {
+			s.status.State, s.status.CloseReason = wire.RenewalClosed, wire.RenewalClosedExpired
+		})
+		for range 2 {
+			if b.Installing() || b.InstallStopped() || !b.InstallLost() || !b.NeedsKey() {
+				t.Error("it doesn't say that new signatures are needed")
+			}
+			b.restart()
+		}
+		b.issuer.status = nil
+		b.entry()
+		if b.InstallLost() {
+			t.Error("the next renewal is lost too")
+		}
+	})
+	t.Run("unknown to the issuer", func(t *testing.T) {
+		b := installing(t)
+		follow(b, func(s *issuer) { s.status.Operation.OperationId = "ren_other" })
+		if !b.InstallLost() {
+			t.Error("it goes on")
+		}
+	})
+	t.Run("an issuer that is away for a while", func(t *testing.T) {
+		b := installing(t)
+		b.route(func(http.Handler, http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) })
+		follow(b, func(s *issuer) { s.unused = false; s.install(); b.route(nil) })
+		b.word(StatusCompleted)
+	})
+	t.Run("nobody hears of it", func(t *testing.T) {
+		b := installing(t)
+		b.restart() // without a sign-in, nor one that is asked for
+		calls, since := len(b.issuer.calls), b.InstallingSince()
+		follow(b, func(*issuer) { b.now += 3600 })
+		if !b.InstallStopped() || len(b.issuer.calls) != calls || b.signIns != 1 {
+			t.Errorf("stopped: %v, calls %q, %d sign-ins", b.InstallStopped(), b.issuer.calls[calls:], b.signIns)
+		}
+		// The person goes on: it has as long again.
+		claims := renewalClaims()
+		claims["exp"] = b.now + 3600
+		b.token = func() string { return jwt("at+jwt", claims) }
+		b.finish(ErrUploaded)
+		if !b.Installing() || b.InstallingSince() != since+3600 {
+			t.Errorf("since %d", b.InstallingSince())
+		}
+	})
+}
+
+// After a restart nobody is signed in to the issuer, and the issuer may not notice what is
+// in use. What the fort has counts.
+func TestRenewalInstallEndsWithWhatTheFortHas(t *testing.T) {
+	d := newDiscovery(t)
+	d.issuer.unused, d.issuer.waiting = true, wire.RenewalActivationNotObserved
+	first, quit := context.WithCancel(t.Context())
+	d.openIn(first)
+	d.rows("certificate_renewal_discover", "")
+	if got := d.renew(); got != "" {
+		t.Fatalf("the window stays with %q", got)
+	}
+	row := func() carenewal.Row {
+		t.Helper()
+		return d.rows("certificate_renewal_pins", "")[0]
+	}
+	if r := row(); r.State != "installing" || r.Since != int64(d.now) || r.NotAfter != now+2*day {
+		t.Errorf("%+v", r)
+	}
+	// news waits for what the user is told, without what was told before.
+	heard := 0
+	news := func(want carenewal.News) {
+		t.Helper()
+		for range 1000 {
+			d.mu.Lock()
+			got := slices.Clone(d.news[heard:])
+			d.mu.Unlock()
+			if len(got) > 0 {
+				if heard++; got[0] != want {
+					t.Errorf("news %+v, want %+v", got, want)
+				}
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatalf("no news, want %+v", want)
+	}
+	news(carenewal.News{What: "signed"})
+
+	signIns := d.signedIn()
+	quit()
+	ctx, stop := context.WithCancel(t.Context())
+	d.openIn(ctx)
+	d.renewals.Follow()
+	has := func(i int, der []byte) {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		d.descriptor.Profiles[i].CurrentCertDer = der
+	}
+	asked := func() int {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		return len(d.asked)
+	}
+	// One of two isn't all of them, and a late end of the earlier one says nothing.
+	later := d.current(1)
+	later.until = now + 90*day
+	has(1, signDER(later.der(), d.primary.sign))
+	has(0, d.issuer.staged[0])
+	for before := asked(); asked() < before+6; {
+		time.Sleep(time.Millisecond)
+	}
+	if r := row(); r.State != "installing" {
+		t.Errorf("with one of two: %+v", r)
+	}
+	has(1, d.issuer.staged[1])
+	ends := int64(now - 30 + 14*day)
+	news(carenewal.News{What: "installed", NotAfter: ends})
+	if r := row(); r.State != "" || r.Since != 0 || r.NotAfter != ends || d.signedIn() != signIns {
+		t.Errorf("%+v, %d more sign-ins", r, d.signedIn()-signIns)
+	}
+	stop()
+	d.open()
+	if r := row(); r.State != "" || r.NotAfter != ends {
+		t.Errorf("after another restart: %+v", r)
+	}
+}
+
+// A failed install keeps the row until the fort has the certificates after all.
+func TestRenewalStoppedInstallThatWasInUse(t *testing.T) {
+	d := newDiscovery(t)
+	d.issuer.installs = 1
+	d.rows("certificate_renewal_discover", "")
+	if got := d.renew(); got != ErrPartialInstall.Error() {
+		t.Fatalf("%q", got)
+	}
+	if r := d.rows("certificate_renewal_discover", "")[0]; r.State != "stopped" || r.Since != 0 {
+		t.Errorf("%+v", r)
+	}
+	for i, p := range d.descriptor.Profiles {
+		p.CurrentCertDer = d.issuer.staged[i]
+	}
+	if r := d.rows("certificate_renewal_discover", "")[0]; r.State != "" || r.NotAfter != now-30+14*day {
+		t.Errorf("%+v", r)
 	}
 }
 
@@ -535,7 +715,7 @@ func TestRenewalProfileCannotExpand(t *testing.T) {
 		replace(&longer, path, constraints(1))
 		d.descriptor.Profiles[0].CurrentCertDer = signDER(longer.der(), d.primary.sign)
 		d.rows("certificate_renewal_discover", "")
-		if got := d.renew(); got != "Done." {
+		if got := d.renew(); got != "" {
 			t.Errorf("%q", got)
 		}
 	})
@@ -576,7 +756,7 @@ func TestRenewalProfileCannotExpand(t *testing.T) {
 		d.piv = backup
 		// Its certificates are under a root of their own.
 		d.issuer.change = func(o *wire.RenewalOperation) { o.Operator.IdentityIssuer = d.provider.URL }
-		if got := d.renew(); got != "Done." || len(d.questions) != 0 {
+		if got := d.renew(); got != "" || len(d.questions) != 0 {
 			t.Errorf("%q, %d questions", got, len(d.questions))
 		}
 		if after := get(os.ReadFile(filepath.Join(d.config, "certificate-renewal.json"))); !bytes.Equal(before, after) {

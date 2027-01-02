@@ -18,5 +18,6 @@ void hk_review_key(hk_review *review, const char *label);
 void hk_ask(uintptr_t id, hk_review *review, int key, int asks_pin, int front);
 
 // A window with a text and one button. It stays until hk_close, also after a click.
-void hk_message(uintptr_t id, const char *title, const char *text, const char *button, int failed, int front);
+// working: a moving bar below the text. note: a text below that, or empty.
+void hk_message(uintptr_t id, const char *title, const char *text, const char *note, const char *button, int working, int failed, int front);
 void hk_close(uintptr_t id);

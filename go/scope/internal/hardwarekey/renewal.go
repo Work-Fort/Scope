@@ -3,6 +3,7 @@
 package hardwarekey
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"crypto/rand"
@@ -11,6 +12,7 @@ import (
 	"errors"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"sync"
 	"time"
 
@@ -61,10 +63,6 @@ type RenewalOptions struct {
 	Token func(context.Context) (string, error)
 
 	HTTP *http.Client
-	// Polls is how often the status is read while the issuer installs, Every how long to
-	// wait in between.
-	Polls int
-	Every time.Duration
 	// FollowEvery is the wait of [Renewal.Follow].
 	FollowEvery time.Duration
 }
@@ -78,8 +76,6 @@ type Renewal struct {
 	clock    Clock
 	sign     func(context.Context) (string, error)
 	http     *http.Client
-	polls    int
-	every    time.Duration
 	follow   time.Duration
 	ctx      context.Context
 
@@ -107,17 +103,19 @@ func NewRenewal(ctx context.Context, o RenewalOptions) (*Renewal, error) {
 		return nil, err
 	}
 	name := sha256.Sum256([]byte(o.Issuer.API + "\n" + o.Issuer.Issuer))
-	r := &Renewal{issuer: o.Issuer, journal: o.Journal, clock: o.Clock, sign: o.Token, http: o.HTTP, polls: o.Polls, every: o.Every, follow: cmp.Or(o.FollowEvery, followEvery), ctx: ctx,
+	r := &Renewal{issuer: o.Issuer, journal: o.Journal, clock: o.Clock, sign: o.Token, http: o.HTTP, follow: cmp.Or(o.FollowEvery, followEvery), ctx: ctx,
 		path: filepath.Join(o.Journal.folder, hex.EncodeToString(name[:16])+".renewal.json")}
 	if r.http == nil {
 		r.http = netx.Client(callLimit)
 	}
-	if r.polls == 0 {
-		r.polls, r.every = 30, 2*time.Second
-	}
 	var err error
 	if r.rec, err = readRecord(r.path); err != nil {
 		return nil, err
+	}
+	if r.Installing() && r.rec.Since == 0 { // from a version that didn't note it
+		if err := r.save(r.rec); err != nil {
+			return nil, err
+		}
 	}
 	r.ceremony = New(renewalSource{r}, o.Journal, o.Clock, Pinned{Profiles: o.Issuer.Profiles})
 	return r, nil
@@ -177,6 +175,12 @@ func (r *Renewal) save(rec renewalRecord) error {
 	defer r.mu.Unlock()
 	if rec.NotAfter == 0 {
 		rec.NotAfter = r.rec.NotAfter
+	}
+	switch {
+	case !rec.installing():
+		rec.Since = 0
+	case !r.rec.installing() || rec.Since == 0:
+		rec.Since = int64(r.clock())
 	}
 	if err := r.journal.writeRecord(r.path, rec); err != nil {
 		return err
@@ -335,7 +339,7 @@ func (r *Renewal) next(ctx context.Context) (RequestID, bool, error) {
 		var no refusal
 		if errors.As(err, &no) && no.code == wire.RenewalNotFound {
 			// It can't be completed any more, by anyone here.
-			return none, false, errors.Join(err, r.save(renewalRecord{State: Status(codeStale)}))
+			return none, false, errors.Join(err, r.save(rec.lost()))
 		}
 		if err != nil {
 			return none, false, err
@@ -445,8 +449,9 @@ func (r *Renewal) complete(ctx context.Context, rec renewalRecord) (*wire.Renewa
 	return now, nil
 }
 
-// install follows the issuer until it is done. resumed: the certificates were there
-// before, so an install that stopped is started again. That needs no key.
+// install notes how far the issuer is, and doesn't wait for it: that is up to
+// [Renewal.Follow]. resumed: the certificates were there before, so an install that stopped
+// is started again. That needs no key.
 func (r *Renewal) install(ctx context.Context, rec renewalRecord, s *wire.RenewalStatus, resumed bool) error {
 	var err error
 	if resumed && stopped(s) {
@@ -462,23 +467,11 @@ func (r *Renewal) install(ctx context.Context, rec renewalRecord, s *wire.Renewa
 			}
 		}
 	}
-	for n := 0; ; n++ {
-		unfinished, err := r.noteInstall(rec, s)
-		if err != nil || unfinished == nil {
-			return err
-		}
-		if n >= r.polls {
-			return unfinished
-		}
-		select {
-		case <-ctx.Done():
-			return unfinished
-		case <-time.After(r.every):
-		}
-		if s, err = r.status(ctx, rec); err != nil {
-			return unfinished // known before, and the next time asks again
-		}
+	unfinished, err := r.noteInstall(rec, s)
+	if err != nil {
+		return err
 	}
+	return unfinished
 }
 
 // noteInstall records how far the issuer is. Neither unfinished nor an error: it is done.
@@ -503,7 +496,7 @@ func (r *Renewal) noteInstall(rec renewalRecord, s *wire.RenewalStatus) (unfinis
 		case wire.RenewalClosedSuperseded:
 			why = "there is a newer renewal"
 		}
-		return nil, errors.Join(Stale(why), r.save(renewalRecord{State: Status(codeStale)}))
+		return nil, errors.Join(Stale(why), r.save(rec.lost()))
 	case wire.RenewalStaged:
 		state, unfinished = StatusInstalling, ErrInstalling
 	case wire.RenewalPartialInstall:
@@ -529,15 +522,20 @@ type unattended struct{}
 
 const (
 	followEvery = 15 * time.Second
-	followLimit = 20 * time.Minute // the CAs take up to 10
+	// installLimit is how long an install may take before it counts as stopped. The CAs need
+	// up to 10 minutes.
+	installLimit = 60 * 60 // seconds
 )
 
 // Installing: the issuer has every certificate, and the app hasn't heard that it is done
 // or that it stopped.
 func (r *Renewal) Installing() bool {
 	rec := r.record()
-	return rec.State == StatusInstalling && !rec.Stopped
+	return rec.installing()
 }
+
+// InstallingSince is when that began, in Unix seconds, or 0.
+func (r *Renewal) InstallingSince() int64 { return r.record().Since }
 
 // InstallStopped: the issuer has every certificate, but needs to be told to go on.
 func (r *Renewal) InstallStopped() bool {
@@ -545,12 +543,9 @@ func (r *Renewal) InstallStopped() bool {
 	return rec.State == StatusPartialInstall || rec.State == StatusInstalling && rec.Stopped
 }
 
-// Following: see Follow.
-func (r *Renewal) Following() bool {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.follows
-}
+// InstallLost: the issuer had every certificate, and ended the renewal without them in use.
+// Only a new one, with new signatures, helps.
+func (r *Renewal) InstallLost() bool { return r.record().Lost }
 
 // NotAfter is when the certificates of the last completed renewal here end, in Unix
 // seconds, or 0.
@@ -560,6 +555,15 @@ func (r *Renewal) NotAfter() int64 { return r.record().NotAfter }
 func (r *Renewal) NeedsKey() bool {
 	rec := r.record()
 	return !rec.signed()
+}
+
+// Position says which certificate of the renewal an entry is, counted from 1.
+func (r *Renewal) Position(entry RequestID) (n, of int) {
+	rec, n, err := r.find(entry)
+	if err != nil {
+		return 0, 0
+	}
+	return n + 1, len(rec.Entries)
 }
 
 // Pins are what the renewal goes by.
@@ -578,59 +582,115 @@ func (r *Renewal) ExpectedKeys() []RenewalKey {
 	return r.issuer.Keys
 }
 
-// Follow reads the status of an install that goes on after the person closed the window,
-// until it has ended. It uses the sign-in that is there, and never asks for another one.
-// It returns at once, without calling began, if it can't ask or is at it already.
-func (r *Renewal) Follow(ctx context.Context, began func()) {
+// Follow waits for the end of an install, which goes on without a window and after a restart
+// of the app. It asks the issuer as long as the sign-in for it lasts, and never asks for
+// another one: after a restart there is none. elsewhere is called each time as well, to look
+// whether the certificates are in use ([Renewal.InUse]). It returns at once if nothing is
+// being installed, or if it is at it already.
+func (r *Renewal) Follow(ctx context.Context, elsewhere func(context.Context)) (followed bool) {
 	r.mu.Lock()
-	if r.follows || r.token.bearer == "" {
+	if r.follows || !r.rec.installing() {
 		r.mu.Unlock()
-		return
+		return false
 	}
 	r.follows = true
 	r.mu.Unlock()
-	began()
 	defer func() {
 		r.mu.Lock()
 		r.follows = false
 		r.mu.Unlock()
 	}()
-	ctx, cancel := context.WithTimeout(context.WithValue(ctx, unattended{}, true), followLimit)
-	defer cancel()
+	ctx = context.WithValue(ctx, unattended{}, true)
 	for r.Installing() {
 		select {
 		case <-ctx.Done():
-			return
+			return true
 		case <-time.After(r.follow):
 		}
-		if !r.followOnce(ctx) {
-			return
+		// First: what is in use counts, whatever the issuer says.
+		elsewhere(ctx)
+		r.followOnce(ctx)
+	}
+	return true
+}
+
+func (r *Renewal) followOnce(ctx context.Context) {
+	r.step.Lock()
+	defer r.step.Unlock()
+	rec := r.record()
+	if !rec.installing() || ctx.Err() != nil {
+		return
+	}
+	r.mu.Lock()
+	signedIn := r.token.bearer != "" && r.token.expires > r.clock()+tokenMargin
+	r.mu.Unlock()
+	if signedIn {
+		s, err := r.status(ctx, rec)
+		var no refusal
+		switch {
+		case err == nil:
+			unfinished, err := r.noteInstall(rec, s)
+			if err != nil {
+				r.set(Status(settled(err).Code), RequestID{})
+				if r.Installing() { // it would be the same the next time
+					r.stop()
+				}
+			} else if unfinished == nil {
+				r.set(StatusCompleted, RequestID{})
+			}
+		case errors.As(err, &no) && no.code == wire.RenewalNotFound:
+			if r.save(rec.lost()) == nil {
+				r.set(Status(codeStale), RequestID{})
+			}
+		case settled(err).Code != codeService: // else the issuer may be there again the next time
+			r.stop()
 		}
+	}
+	if rec = r.record(); rec.installing() && int64(r.clock()) >= rec.Since+installLimit {
+		r.stop()
 	}
 }
 
-func (r *Renewal) followOnce(ctx context.Context) (goOn bool) {
-	r.step.Lock()
-	defer r.step.Unlock()
-	if !r.Installing() {
+// stop: the person has to start the install again. If that can't be saved, the next time
+// tries it again.
+func (r *Renewal) stop() {
+	rec := r.record()
+	rec.Stopped = true
+	if r.save(rec) == nil {
+		r.set("", RequestID{})
+	}
+}
+
+// InUse ends the install if the fort, asked just now, already has every certificate that was
+// signed here, or a later one for the same key. That counts more than what the issuer knows.
+func (r *Renewal) InUse(d *DiscoveredRenewal) bool {
+	if !r.step.TryLock() { // it is asking the issuer, or on the screen
 		return false
 	}
+	defer r.step.Unlock()
 	rec := r.record()
-	s, err := r.status(ctx, rec)
-	if err != nil {
-		e := settled(err)
-		r.mu.Lock()
-		expired := r.token.expires <= r.clock()+tokenMargin
-		r.mu.Unlock()
-		return e.Code == codeService && !expired // it may be there again the next time
+	if rec.State != StatusInstalling && rec.State != StatusPartialInstall || !rec.signed() {
+		return false
 	}
-	unfinished, err := r.noteInstall(rec, s)
-	if err == nil && unfinished == nil {
-		r.set(StatusCompleted, RequestID{})
-	} else if err != nil {
-		r.set(Status(settled(err).Code), RequestID{})
+	for _, e := range rec.Entries {
+		c, err := readCertificate(e.Certificate)
+		if err != nil || !slices.ContainsFunc(d.Issuer.Profiles, func(p Profile) bool { return bytes.Equal(p.SubjectPublicKey, c.tbs.publicKey) }) {
+			return false
+		}
+		for n, p := range d.Issuer.Profiles {
+			if bytes.Equal(p.SubjectPublicKey, c.tbs.publicKey) && d.Begins[n] < c.tbs.notBefore.Unix() {
+				return false
+			}
+		}
 	}
-	return unfinished != nil
+	if r.save(renewalRecord{State: StatusCompleted, NotAfter: rec.ends()}) != nil {
+		return false
+	}
+	r.mu.Lock()
+	r.token = renewalToken{}
+	r.mu.Unlock()
+	r.set(StatusCompleted, RequestID{})
+	return true
 }
 
 // stopped: the issuer doesn't go on by itself.

@@ -17,9 +17,10 @@ vi.mock('../lib/mobile', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../lib/mobile')>()),
   isDesktopApp: () => host.desktop,
   hostHas: () => host.can,
-  listenHost: async (event: string, handler: () => void) => {
-    window.addEventListener(event, handler);
-    return () => window.removeEventListener(event, handler);
+  listenHost: async (event: string, handler: (payload: unknown) => void) => {
+    const on = (e: Event) => handler((e as CustomEvent).detail);
+    window.addEventListener(event, on);
+    return () => window.removeEventListener(event, on);
   },
   getCertificateRenewals: host.getCertificateRenewals,
   discoverCertificateRenewals: host.discoverCertificateRenewals,
@@ -28,12 +29,13 @@ vi.mock('../lib/mobile', async (importOriginal) => ({
 }));
 
 const { default: CertificateRenewalSettings } = await import('./certificate-renewal-settings');
-const { toasts } = await import('../stores/toasts');
+const { toasts, dismissToast } = await import('../stores/toasts');
+const { startCertificateRenewalNews } = await import('../stores/certificate-renewal');
 
 const DAY = 86_400;
 const at = (days: number) => Math.floor(Date.now() / 1000) + days * DAY + 60;
 const HOME: CertificateRenewal = {
-  fort: 'https://home.example', name: 'Home', issuer: 'home-ca', imported: false, state: '', following: false, not_after: at(2),
+  fort: 'https://home.example', name: 'Home', issuer: 'home-ca', imported: false, state: '', not_after: at(2),
 };
 const OTHER: CertificateRenewal = { ...HOME, fort: 'https://other.example', name: 'Work', issuer: 'other-ca', not_after: at(40) };
 
@@ -79,6 +81,7 @@ describe('CertificateRenewalSettings', () => {
     dispose?.();
     dispose = undefined;
     document.body.innerHTML = '';
+    toasts().forEach((t) => dismissToast(t.id));
   });
 
   it('is absent outside the desktop app, and in one without hardware keys', async () => {
@@ -126,22 +129,76 @@ describe('CertificateRenewalSettings', () => {
     expect(forts()).toEqual([HOME.fort, OTHER.fort]);
   });
 
-  it('follows an install: no second click while the app waits for its end', async () => {
-    host.getCertificateRenewals.mockResolvedValue([{ ...HOME, state: 'installing', following: true }, OTHER]);
+  const changed = async (r: Partial<CertificateRenewal>, detail: unknown = null) => {
+    host.getCertificateRenewals.mockResolvedValue([{ ...HOME, ...r }, OTHER]);
+    window.dispatchEvent(new CustomEvent('workfort:certificate-renewal', { detail }));
+    await settle();
+  };
+  const bar = () => row(HOME.fort).querySelector('void-progress') as (HTMLElement & { indeterminate: boolean }) | null;
+  const text = () => row(HOME.fort).querySelector('void-row-text')!.textContent;
+
+  it('follows an install in place of the warning, also after the app was started again', async () => {
+    const began = Math.floor(Date.now() / 1000);
+    host.getCertificateRenewals.mockResolvedValue([{ ...HOME, state: 'installing', installing_since: began }, OTHER]);
     await mount();
-    expect(line(HOME.fort)).toEqual(['Installing new certificates…', 'normal']);
+    expect(text()).toBe('HomeInstalling new certificates…This can take about 10 minutes. You can close this window.');
+    expect(line(HOME.fort)![1]).toBe('normal');
+    expect(bar()!.indeterminate).toBe(true);
+    // Between the two lines.
+    expect(bar()!.previousElementSibling!.hasAttribute('data-renewal-expiry')).toBe(true);
+    expect(bar()!.nextElementSibling!.hasAttribute('data-renewal-note')).toBe(true);
     expect(renew(HOME.fort).disabled).toBe(true);
     expect(renew(OTHER.fort).disabled).toBe(false);
-    const changed = async (r: Partial<CertificateRenewal>) => {
-      host.getCertificateRenewals.mockResolvedValue([{ ...HOME, ...r }, OTHER]);
-      window.dispatchEvent(new CustomEvent('workfort:certificate-renewal'));
-      await settle();
-    };
-    await changed({ state: 'stopped' });
-    expect(line(HOME.fort)).toEqual(['Installation did not finish. Choose Renew CA certificates to retry installing.', 'failed']);
-    expect(renew(HOME.fort).disabled).toBe(false);
+
+    await changed({ state: 'installing', installing_since: began - 16 * 60 });
+    expect(text()).toBe('HomeStill installing. This takes longer than usual.');
+    expect(line(HOME.fort)![1]).toBe('soon');
+    expect(bar()).not.toBeNull();
+    expect(renew(HOME.fort).disabled).toBe(true);
+
     await changed({ not_after: at(14) });
-    expect(line(HOME.fort)).toEqual(['Expires in 14 days', 'normal']);
+    expect(text()).toBe('HomeExpires in 14 days');
+    expect(line(HOME.fort)![1]).toBe('normal');
+    expect(bar()).toBeNull();
+    expect(renew(HOME.fort).disabled).toBe(false);
+  });
+
+  it('offers to install again, or to renew again if that needs new signatures', async () => {
+    host.getCertificateRenewals.mockResolvedValue([{ ...HOME, state: 'stopped' }, OTHER]);
+    await mount();
+    expect(line(HOME.fort)).toEqual(['Installation did not finish.', 'failed']);
+    expect(renew(HOME.fort).textContent).toBe('Try again');
+    expect(bar()).toBeNull();
+    await press(renew(HOME.fort));
+    expect(host.openCertificateRenewal.mock.calls).toEqual([[HOME.fort]]);
+    await changed({ state: 'lost' });
+    expect(line(HOME.fort)).toEqual(['Installation did not finish. Renew the certificates again.', 'failed']);
+    expect(renew(HOME.fort).textContent).toBe('Renew CA certificates');
+    expect(renew(HOME.fort).disabled).toBe(false);
+  });
+
+  it('says what became of a renewal, and not twice while the list is on the screen', async () => {
+    const stop = startCertificateRenewalNews();
+    await settle();
+    const said = () => toasts().map((t) => [t.variant, t.message]);
+    const signed = ['success', 'Signed. You can unplug your YubiKey.'];
+    await mount();
+    await changed({ state: 'installing' }, { what: 'signed' });
+    await changed({}, { what: 'installed', not_after: at(14) });
+    await changed({});
+    expect(said()).toEqual([signed]);
+    dispose!();
+    dispose = undefined;
+    await changed({}, { what: 'installed', not_after: at(14) });
+    await changed({}, { what: 'installed', not_after: at(1) });
+    expect(said()).toEqual([
+      signed,
+      ['success', 'New certificates installed. They expire in 14 days.'],
+      ['success', 'New certificates installed. They expire in 1 day.'],
+    ]);
+    stop();
+    await changed({}, { what: 'signed' });
+    expect(said()).toHaveLength(3);
   });
 
   it('shows the imported pins, and keeps the earlier ones when none are chosen or the app refuses', async () => {

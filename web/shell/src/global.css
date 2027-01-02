@@ -297,6 +297,14 @@ void-nav-bar {
   color: var(--void-color-error);
 }
 
+/* As wide as the longest line of the text, not as the row. */
+.certificate-renewal__install {
+  display: grid;
+  gap: var(--void-space-xs);
+  inline-size: fit-content;
+  max-inline-size: 100%;
+}
+
 /* A few digits don't need the width of a sentence. */
 .settings-number {
   inline-size: 10rem;

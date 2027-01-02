@@ -73,6 +73,8 @@ static int use(struct request *r) {
 	case CLOSE_WINDOW:
 		gtk_window_close(GTK_WINDOW(w));
 		return 1;
+	case IS_WORKING:
+		return find(w, GTK_TYPE_PROGRESS_BAR, NULL) != NULL;
 	case SAVE:
 		return save(w, r->text);
 	}

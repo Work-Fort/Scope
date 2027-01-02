@@ -42,8 +42,8 @@ const DAY = 24 * HOUR;
 type Renewal = Record<string, unknown> & { ends?: number };
 /** What the app says about two Forts. `ends` is in seconds from now. */
 const renewals = (home: Renewal = {}, staging: Renewal = {}): Renewal[] => [
-  { fort: 'https://home.example', name: 'Home', issuer: 'home-ca', imported: false, state: '', following: false, ends: 2 * DAY + HOUR, ...home },
-  { fort: 'https://staging.example', name: 'Staging', issuer: 'staging-ca', imported: false, state: '', following: false, ends: 40 * DAY + HOUR, ...staging },
+  { fort: 'https://home.example', name: 'Home', issuer: 'home-ca', imported: false, state: '', ends: 2 * DAY + HOUR, ...home },
+  { fort: 'https://staging.example', name: 'Staging', issuer: 'staging-ca', imported: false, state: '', ends: 40 * DAY + HOUR, ...staging },
 ];
 /** Apps with and without a sound of their own, and services that share their permissions. */
 const APPS = [
@@ -247,9 +247,13 @@ test('the Forts tab renews the certificates of any Fort, and imports pins from i
   await rows.last().getByRole('button', { name: 'Renew CA certificates' }).click();
   await expect.poll(() => calls('certificate_renewal_open')).toEqual([{ cmd: 'certificate_renewal_open', args: { fort: 'https://staging.example' } }]);
 
-  await listed(page, renewals({}, { state: 'installing', following: true }));
+  await listed(page, renewals({}, { state: 'installing' }));
   await expect(rows.last()).toContainText('Installing new certificates…');
   await expect(rows.last().locator('void-button')).toHaveJSProperty('disabled', true);
+  // The bar is as wide as the text, not as the row.
+  const width = (part: string) => rows.last().locator(part).evaluate((el) => el.getBoundingClientRect().width);
+  expect(await width('void-progress')).toBeGreaterThan(100);
+  expect(Math.abs((await width('void-progress')) - (await width('[data-renewal-note]')))).toBeLessThan(2);
 
   await page.evaluate(() => {
     const w = window as any;
@@ -293,8 +297,11 @@ for (const scheme of ['dark', 'light'] as const) {
     await show(page, 'forts');
     for (const [name, list] of Object.entries({
       'two-forts': renewals(),
-      installing: renewals({ state: 'installing', following: true }),
+      installing: renewals({ state: 'installing' }),
+      late: renewals({ state: 'installing', installing_since: 1 }),
       failed: renewals({ state: 'stopped' }),
+      lost: renewals({ state: 'lost' }),
+      done: renewals({ ends: 14 * DAY }),
       expired: renewals({ ends: -HOUR }),
       menu: renewals(),
     })) {
@@ -309,6 +316,20 @@ for (const scheme of ['dark', 'light'] as const) {
 
 test.describe('on a phone', () => {
   test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+
+  for (const scheme of ['dark', 'light'] as const) {
+    test(`screenshots of a certificate renewal (${scheme})`, async ({ page }) => {
+      test.skip(!SHOTS, 'SETTINGS_REVIEW_SHOTS not set');
+      await openSettings(page, scheme);
+      await show(page, 'forts');
+      for (const [name, state] of Object.entries({ installing: 'installing', failed: 'stopped' })) {
+        await listed(page, renewals({ state }));
+        await renewalGroup(page).locator('[data-renewal-fort]').last().scrollIntoViewIfNeeded();
+        await page.waitForTimeout(400);
+        await page.screenshot({ path: `${SHOTS}/settings-certificate-renewal-${name}-390-${scheme}.png` });
+      }
+    });
+  }
 
   test('screenshot of General', async ({ page }) => {
     test.skip(!SHOTS, 'SETTINGS_REVIEW_SHOTS not set');

@@ -28,6 +28,9 @@ func (w Window) Open() bool { return do(w, isOpen, "", 0) }
 // Shows says whether one of its texts is exactly this one.
 func (w Window) Shows(text string) bool { return do(w, shows, text, 0) }
 
+// Working says whether it has a bar for work that goes on.
+func (w Window) Working() bool { return do(w, isWorking, "", 0) }
+
 // Enabled says whether the button can be used.
 func (w Window) Enabled(button string) bool { return do(w, isEnabled, button, 0) }
 
@@ -56,4 +59,5 @@ const (
 	choose
 	closeWindow
 	save
+	isWorking
 )

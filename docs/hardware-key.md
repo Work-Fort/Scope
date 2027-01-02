@@ -91,9 +91,11 @@ length is no change. If the fort can't be reached, what the user confirmed befor
 3. Each certificate has its own review, PIN and touch. **It is on disk before the next one is signed**, in the app's private
    folder, bound to the operation, its generation and the entry's digest. Before each one, the issuer is asked for the
    operation again: it has to be the same and still open.
-4. All certificates are delivered together (**complete**), and the app follows the issuer's status for about a minute. After the
-   window has closed it goes on for up to 20 minutes, with the same sign-in, and the settings show when it is done. Nobody
-   is asked to sign in for that. After a restart of the app, "Renew CA certificates" reads the status; it signs nothing twice.
+4. All certificates are delivered together (**complete**). The window closes as soon as the issuer has them: the install, up to
+   10 minutes, goes on without it, and the settings show it in place of the date. Every 15 seconds the app asks the issuer,
+   as long as the sign-in lasts, and the fort. **If the fort has the new certificates, the install is done**, whatever the
+   issuer says. Nobody is asked to sign in for that, so after a restart of the app only the fort is asked. If nobody has
+   said after an hour that it is done, it counts as stopped. "Try again" then goes on without the key. It signs nothing twice.
 5. The app keeps the end of the new certificates. The settings show that date or the one that the fort's certificates have, whichever is later.
 
 | What went wrong | What the next opening does |

@@ -8,8 +8,10 @@
 // find returns the first view of this class below v, with this text if there is one.
 static id find(NSView *v, Class class, NSString *text) {
 	if ([v isKindOfClass:class]) {
+		if (text == nil)
+			return v;
 		NSString *own = [v isKindOfClass:NSButton.class] ? ((NSButton *)v).title : ((NSControl *)v).stringValue;
-		if (text == nil || [own isEqualToString:text])
+		if ([own isEqualToString:text])
 			return v;
 	}
 	for (NSView *child in v.subviews) {
@@ -53,6 +55,8 @@ static int use(NSString *title, int what, NSString *text, int number) {
 	case CLOSE_WINDOW:
 		[w performClose:nil];
 		return 1;
+	case IS_WORKING:
+		return find(v, NSProgressIndicator.class, nil) != nil;
 	case SAVE: {
 		NSBitmapImageRep *picture = [v bitmapImageRepForCachingDisplayInRect:v.bounds];
 		[v cacheDisplayInRect:v.bounds toBitmapImageRep:picture];

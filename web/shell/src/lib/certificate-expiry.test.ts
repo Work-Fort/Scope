@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 import { describe, expect, it } from 'vitest';
-import { expiry } from './certificate-expiry';
+import { renewalView } from './certificate-expiry';
 
 const NOW = 1_800_000_000;
 const HOUR = 3600;
 const DAY = 24 * HOUR;
-const after = (seconds: number) => expiry({ state: '', not_after: NOW + seconds }, NOW * 1000);
+const view = (r: Parameters<typeof renewalView>[0]) => renewalView(r, NOW * 1000);
+const after = (seconds: number) => view({ state: '', not_after: NOW + seconds }).line;
 
-describe('expiry', () => {
+describe('renewalView', () => {
   it.each([
     [40 * DAY, 'Expires in 40 days', 'normal'],
     [4 * DAY, 'Expires in 4 days', 'normal'],
@@ -26,14 +27,25 @@ describe('expiry', () => {
   });
 
   it('says nothing without a verified certificate', () => {
-    expect(expiry({ state: '' }, NOW * 1000)).toBeNull();
+    expect(view({ state: '' })).toEqual({ line: null, installing: false, retry: false, waits: false });
   });
 
-  it('shows the install instead of a date', () => {
-    expect(expiry({ state: 'installing', not_after: NOW - 1 }, NOW * 1000)).toEqual({ text: 'Installing new certificates…', tone: 'normal' });
-    expect(expiry({ state: 'stopped', not_after: NOW + DAY }, NOW * 1000)).toEqual({
-      text: 'Installation did not finish. Choose Renew CA certificates to retry installing.',
-      tone: 'failed',
-    });
+  it.each([
+    [0, 'Installing new certificates…', 'normal'],
+    [15 * 60, 'Installing new certificates…', 'normal'],
+    [15 * 60 + 1, 'Still installing. This takes longer than usual.', 'soon'],
+  ])('shows the install instead of a date, %i seconds after it began', (seconds, text, tone) => {
+    const v = view({ state: 'installing', installing_since: NOW - seconds, not_after: NOW + HOUR });
+    expect(v.line).toEqual({ text, tone });
+    expect(v).toMatchObject({ installing: true, warning: undefined, waits: true });
+    expect(v.note === undefined).toBe(tone === 'soon');
+  });
+
+  it('warns again while it installs only in the last hour', () => {
+    const installing = { state: 'installing', installing_since: NOW } as const;
+    expect(view({ ...installing, not_after: NOW + HOUR - 1 })).toMatchObject({ warning: { text: 'Expires in less than 1 hour', tone: 'soon' }, waits: true });
+    // The line asks to renew, so the button has to work.
+    expect(view({ ...installing, not_after: NOW })).toMatchObject({ warning: { tone: 'failed' }, waits: false });
+    expect(view(installing)).toMatchObject({ warning: undefined, waits: true });
   });
 });
