@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -441,18 +442,24 @@ func TestBrowserRequestArguments(t *testing.T) {
 	}
 }
 
-// serves tells whether the server of a window's page is there.
+// serves tells whether the server of a window's page answers. That its port is open says
+// less: the system takes connections before Serve runs, and a server that is closed by then
+// leaves the port open until Serve notices.
 func serves(t *testing.T, o webview.Options) bool {
 	t.Helper()
 	u, err := url.Parse(o.Page.Origin)
 	if err != nil || u.Port() == "" {
 		t.Fatalf("no server for the page: %q", o.Page.Origin)
 	}
-	c, err := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", u.Port()), 5*time.Second)
+	c := http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{DisableKeepAlives: true}}
+	resp, err := c.Get("http://" + net.JoinHostPort("127.0.0.1", u.Port()))
+	if timeout, ok := errors.AsType[net.Error](err); ok && timeout.Timeout() {
+		t.Fatal("the port is open, but nobody answers: ", err)
+	}
 	if err != nil {
 		return false
 	}
-	c.Close()
+	resp.Body.Close() // refused, without the page's secrets
 	return true
 }
 
