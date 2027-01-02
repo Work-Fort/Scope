@@ -411,7 +411,10 @@ off, and in the log file with the USB endpoint and the exact error:
   transfer failed or the data from the fort was not ADB.
 
 Settings > About shows the path of the log file (`workfort.log`, info level,
-rotated at 2 MiB) and "Copy diagnostics" includes it.
+rotated at 2 MiB) and "Copy diagnostics" includes it. When the app crashes, Go
+writes the stacks of all goroutines to `workfort-crash.log` in the same folder.
+The next start moves that file to `workfort-crash_<time of the crash>.log`, keeps
+the last four, and names it in `workfort.log`.
 
 ## Linux: USB permissions
 
