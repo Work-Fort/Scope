@@ -40,14 +40,6 @@ func startDir(home, cwd string) string {
 	return filepath.Join(home, cwd)
 }
 
-func withEnv(env []string, more map[string]string) []string {
-	out := env[:len(env):len(env)]
-	for name, value := range more {
-		out = append(out, name+"="+value) // the last one of a name counts
-	}
-	return out
-}
-
 func (p posixShell) Run(ctx context.Context, c Command, started func(), output Output) (Result, error) {
 	failed := refuse(shellv1.CodeExecFailed, "the shell couldn't be started there")
 	if ctx.Err() != nil {

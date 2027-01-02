@@ -336,3 +336,9 @@ func TestList(t *testing.T) {
 		t.Errorf("%v, %v, %v", a, b, err)
 	}
 }
+
+func TestWindowsInstallCommand(t *testing.T) {
+	if got, want := windowsInstallCommand(`C:\It's\WorkFort.exe`, "S-1-5-21-1"), `& 'C:\It''s\WorkFort.exe' shell-helper install --owner S-1-5-21-1 | Out-Host`; got != want {
+		t.Error(got)
+	}
+}
