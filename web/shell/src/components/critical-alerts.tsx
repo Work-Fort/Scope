@@ -1,7 +1,8 @@
 import { For, Show, onCleanup, type Component } from 'solid-js';
-import { criticalNotifications, markNotificationRead } from '../stores/notifications';
+import { criticalNotifications, markNotificationRead, type ShellNotification } from '../stores/notifications';
 import { notificationRoute } from '../lib/deep-link';
 import { useOpenNotification } from '../lib/open-notification';
+import { closeOverlays } from '../lib/overlays';
 import { plainText } from '../lib/plain-text';
 import { createSyncSignal } from '../lib/sync-signal';
 import { voidOn } from '../lib/void-events';
@@ -31,6 +32,12 @@ const CriticalAlerts: Component = () => {
   // Read at each use: a new alert must not be measured with the last tick.
   const now = () => (tick(), Date.now());
   onCleanup(() => clearInterval(clock));
+  // What is open on top of the page would cover the message. When the user keeps
+  // a dialog open, the alert stays too; when the alert is gone by then (dismissed,
+  // or a second press), there is nothing left to open.
+  const openMessage = async (n: ShellNotification) => {
+    if ((await closeOverlays()) && criticalNotifications().some((c) => c.id === n.id)) open(n);
+  };
   const more = () => criticalNotifications().length - MAX_SHOWN;
 
   return (
@@ -63,7 +70,7 @@ const CriticalAlerts: Component = () => {
                 </span>
               </Show>
             </void-toast-description>
-            <ToastButtons action={notificationRoute(n) ? 'Open' : undefined} onAction={() => open(n)} />
+            <ToastButtons action={notificationRoute(n) ? 'Open' : undefined} onAction={() => void openMessage(n)} />
           </void-toast>
         )}
       </For>

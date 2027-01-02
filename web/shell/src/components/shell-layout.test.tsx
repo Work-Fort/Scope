@@ -65,6 +65,23 @@ describe('ShellLayout mobile sidebar', () => {
   };
   const swipeOptions = () => swipe.attach.mock.calls[0][1];
 
+  it('a press on an alert over a dialog of the sidebar leaves the sidebar open', () => {
+    stubViewport(true);
+    render();
+    toggleSidebar();
+    flush();
+    // While a dialog is open, Voidable has the toasts inside it.
+    const aside = document.querySelector('aside.shell-sidebar')!;
+    aside.insertAdjacentHTML('beforeend', `<void-dialog><void-toast-container><button>Dismiss</button></void-toast-container></void-dialog>
+      <button>general</button>`);
+    aside.querySelector<HTMLElement>('void-toast-container button')!.click();
+    flush();
+    expect(sidebarOpen()).toBe(true);
+    aside.querySelector<HTMLElement>(':scope > button')!.click();
+    flush();
+    expect(sidebarOpen()).toBe(false);
+  });
+
   it('on a phone: intercepts Back while the sidebar is open and Back closes it', () => {
     stubViewport(true);
     render();

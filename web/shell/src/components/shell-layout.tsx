@@ -141,7 +141,8 @@ const ShellLayout: Component<{
           onClick={(e) => {
             if (!sidebarOpen()) return;
             const target = e.target as HTMLElement | null;
-            if (!target || target.closest('input, textarea, [role="dialog"]')) return;
+            // Toasts are inside a dialog of the sidebar while it is open.
+            if (!target || target.closest('input, textarea, [role="dialog"], void-toast-container')) return;
             const item = target.closest('button, a, [role="button"], [role="listitem"], [role="option"]');
             if (!item) return;
             const label = (item.getAttribute('aria-label') ?? item.textContent ?? '').trim().toLowerCase();
