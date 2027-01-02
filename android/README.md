@@ -80,6 +80,10 @@ and `workfort/flow/v1/push_api.proto`.
   is a plain notification: it is answered with that fort open.
 - A wake from Flow reads all `sudo` requests that wait, not only the newest, and takes away those that are over. Approving
   still takes this phone's signature; a wake gives no authority. Flow's grant belongs to the user and not to a token.
+- **More than three messages** collapse into one summary, across all forts (`NotificationTraySummary` has the rules,
+  `MessageTray` carries them out). Critical alerts, `sudo` requests and the expired session never do. Android cancels a
+  group's messages together with its summary, so those that stay leave the group first. Android 16 may bundle two or
+  three messages by itself; an app can't prevent that.
 - **The lasting notification:** once pushes cover Sharkfin and Flow of the open fort, the service runs only while the app
   is open, without a notification. A fort is covered while both have a grant that hasn't expired, the relay knows the
   phone's current token, and neither refused the user in the last fetch. A fort without Flow needs only Sharkfin. If the

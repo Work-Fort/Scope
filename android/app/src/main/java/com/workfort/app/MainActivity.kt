@@ -125,6 +125,8 @@ class MainActivity : AppCompatActivity() {
         statusRefresh.onResume()
         StorePush.resumed()
         StoreUpdate.resumed(this)
+        // Android doesn't tell when a tap took a notification away.
+        MessageTray.sync(this)
         val is24 = DateFormat.is24HourFormat(this)
         dispatch("workfort:hour-cycle", JSONObject().put("hourCycle", if (is24) "h23" else "h12").put("is24Hour", is24))
         dispatchState()
