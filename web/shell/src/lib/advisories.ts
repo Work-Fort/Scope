@@ -9,9 +9,11 @@
  * never stops, changes or removes anything. An install whose digests aren't
  * known matches nothing: that is unknown, and never shown as safe.
  */
+import { create } from '@bufbuild/protobuf';
 import {
   AdvisoryFeedSchema,
   AdvisoryStatus,
+  CatalogSecurityScanSchema,
   GetAppResponseSchema,
   SecurityScanSeverity,
   type AdvisoryFeed,
@@ -287,24 +289,32 @@ async function currentEntry(source: CatalogSource, id: string): Promise<{ digest
 }
 
 /**
- * Whether new installs of `app` are paused now, whatever the page showed.
- * Rejects when the source can't be asked: then nothing is installed.
+ * The security check that pauses new installs of `app` now, whatever the page
+ * showed; undefined when they aren't paused. Rejects when the source can't be
+ * asked: then nothing is installed.
  */
-export async function isPausedNow(app: CatalogApp, source: CatalogSource): Promise<boolean> {
+export async function pausedNow(app: CatalogApp, source: CatalogSource): Promise<CatalogSecurityScan | undefined> {
   let now = await currentEntry(source, app.id);
   if (!now) {
     const listed = (await fetchCatalog(source.url)).catalog.apps.find((a) => a.id === app.id);
     now = { digest: listed?.entry_digest, scan: listed?.security_scan };
   }
-  if (installsPaused(now.scan)) return true;
-  if (!app.entry_digest || now.digest === app.entry_digest) return false;
+  if (installsPaused(now.scan)) return now.scan;
+  if (!app.entry_digest || now.digest === app.entry_digest) return undefined;
   // The source has another release by now, perhaps because of a problem in this one.
   const feed = await fetchAdvisories(source.url);
-  return !!feed?.advisories.some(
+  const problems = feed?.advisories.filter(
     (a) =>
       a.severity === SecurityScanSeverity.CRITICAL &&
       a.status !== AdvisoryStatus.WAIVED &&
       a.status !== AdvisoryStatus.WITHDRAWN &&
       affects(a, { entry_digest: app.entry_digest, content_digest: imageDigest(app.container.image) }),
   );
+  if (!problems?.length) return undefined;
+  return create(CatalogSecurityScanSchema, {
+    status: 'failed',
+    installsPaused: true,
+    scannedAt: app.security_scan?.scannedAt,
+    findings: problems.map((a) => ({ severity: a.severity, summary: a.summary })),
+  });
 }

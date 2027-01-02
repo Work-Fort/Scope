@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { canMarkAllRead, criticalNotifications, markAllRead, markNotificationRead, notifications, unreadCount } from '../stores/notifications';
-import { checkAdvisories, fetchAdvisories, installedAdvisories, installsChanged, isPausedNow, watchAdvisories } from './advisories';
+import { checkAdvisories, fetchAdvisories, installedAdvisories, installsChanged, pausedNow, watchAdvisories } from './advisories';
 import { parseCatalog } from './app-catalog';
 import { catalogOf, exampleApp } from './app-catalog.fixture';
 import { catalogInstalls, clearCatalogInstalls, forgetCatalogInstall, recordCatalogInstall, type CatalogInstall } from './catalog-installs';
@@ -174,29 +174,29 @@ describe('TestPausedCatalogInstall: what the source says right before an install
 
   it('asks an Armory for the app, past every cache', async () => {
     answers[ENTRY] = { app: { app: listed(SCANS.problem) } };
-    expect(await isPausedNow(app, SOURCE)).toBe(true);
+    expect(await pausedNow(app, SOURCE)).toMatchObject({ installsPaused: true });
     expect(requests.map((r) => [r.url, r.init.cache])).toEqual([[ENTRY, 'no-store']]);
     for (const scan of [SCANS.passed, SCANS.allowed, SCANS.high, SCANS.unfinished, undefined]) {
       answers[ENTRY] = { app: { app: listed(scan) } };
-      expect(await isPausedNow(app, SOURCE)).toBe(false);
+      expect(await pausedNow(app, SOURCE)).toBeUndefined();
     }
   });
 
   it('reads the catalog again of a source that has only files, and refuses without any answer', async () => {
     answers[SOURCE.url] = catalogOf([listed(SCANS.problem)]);
-    expect(await isPausedNow(app, SOURCE)).toBe(true);
+    expect(await pausedNow(app, SOURCE)).toMatchObject({ installsPaused: true });
     answers[SOURCE.url] = catalogOf([listed()]);
-    expect(await isPausedNow(app, SOURCE)).toBe(false);
+    expect(await pausedNow(app, SOURCE)).toBeUndefined();
     answers[SOURCE.url] = 'offline';
-    await expect(isPausedNow(app, SOURCE)).rejects.toThrow('Could not reach');
+    await expect(pausedNow(app, SOURCE)).rejects.toThrow('Could not reach');
   });
 
   it('also pauses an old page’s release that was replaced because of its problem', async () => {
     answers[ENTRY] = { app: { app: listed(SCANS.passed, DIGEST.two) } };
-    expect(await isPausedNow(app, SOURCE)).toBe(false);
+    expect(await pausedNow(app, SOURCE)).toBeUndefined();
     answers[FEED] = feedOf(advisory({ status: 'ADVISORY_STATUS_RESOLVED', fixed_version: '0.2.0' }));
-    expect(await isPausedNow(app, SOURCE)).toBe(true);
+    expect(await pausedNow(app, SOURCE)).toMatchObject({ installsPaused: true });
     answers[FEED] = feedOf(advisory({ status: 'ADVISORY_STATUS_WAIVED' }));
-    expect(await isPausedNow(app, SOURCE)).toBe(false);
+    expect(await pausedNow(app, SOURCE)).toBeUndefined();
   });
 });

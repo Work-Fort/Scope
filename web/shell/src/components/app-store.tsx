@@ -28,7 +28,7 @@ import {
   type SourceCatalog,
 } from '../lib/catalog-sources';
 import { catalogInstalls, forgetCatalogInstall, recordCatalogInstall, type CatalogInstall } from '../lib/catalog-installs';
-import { advisoryItem, fromSource, imageDigest, installedAdvisories, installsChanged, isPausedNow, isWaived } from '../lib/advisories';
+import { advisoryItem, fromSource, imageDigest, installedAdvisories, installsChanged, isWaived, pausedNow } from '../lib/advisories';
 import { RESULT_TEXT, securityResult, weightOf } from '../lib/security-check';
 import { SCOPE_VERSION, SHELL_LIBRARIES } from '../lib/version';
 import { refreshServices, services } from '../stores/services';
@@ -425,6 +425,16 @@ const AppStore: Component = () => {
       label: app.label,
       icon_url: app.icon_url,
     }));
+  }
+
+  /** Asks the source whether new installs are paused now. If so, the page behind the window says it too. */
+  async function isPaused({ app, source }: ListedApp): Promise<boolean> {
+    const scan = await pausedNow(app, source);
+    if (!scan) return false;
+    setCatalogs((cur) => cur && cur.map((c) => (c.source.id !== source.id ? c : {
+      ...c, apps: c.apps.map((l) => (l.app.id === app.id ? { ...l, app: { ...l.app, security_scan: scan } } : l)),
+    })));
+    return true;
   }
 
   async function installedLocally(app: CatalogApp, url: string) {
@@ -992,7 +1002,7 @@ const AppStore: Component = () => {
             installed={isInstalled(entry()) || localByName().has(entry().app.name)}
             canManage={canManage()}
             onClose={() => setSetup(null)}
-            isPaused={() => isPausedNow(entry().app, entry().source)}
+            isPaused={() => isPaused(entry())}
             onAdd={addFromCatalog}
             onLocalInstalled={installedLocally}
           />

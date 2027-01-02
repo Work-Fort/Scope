@@ -113,6 +113,16 @@ for (const theme of ['dark', 'light'] as const) {
           await shot(page, 'problem-phone');
           await page.setViewportSize({ width: 1280, height: 720 });
         }
+        if (name === 'allowed') {
+          const label = page.locator('[data-info="security"] .app-page__label');
+          const text = await label.evaluate((el) => {
+            const r = document.createRange();
+            r.selectNodeContents(el);
+            return { lines: r.getClientRects().length, end: r.getBoundingClientRect().right };
+          });
+          expect(text.lines, 'the label stays on one line').toBe(1);
+          expect(text.end, 'and ends before the result').toBeLessThan((await page.locator('[data-security-result] svg').boundingBox())!.x);
+        }
         if (name === 'allowed') await expect(page.locator('[data-security-warning="allowed"]')).toContainText('The vulnerable function is never called.');
       }
     });
@@ -127,19 +137,33 @@ for (const theme of ['dark', 'light'] as const) {
       await dialog.locator('[data-action="next"]').click();
       await expect(dialog.locator('[data-install-paused]')).toContainText('Adding is paused');
       await expect(dialog.locator('[data-file]')).toHaveCount(0);
+      // Only Cancel is left, and the page behind knows it too.
+      await expect(dialog.locator('[data-action="next"]')).toHaveJSProperty('disabled', true);
+      await expect(page.locator('[data-security-result]')).toHaveText('Problem found');
+      await expect(page.locator('.app-page [data-action="install"], header [data-action="install"]').first()).toHaveJSProperty('disabled', true);
       await shot(page, 'paused-dialog');
+      await dialog.locator('[data-action="cancel"]').click();
+      await expect(dialog).toHaveCount(0);
 
-      // Fixed: the same window goes on. Paused again in the last step: still nothing.
+      // Fixed, and paused again while the window is in its last step: still nothing.
       s.current = app({ security_scan: SCANS.passed });
+      await page.reload();
+      await page.locator('[data-action="install"]').click();
       for (const action of ['next', 'next']) await dialog.locator(`[data-action="${action}"]`).click();
       await expect(dialog.locator('[data-app-address]')).toBeVisible();
       s.current = app({ security_scan: SCANS.problem });
       await dialog.locator('[data-action="add-app"]').click();
       await expect(dialog.locator('[data-install-paused]')).toBeVisible();
+      await expect(dialog.locator('[data-action="add-app"]')).toHaveJSProperty('disabled', true);
+      await expect(dialog.locator('[data-action="back"]')).toHaveCount(0);
+      await dialog.locator('[data-action="cancel"]').click();
       expect(s.changes).toEqual([]);
 
       // With an exception of the store's admin it can be added, and what was added is kept.
       s.current = app({ security_scan: SCANS.allowed });
+      await page.reload();
+      await page.locator('[data-action="install"]').click();
+      for (const action of ['next', 'next']) await dialog.locator(`[data-action="${action}"]`).click();
       await dialog.locator('[data-action="add-app"]').click();
       await expect(page.locator('[data-installed="svc_1"]')).toBeVisible();
       expect(s.changes).toEqual(['POST /admin/services']);

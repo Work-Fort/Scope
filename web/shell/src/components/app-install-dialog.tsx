@@ -134,6 +134,7 @@ const AppInstallDialog: Component<Props> = (props) => {
   const [address, setAddress] = createSignal(`http://${app.name}:${app.container.port}`);
   const [busy, setBusy] = createSignal(false);
   const [failure, setFailure] = createSignal('');
+  /** The source paused new installs: all that is left is to close the window. */
   const [paused, setPaused] = createSignal(false);
   /** The fields that were left, by key: only these show what is wrong with them. */
   const [touched, setTouched] = createSignal<Record<string, boolean>>({});
@@ -592,7 +593,7 @@ const AppInstallDialog: Component<Props> = (props) => {
               <div class="app-install__more">
                 <void-dropdown-menu align="start">
                   <void-dropdown-menu-trigger>
-                    <void-button variant="outline" aria-label="More actions" prop:disabled={busy()} data-action="more">
+                    <void-button variant="outline" aria-label="More actions" prop:disabled={busy() || paused()} data-action="more">
                       <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true">
                         <circle cx="3" cy="8" r="1.25" />
                         <circle cx="8" cy="8" r="1.25" />
@@ -608,21 +609,21 @@ const AppInstallDialog: Component<Props> = (props) => {
                 </void-dropdown-menu>
               </div>
               <Action name="cancel" onPress={() => props.onClose()}>Cancel</Action>
-              <Action name="install-local" filled disabled={busy()} onPress={() => void install()}>
+              <Action name="install-local" filled disabled={busy() || paused()} onPress={() => void install()}>
                 {busy() ? 'Installing…' : props.installed ? 'Reinstall' : 'Install'}
               </Action>
             </>
           }
         >
-          <Show when={step() > 1} fallback={<Action name="cancel" onPress={() => props.onClose()}>Cancel</Action>}>
+          <Show when={step() > 1 && !paused()} fallback={<Action name="cancel" onPress={() => props.onClose()}>Cancel</Action>}>
             <Action name="back" disabled={busy()} onPress={() => goTo(step() - 1)}>Back</Action>
           </Show>
           <Show
             when={step() === steps()}
-            fallback={<Action name="next" filled disabled={busy()} onPress={() => void next()}>Next</Action>}
+            fallback={<Action name="next" filled disabled={busy() || paused()} onPress={() => void next()}>Next</Action>}
           >
             <Show when={props.canManage} fallback={<Action name="done" filled onPress={() => props.onClose()}>Done</Action>}>
-              <Action name="add-app" filled disabled={busy()} onPress={() => void add()}>{busy() ? 'Adding…' : 'Add app'}</Action>
+              <Action name="add-app" filled disabled={busy() || paused()} onPress={() => void add()}>{busy() ? 'Adding…' : 'Add app'}</Action>
             </Show>
           </Show>
         </Show>

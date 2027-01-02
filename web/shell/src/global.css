@@ -2910,6 +2910,15 @@ void-nav-bar {
   gap: var(--void-space-2);
   color: var(--void-color-text-secondary);
 }
+/* The label stays on one line; a long result wraps beside it instead. */
+.app-page__info [data-info='security'] {
+  --void-rows-label-width: max-content;
+}
+.app-page__info .security-check__result {
+  flex: 100 1 0;
+  min-width: 0;
+  justify-content: flex-end;
+}
 .security-check__result svg,
 .security-check__sign {
   flex-shrink: 0;
