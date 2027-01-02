@@ -23,10 +23,10 @@ const ROLLOUT = notice('rollout', 'WARNING', {
 });
 
 /** The fort with notices, which keeps what was dismissed as Pylon does. */
-async function openShell(page: Page, notices: ReturnType<typeof notice>[], scheme = 'dark') {
+async function openShell(page: Page, notices: ReturnType<typeof notice>[], path = CHAT_PATH) {
   const h = new ShellHarness(page, 'web');
   const server = { notices, dismissed: new Map<string, string>() };
-  await page.addInitScript((t) => localStorage.setItem('wf-theme', t), scheme);
+  await page.addInitScript((t) => localStorage.setItem('wf-theme', t), 'dark');
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await h.install();
   await page.route((url) => url.pathname === `/forts/${FORT}/api/services`, (route) =>
@@ -38,7 +38,7 @@ async function openShell(page: Page, notices: ReturnType<typeof notice>[], schem
     server.dismissed.set(new URL(route.request().url()).pathname.split('/').at(-2)!, route.request().postDataJSON().revision);
     return route.fulfill({ status: 204 });
   });
-  await page.goto(CHAT_PATH);
+  await page.goto(path);
   await h.waitForShell();
   return { h, server };
 }
@@ -88,6 +88,35 @@ test('a long text on a phone scrolls inside, with Dismiss in reach', async ({ pa
   await expect(alert(page)).toHaveCount(0);
 });
 
+/** All that is at the top centre leaves the bar free and, on a phone, is as wide as the screen but for 10px on each side. */
+async function belowTheBar(page: Page, width: number) {
+  const bar = (await page.locator('.shell-nav').boundingBox())!;
+  let end = bar.y + bar.height;
+  for (const card of await page.locator('.shell-banners > void-toast').all()) {
+    const box = (await card.boundingBox())!;
+    expect(box.y).toBeGreaterThan(end);
+    expect(box.y - end).toBeLessThan(14);
+    end = box.y + box.height;
+    expect(Math.abs(box.x + box.width / 2 - width / 2)).toBeLessThan(1);
+    if (width < 640) expect(Math.round(box.width)).toBe(width - 20);
+  }
+}
+
+for (const width of [1440, 390]) {
+  test(`a critical alert joins the notice below the top bar, ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 });
+    const { h } = await openShell(page, [ROLLOUT]);
+    await h.sendCritical('#human-needed', 'Approval link expires in 15 minutes');
+    await expect(page.locator('.shell-banners > void-toast')).toHaveCount(2);
+    await belowTheBar(page, width);
+    await page.evaluate(() => { document.documentElement.style.fontSize = '150%'; }); // larger text
+    await belowTheBar(page, width);
+    await alert(page).getByRole('button', { name: 'Dismiss' }).click();
+    await expect(page.locator('.shell-banners > void-toast')).toHaveCount(1);
+    expect((await page.locator('.shell-banners > void-toast').boundingBox())!.y).toBeLessThan(40); // where it always is
+  });
+}
+
 /** Moments of today in the page's time zone (UTC-6 on that day). */
 const NOW = new Date('2027-01-02T18:00:00Z');
 const TONIGHT = { ...ROLLOUT, starts_at: '2027-01-03T04:00:00Z', ends_at: '2027-01-03T04:30:00Z', published_at: '2027-01-02T12:00:00Z', expires_at: '2027-01-03T05:00:00Z' };
@@ -104,14 +133,13 @@ for (const [name, width, height] of [['desktop', 1440, 900], ['phone', 390, 844]
     test(`the alert fits a ${name}, ${kind}`, async ({ page }) => {
       await page.setViewportSize({ width, height });
       await page.clock.setSystemTime(NOW);
-      await openShell(page, [...notices]);
+      const { h } = await openShell(page, [...notices], `/forts/${FORT}/status`);
       await page.clock.setSystemTime(NOW);
       await page.reload();
+      await h.waitForShell();
       await expect(alert(page)).toContainText(/Today, 10:00\sPM to 10:30\sPM/);
       await expect(alert(page)).toContainText(kind === 'long' ? '2 more notices' : 'The Fort restarts once');
-      const box = (await alert(page).boundingBox())!;
-      expect(box.x).toBeGreaterThanOrEqual(0);
-      expect(box.x + box.width).toBeLessThanOrEqual(width);
+      await belowTheBar(page, width);
       const dir = process.env.SCREENSHOT_DIR;
       if (dir) await page.screenshot({ path: `${dir}/maintenance-${kind}-${name}-dark.png` });
     });

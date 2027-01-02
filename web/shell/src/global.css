@@ -114,6 +114,21 @@
   }
 }
 
+/* A maintenance notice can stay for hours, so it leaves the top bar free, and on a
+   phone takes the full width. What else is shown meanwhile moves along: they are one
+   stack. The bar is 3.5rem high; the container has a padding of its own. */
+.shell-banners:has(> [data-maintenance-notice]) {
+  margin-top: calc(env(safe-area-inset-top, 0px) + 3.5rem + 10px - var(--void-space-4));
+}
+
+@media (max-width: 40rem) {
+  .shell-banners:has(> [data-maintenance-notice]) > void-toast {
+    width: calc(100vw - 20px);
+    min-width: 0;
+    max-width: none;
+  }
+}
+
 .critical-alert__head {
   display: flex;
   align-items: center;
