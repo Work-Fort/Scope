@@ -21,6 +21,7 @@
     {"file": "go/scope/cmd/scope-desktop/forts.go", "call": "Call: .Call(ctx, service, method)", "none": "Passes requests and answers through unchanged."},
     {"file": "go/scope/cmd/scope-desktop/forts.go", "call": "Dial: .Dial(ctx, service, path)", "none": "Passes requests and answers through unchanged."},
     {"file": "go/scope/cmd/scope-desktop/printers.go", "call": "init: .Dial(ctx, printerbridge.Service, path(ctx, fort))", "none": "Passes requests and answers through unchanged."},
+    {"file": "go/scope/cmd/scope-shell/main.go", "call": "perform: .DialContext(dialing, \"tcp\", endpoint)", "types": ["ShellBridgeHello@go/scope/internal/wire/shellv1/shellv1.go", "ShellBridgeRequest@go/scope/internal/wire/shellv1/shellv1.go", "ShellBridgeResponse@go/scope/internal/wire/shellv1/shellv1.go"]},
     {"file": "go/scope/internal/desktop/update/release.go", "call": "fetch: .Do(req)", "none": "GitHub's release API."},
     {"file": "go/scope/internal/devicebridge/lending.go", "call": "call: .Call(ctx, nexus, method)", "none": "Helper: its callers are listed on their own."},
     {"file": "go/scope/internal/devicebridge/lending.go", "call": "Lend: .call(ctx, http.MethodPost, path)", "types": ["LeaseRemoteDeviceRequest@go/scope/internal/wire/devices.go"]},
