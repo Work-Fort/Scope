@@ -6,6 +6,7 @@ import (
 	"archive/zip"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"os"
@@ -13,7 +14,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Work-Fort/Scope/go/scope/internal/domain"
 	"github.com/Work-Fort/Scope/go/scope/internal/loopback"
+	"github.com/Work-Fort/Scope/go/scope/internal/store"
 )
 
 func apk(t *testing.T, files map[string]string) string {
@@ -164,5 +167,54 @@ func TestHardwareKeys(t *testing.T) {
 	}
 	for i := range 1000 {
 		a.HardwareKeyReview(strings.Repeat("r", 1+i%64) + "_")
+	}
+}
+
+// TestAndroidOfflineOutbox: what the page queued is there after the process was ended.
+func TestAndroidOfflineOutbox(t *testing.T) {
+	ctx, dir := context.Background(), t.TempDir()
+	t.Setenv("WORKFORT_CA_BUNDLE", "")
+	t.Setenv("TMPDIR", dir)
+	c := AndroidConfig{Database: filepath.Join(dir, "scope.db"), Shell: "assets/shell", Temp: dir,
+		Package: apk(t, map[string]string{"assets/shell/index.html": "shell"})}
+	db, err := store.Open(ctx, c.Database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A fort without sign-in: its outbox is the local user's.
+	if err := errors.Join(db.UpsertFort(ctx, domain.Fort{Name: "default", Local: true}), db.Close()); err != nil {
+		t.Fatal(err)
+	}
+	for start, command := range []string{`{"command":"outbox_put","args":{"service":"sharkfin","id":"m-1","payload":{"text":"hi"}}}`, `{"command":"outbox_open","args":{"service":"sharkfin"}}`} {
+		a := NewAndroid(func(string, []byte) ([]byte, error) { return nil, nil })
+		if err := a.Start(ctx, c); err != nil {
+			t.Fatal(err)
+		}
+		b := a.host.Bootstrap()
+		host := strings.TrimPrefix(b.Origin, "http://")
+		send := func(method, path, body string, h map[string]string) *http.Response {
+			t.Helper()
+			r, _ := http.NewRequest(method, "http://127.0.0.1"+host[strings.LastIndex(host, ":"):]+path, strings.NewReader(body))
+			r.Host = host
+			for k, v := range h {
+				r.Header.Set(k, v)
+			}
+			resp, err := http.DefaultTransport.RoundTrip(r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { resp.Body.Close() })
+			return resp
+		}
+		page := send("GET", "/", "", map[string]string{loopback.BootHeader: b.Boot, "Sec-Fetch-Site": "none", "Sec-Fetch-Dest": "document"})
+		cookie, _, _ := strings.Cut(page.Header.Get("Set-Cookie"), ";")
+		resp := send("POST", "/_host/invoke", command, map[string]string{"Origin": b.Origin, "Sec-Fetch-Site": "same-origin", "Sec-Fetch-Dest": "empty", "Cookie": cookie, loopback.TokenHeader: b.Token})
+		body, _ := io.ReadAll(resp.Body)
+		if got := string(body); !strings.Contains(got, `"status":"ok"`) || start == 1 && !strings.Contains(got, `"id":"m-1","payload":{"text":"hi"}`) {
+			t.Errorf("start %d: %d %s", start, resp.StatusCode, got)
+		}
+		if err := a.host.Close(); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

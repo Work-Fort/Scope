@@ -37,7 +37,8 @@ type Options struct {
 	FortsChanged func()
 	// OpenURL opens an http(s) address in the system's browser.
 	OpenURL func(url string) error
-	// SignedIn tells native code that a sign-in from the browser ended; nil is fine.
+	// SignedIn tells native code that a sign-in from the browser ended; nil is fine. With a
+	// *domain.OtherAccount it waits for the page's finish_sign_in or cancel_sign_in.
 	SignedIn func(fort string, err error)
 	// Secret: see account.Account.
 	Secret func(issuer string) string
@@ -114,7 +115,7 @@ func Start(ctx context.Context, o Options) (*Host, error) {
 		}
 		h.fortsChanged() // a fort without a name goes by its address, known since the sign-in
 	}
-	if h.page, err = previews.StartPage(h.server, h.invoke, slices.Concat(commands, fortCommands, o.Commands)...); err != nil {
+	if h.page, err = previews.StartPage(h.server, h.invoke, slices.Concat(commands, fortCommands, outboxCommands, o.Commands)...); err != nil {
 		previews.Close()
 		db.Close()
 		return nil, err
@@ -228,6 +229,8 @@ func (h *Host) invoke(ctx context.Context, command string, raw json.RawMessage) 
 		AllowHTTP bool `json:"allowInsecureHttp"`
 		// Changes of the shell's preferences; null deletes one.
 		Changes map[string]*string `json:"changes"`
+		// Discard is how many waiting items the user agreed to lose.
+		Discard int `json:"discard"`
 	}
 	if len(raw) > 0 && json.Unmarshal(raw, &a) != nil {
 		return nil, errors.New("invalid arguments")
@@ -244,7 +247,10 @@ func (h *Host) invoke(ctx context.Context, command string, raw json.RawMessage) 
 	case "rename_fort":
 		return nil, h.renameFort(ctx, a.Fort, a.Name)
 	case "remove_fort":
-		fort, err := h.removeFort(ctx, a.Fort)
+		fort, waiting, err := h.removeFort(ctx, a.Fort, a.Discard)
+		if waiting > 0 {
+			return unsent(waiting), err
+		}
 		return map[string]string{"fort": fort}, err
 	case "check_fort":
 		return map[string]bool{"reachable": h.server.Reachable(ctx, a.Fort)}, nil
@@ -278,10 +284,20 @@ func (h *Host) invoke(ctx context.Context, command string, raw json.RawMessage) 
 		}
 		return map[string]string{"status": "ready", "auth_url": authURL, "state": state}, nil
 	case "complete_oidc_callback":
-		s, err := h.account.CompleteLogin(ctx, a.Fort, a.Callback)
-		return viewOf(s), err
+		return signedIn(h.account.CompleteLogin(ctx, a.Fort, a.Callback))
+	case "finish_sign_in":
+		return signedIn(h.account.FinishLogin(ctx, a.Fort, a.Discard))
+	case "cancel_sign_in":
+		h.account.CancelHeld(ctx, a.Fort)
+		return nil, nil
+	case "outbox_open", "outbox_put", "outbox_remove":
+		return h.outbox(ctx, command, a.Fort, raw)
+	case "outbox_waiting":
+		n, err := h.db.OutboxWaiting(ctx, a.Fort)
+		return map[string]int{"waiting": n}, err
 	case "oidc_logout":
-		return nil, h.account.Logout(ctx, a.Fort)
+		waiting, err := h.account.Logout(ctx, a.Fort, a.Discard)
+		return unsent(waiting), err
 	case "cancel_oidc_loopback":
 		h.account.CancelLogin()
 		return nil, nil

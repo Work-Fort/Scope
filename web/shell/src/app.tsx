@@ -34,6 +34,7 @@ import SetupForm from './components/setup-form';
 import { FortNoticeSetup } from './components/fort-notices';
 import { showsFortNotices } from './lib/fort-notices';
 import SignInForm from './components/sign-in-form';
+import UnsentDialog from './components/unsent-dialog';
 import type { ServiceModule } from './lib/remotes';
 import { canOpen } from './lib/hosted-services';
 import { REFUSAL_MESSAGES, uiRefusal } from './lib/page-trust';
@@ -70,7 +71,12 @@ const App: Component = () => {
       },
     ],
   });
-  return <Router />;
+  return (
+    <>
+      <Router />
+      <UnsentDialog />
+    </>
+  );
 };
 
 const FortShell: Component<{ children?: JSX.Element }> = (props) => {

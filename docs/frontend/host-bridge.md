@@ -57,16 +57,20 @@ POST /_host/invoke
 | `get_oidc_session` | `fort` | the stored sign-in without its tokens, or `null` |
 | `check_oidc_session` | `fort` | `{ authenticated, expires_at, identity }` |
 | `start_fort_login` | `fort`, `fortUrl`, `redirectUri`, `allowInsecureHttp` (`false` by default) | `{ status: "ready", auth_url, state }`, or `{ status: "http_fallback_required", http_url, https_url, reason }`: the fort or its provider is on plain HTTP on another machine. Once the user agreed, ask again with `http_url` and `allowInsecureHttp: true` |
-| `complete_oidc_callback` | `fort`, `callbackUrl` | the stored sign-in |
+| `complete_oidc_callback` | `fort`, `callbackUrl` | the stored sign-in, or `{ status: "other_account", waiting }`: see [Outbox](#outbox) |
+| `finish_sign_in` | `fort`, `discard` | as `complete_oidc_callback`, for the sign-in that waits: deletes the other account's items |
+| `cancel_sign_in` | `fort` | `null`; drops the sign-in that waits. The earlier one and its items stay |
 | `cancel_oidc_loopback` | | `null` |
-| `oidc_logout` | `fort` | `null` |
+| `oidc_logout` | `fort`, `discard` (`0` by default) | `null`, or `{ waiting }` when more than `discard` items wait in the fort's outbox. Then nothing changed |
+| `outbox_open`, `outbox_put`, `outbox_remove` | `fort`, `service`, and `epoch`, `id`, `payload` | `{ status, epoch, items }`: see [Outbox](#outbox) |
+| `outbox_waiting` | `fort` | `{ waiting }`: the items of all services and accounts in the fort's outbox |
 | `open_external_url` | `url` (http or https) | `null` |
 | `get_shell_preferences` | | `{ preferences: { [key]: string } }` |
 | `set_shell_preferences` | `changes: { [key]: string \| null }` | `null` |
 | `switch_fort` | `fort` | `null`; makes it the fort that the app shows (see [Forts](#forts)) |
 | `add_fort` | `url`: a host name or an http(s) URL; `name`: what the user calls it, or `""` | `{ fort }`, the key of the new fort. It isn't opened, and it is asked nothing |
 | `rename_fort` | `fort`, `name` (`""`: its address again) | `null` |
-| `remove_fort` | `fort` | `{ fort }`, the fort that the app shows then. It signs out, and deletes the fort's sign-in, notifications, levels and stream positions on this device. Not for `local` |
+| `remove_fort` | `fort`, `discard` (`0` by default) | `{ fort }`, the fort that the app shows then. It signs out, and deletes the fort's sign-in, outbox, notifications, levels and stream positions on this device. Not for `local`. Or `{ waiting }`, as `oidc_logout` |
 | `check_fort` | `fort` | `{ reachable }`: whether anything answers at its address, after 4 seconds at most. It sends no token |
 
 The desktop host (`go/scope/cmd/scope-desktop`) adds this one:
@@ -142,7 +146,7 @@ Native code dispatches these on `window` as a `CustomEvent`:
 | Event | `detail` | When |
 |---|---|---|
 | `workfort:oidc-callback` | the callback URL | the system gave the app a `workfort://` callback |
-| `workfort:signed-in` | `{ fort, error? }` | a sign-in that the host completed by itself ended (`Options.SignedIn`). `error` is a sentence |
+| `workfort:signed-in` | `{ fort, error?, waiting? }` | a sign-in that the host completed by itself ended (`Options.SignedIn`). `error` is a sentence. With `waiting` it is held up: see [Outbox](#outbox). The shell asks the user, then sends the event again without it, with `cancelled: true` if they kept the items |
 | `workfort:open-route` | the route | the user clicked a notification |
 | `workfort:hour-cycle` | `{ hourCycle, is24Hour }` | the system's clock format changed |
 | `workfort://…`, `local://…` | depends on the event | Desktop: the events of the parts above, such as `workfort://open-route`, `workfort://media-download`, `workfort://device-bridge-status` and `local://boot-progress` |
@@ -177,6 +181,19 @@ In the shell's code, use `shellStorage` (`web/shell/src/lib/shell-storage.ts`), 
 
 **Clock format** (Settings > General) is `System`, `12-hour` or `24-hour`. `System` uses `hourCycle`. The other two override it everywhere, so no locale variable has to be set on Linux.
 
+## Outbox
+
+What a service UI could not send yet, in the host's database (`outbox_items`). Service UIs use [`__WORKFORT_OUTBOX__`](./service-contract.md#unsent-items-window__workfort_outbox__); this is what is behind it.
+
+- **Whose it is.** Every item belongs to a fort, an account and a service. The host takes the account from its own stored sign-in (`oidc_sessions.owner_sub`), also while the session is expired, and ignores what the page says about it. A fort without sign-in has one local user. `fort` must be the one that is shown.
+- **`service`** keeps the services' items and limits apart. It is no protection: every service UI runs in the same page and could name another one. So never put a token or another secret in an item.
+- **`status`** is `ok`, or why nothing changed: `signed_out`, `stale`, `full`, `too_large` or `conflict` (another item has this ID). The same `id` with the same `payload` is `ok` again.
+- **Limits:** 64 KiB for an item, 500 items and 4 MiB for a service in a fort. Nothing is ever deleted to make room.
+- **What deletes items:** `outbox_remove`, and a wipe that the user agreed to: signing out, removing the fort, resetting Local WorkFort, or signing in as somebody else. Losing the connection, an expired session and a restart don't.
+- **`discard`** is the number of items that the user was told of. If more wait by then, the host does nothing and returns the new number, so nothing is deleted unseen.
+- **Another account** on a fort with waiting items: the host keeps the new sign-in in memory and the earlier one in place, until `finish_sign_in` or `cancel_sign_in`. A restart is a cancel.
+- **`epoch`** goes up with every wipe and change of account, and outlives the fort. A write with an older one is `stale`, so a late request can't bring an item back or put it in another account's outbox.
+
 ## Security
 
 - Every service UI runs in the shell's page with the shell's rights, so it can use every command. **No command may approve, sign, or return a token, key or other secret.** Approvals and hardware keys stay in native windows that the page can't reach.
@@ -195,4 +212,5 @@ New commands, events and optional fields may be added without a new version: the
 - Host: `go/scope/internal/host`, `go/scope/internal/loopback`
 - Desktop: `go/scope/cmd/scope-desktop`, `go/scope/internal/webview`, `go/scope/internal/clock`; how it is locked down: `docs/plans/go-desktop-host-lockdown.md`
 - Android: `android/`, `go/scope/internal/native/mobile.go`, `web/shell/src/lib/android-host.ts`
+- Outbox: `go/scope/internal/host/outbox.go`, `go/scope/internal/store/outbox.go`, `web/shell/src/lib/outbox.ts`
 - Tests: `host.test.ts`, `android-host.test.ts`, `shell-storage.test.ts`, `e2e/loopback-host.spec.ts`, and `go/scope/internal/host/host_test.go`, `forts_test.go`

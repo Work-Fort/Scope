@@ -320,33 +320,38 @@ func (h *Host) renameFort(ctx context.Context, fort, label string) error {
 }
 
 // removeFort signs out of a fort and deletes what this device has of it. It returns the
-// fort that the app shows then.
-func (h *Host) removeFort(ctx context.Context, fort string) (string, error) {
+// fort that the app shows then. If more than discard items wait in the fort's outbox, it
+// stays and waiting says how many.
+func (h *Host) removeFort(ctx context.Context, fort string, discard int) (shown string, waiting int, err error) {
 	if fort == localFort {
-		return "", errors.New("remove Local WorkFort in its own settings")
+		return "", 0, errors.New("remove Local WorkFort in its own settings")
 	}
-	ended, err := h.forgetFort(ctx, fort)
-	if err != nil {
-		return "", err
+	ended, waiting, err := h.forgetFort(ctx, fort, discard)
+	if err != nil || waiting > 0 {
+		return "", waiting, err
 	}
 	// Without the lock: a fort that doesn't answer must not hold up changes of others.
 	ended()
-	return h.Main(), nil
+	return h.Main(), 0, nil
 }
 
 // forgetFort is removeFort on this device. ended waits until the fort was asked to end
 // the session.
-func (h *Host) forgetFort(ctx context.Context, fort string) (ended func(), err error) {
+func (h *Host) forgetFort(ctx context.Context, fort string, discard int) (ended func(), waiting int, err error) {
 	ended = func() {}
 	h.editing.Lock()
 	defer h.editing.Unlock()
 	all, err := h.list(ctx)
 	if err != nil {
-		return ended, err
+		return ended, 0, err
 	}
 	i := slices.IndexFunc(all, func(e fortEntry) bool { return e.Name == fort })
 	if i < 0 {
-		return ended, nil // twice
+		return ended, 0, nil // twice
+	}
+	// Before the app shows another one. Remove checks again.
+	if waiting, err = h.db.OutboxWaiting(ctx, fort); err != nil || waiting > discard {
+		return ended, waiting, err
 	}
 	if fort == h.Main() {
 		// First, so that nothing goes on writing for the one that goes.
@@ -356,24 +361,24 @@ func (h *Host) forgetFort(ctx context.Context, fort string) (ended func(), err e
 		}
 		if next != fort {
 			if err := h.Show(ctx, next); err != nil {
-				return ended, err
+				return ended, 0, err
 			}
 		}
 	}
-	if ended, err = h.account.Remove(ctx, fort); err != nil {
-		return ended, err
+	if ended, waiting, err = h.account.Remove(ctx, fort, discard); err != nil || waiting > 0 {
+		return ended, waiting, err
 	}
 	if err := h.db.ForgetAppFort(ctx, fort); err != nil {
-		return ended, err
+		return ended, 0, err
 	}
 	if err := h.db.DeleteFort(ctx, fort); err != nil && !errors.Is(err, domain.ErrNotFound) {
-		return ended, err
+		return ended, 0, err
 	}
 	if fort == h.Main() { // the last one: its badge counts go too
 		h.server.Renew()
 	}
 	h.fortsChanged()
-	return ended, nil
+	return ended, 0, nil
 }
 
 // FortPort reaches the services of one fort for as long as it is used, whichever the app

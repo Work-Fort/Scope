@@ -14,7 +14,9 @@ import { fetchForts, fetchServices, type FortInfo } from './api';
 import { hostHas, invokeHost } from './host';
 import { clearCatalogInstalls } from './catalog-installs';
 import { clearFortLocation } from './last-location';
+import { endOutboxes } from './outbox';
 import { hasPendingWork } from './updates';
+import { confirmUnsent } from '../stores/unsent';
 
 /** From this many forts on, the list has a search field. */
 export const FORT_SEARCH_MIN = 8;
@@ -205,9 +207,23 @@ export async function renameFort(fort: string, name: string): Promise<void> {
   await loadForts();
 }
 
-/** Signs out of a fort and deletes what this device has of it. Returns the fort that the app shows then. */
-export async function removeFort(fort: string): Promise<string> {
-  const { fort: shown } = await invokeHost<{ fort: string }>('remove_fort', { fort });
+/**
+ * Signs out of a fort and deletes what this device has of it. Returns the fort that the app
+ * shows then, or null when messages wait to be sent and the user kept them. `discard`: how
+ * many the user has agreed to lose already.
+ */
+export async function removeFort(fort: string, discard = 0): Promise<string | null> {
+  let shown: string;
+  for (;;) {
+    const answer = await invokeHost<{ fort: string } | { waiting: number }>('remove_fort', discard ? { fort, discard } : { fort });
+    if (!('waiting' in answer)) {
+      shown = answer.fort;
+      break;
+    }
+    discard = answer.waiting;
+    if (!(await confirmUnsent('remove', discard, fortLabel(fort)))) return null;
+  }
+  endOutboxes(fort);
   clearFortLocation(fort);
   clearCatalogInstalls(fort);
   return shown;

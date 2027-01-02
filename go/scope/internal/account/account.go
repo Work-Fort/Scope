@@ -42,8 +42,9 @@ type Account struct {
 
 	mu      sync.Mutex
 	pending map[string]domain.Login
-	stale   map[string]string // fort -> OIDC token a backend refused
-	spent   map[string]string // fort -> refresh token the provider refused
+	held    map[string]*domain.OIDCSession // fort -> sign-in that waits for the user: see OtherAccount
+	stale   map[string]string              // fort -> OIDC token a backend refused
+	spent   map[string]string              // fort -> refresh token the provider refused
 	// refresh stops the refresh that a fort has now. One that is leaving gets no new one:
 	// signing out must not wait for a fort that doesn't answer.
 	refresh  map[string]context.CancelFunc
@@ -53,7 +54,7 @@ type Account struct {
 
 func New(store domain.Store, identity IdentityProvider) *Account {
 	return &Account{store: store, identity: identity, Changed: func(string) {}, Secret: func(string) string { return "" },
-		pending: map[string]domain.Login{}, stale: map[string]string{}, spent: map[string]string{},
+		pending: map[string]domain.Login{}, held: map[string]*domain.OIDCSession{}, stale: map[string]string{}, spent: map[string]string{},
 		refresh: map[string]context.CancelFunc{}, leaving: map[string]int{}}
 }
 
@@ -100,6 +101,7 @@ func (a *Account) StartLogin(ctx context.Context, fort, fortURL, redirect string
 	if err := a.listen(l.RedirectURI, l.State, onCallback); err != nil {
 		return "", "", err
 	}
+	a.CancelHeld(ctx, fort)
 	a.mu.Lock()
 	a.pending[fort] = l
 	a.mu.Unlock()
@@ -173,7 +175,8 @@ func page(w http.ResponseWriter, status int, text string) {
 }
 
 // CompleteLogin turns a callback into a stored session. An attempt counts once,
-// also when it fails.
+// also when it fails. A *domain.OtherAccount is no failure: the sign-in waits for
+// FinishLogin or CancelHeld, and until then the earlier one counts.
 func (a *Account) CompleteLogin(ctx context.Context, fort, callback string) (*domain.OIDCSession, error) {
 	a.mu.Lock()
 	l, ok := a.pending[fort]
@@ -212,23 +215,61 @@ func (a *Account) CompleteLogin(ctx context.Context, fort, callback string) (*do
 		s.ServerURL, s.SessionToken, s.ExpiresAt, s.IdentityJSON = base, sf.Token, sf.ExpiresAt, sf.Identity
 		break
 	}
-	if err := a.replace(ctx, &s); err != nil {
+	s.OwnerSub = ownerSub(&s)
+	return a.finish(ctx, &s, 0)
+}
+
+// FinishLogin stores the sign-in that CompleteLogin held up, and deletes the other
+// account's items: discard at most, which is how many the user was told of.
+func (a *Account) FinishLogin(ctx context.Context, fort string, discard int) (*domain.OIDCSession, error) {
+	a.mu.Lock()
+	s := a.held[fort]
+	delete(a.held, fort)
+	a.mu.Unlock()
+	if s == nil {
+		return nil, errors.New("this sign-in has ended; sign in again")
+	}
+	return a.finish(ctx, s, discard)
+}
+
+// CancelHeld drops the sign-in that waits for the user, and ends its session.
+func (a *Account) CancelHeld(ctx context.Context, fort string) {
+	a.mu.Lock()
+	s := a.held[fort]
+	delete(a.held, fort)
+	a.mu.Unlock()
+	if s != nil {
+		go a.revoke(context.WithoutCancel(ctx), s)
+	}
+}
+
+func (a *Account) finish(ctx context.Context, s *domain.OIDCSession, discard int) (*domain.OIDCSession, error) {
+	fort := s.FortName
+	waiting, err := a.replace(ctx, s, discard)
+	if err != nil {
 		return nil, err
+	}
+	if waiting > 0 {
+		a.CancelHeld(ctx, fort)
+		a.mu.Lock()
+		a.held[fort] = s
+		a.mu.Unlock()
+		return nil, &domain.OtherAccount{Waiting: waiting}
 	}
 	a.mu.Lock()
 	delete(a.stale, fort)
 	delete(a.spent, fort)
 	a.mu.Unlock()
 	a.Changed(fort)
-	return &s, nil
+	return s, nil
 }
 
-func (a *Account) replace(ctx context.Context, s *domain.OIDCSession) error {
+func (a *Account) replace(ctx context.Context, s *domain.OIDCSession, discard int) (waiting int, err error) {
 	defer a.lock(s.FortName)()
 	if old, err := a.store.OIDCSession(ctx, s.FortName); err == nil && old != nil && old.ServerURL == s.ServerURL {
 		s.LastNotificationID = old.LastNotificationID
 	}
-	return a.store.UpsertOIDCSession(ctx, *s)
+	return a.store.SignIn(ctx, *s, discard)
 }
 
 // Stored is the fort's stored sign-in, or nil.
@@ -267,6 +308,7 @@ func (a *Account) checked(ctx context.Context, old domain.OIDCSession, now domai
 	if err != nil || cur == nil || cur.SessionToken != old.SessionToken {
 		return cur, err
 	}
+	cur.OwnerSub = ownerSub(cur) // while the identity is there
 	if !valid {
 		cur.SessionToken, cur.ExpiresAt, cur.IdentityJSON = "", "", ""
 		return cur, a.store.UpsertOIDCSession(ctx, *cur)
@@ -280,40 +322,55 @@ func (a *Account) checked(ctx context.Context, old domain.OIDCSession, now domai
 	return cur, a.store.UpsertOIDCSession(ctx, *cur)
 }
 
-// Logout revokes the session at the server and forgets every token here. The
-// fort's addresses stay, for the next sign-in.
-func (a *Account) Logout(ctx context.Context, fort string) error {
+// Logout forgets every token here, wipes the fort's outbox and revokes the session at the
+// server. The fort's addresses stay, for the next sign-in. If more than discard items wait
+// in the outbox, it does nothing and returns how many.
+func (a *Account) Logout(ctx context.Context, fort string, discard int) (waiting int, err error) {
 	defer a.Changed(fort) // after the lock is free
 	defer a.leave(fort)()
 	s, err := a.store.OIDCSession(ctx, fort)
-	if err != nil || s == nil {
-		return err
+	if err != nil {
+		return 0, err
 	}
-	a.revoke(ctx, s)
-	s.SessionToken, s.ExpiresAt, s.IdentityJSON, s.OIDCToken, s.OIDCRefreshToken = "", "", "", "", ""
-	return a.store.UpsertOIDCSession(ctx, *s)
+	// First: what a page queues while the server is asked must not stay behind.
+	if waiting, err = a.store.SignOut(ctx, fort, discard, false); err != nil || waiting > 0 {
+		return waiting, err
+	}
+	a.CancelHeld(ctx, fort)
+	if s != nil {
+		a.revoke(context.WithoutCancel(ctx), s) // nobody can end it later
+	}
+	return 0, nil
 }
 
 // Remove is Logout that also forgets the fort's addresses. It holds the lock of the
 // refreshes, so that none of them stores the sign-in again. It doesn't wait for the
-// server to end the session: ended does, for revokeLimit at most.
-func (a *Account) Remove(ctx context.Context, fort string) (ended func(), err error) {
+// server to end the session: ended does, for revokeLimit at most. discard and waiting
+// are Logout's.
+func (a *Account) Remove(ctx context.Context, fort string, discard int) (ended func(), waiting int, err error) {
 	ended = func() {}
 	defer a.Changed(fort) // after the locks are free
+	defer a.leave(fort)()
+	s, err := a.store.OIDCSession(ctx, fort)
+	if err != nil {
+		return ended, 0, err
+	}
+	if waiting, err = a.store.SignOut(ctx, fort, discard, true); err != nil || waiting > 0 {
+		return ended, waiting, err
+	}
+	a.CancelHeld(ctx, fort)
 	a.mu.Lock()
 	delete(a.pending, fort)
 	delete(a.stale, fort)
 	delete(a.spent, fort)
 	a.mu.Unlock()
-	defer a.leave(fort)()
-	s, err := a.store.OIDCSession(ctx, fort)
-	if err != nil || s == nil {
-		return ended, err
+	if s == nil {
+		return ended, 0, nil
 	}
 	var asking sync.WaitGroup
 	// Even if the caller left: the token is forgotten here, so nobody can end it later.
 	asking.Go(func() { a.revoke(context.WithoutCancel(ctx), s) })
-	return asking.Wait, a.store.DeleteOIDCSession(ctx, fort)
+	return asking.Wait, 0, nil
 }
 
 // revoke ends the session at the server. That may be gone for good: the user signs out
@@ -406,6 +463,7 @@ func (a *Account) Token(ctx context.Context, fort string, _ http.Header) string 
 		}
 		return s.OIDCToken // the backend answers 401
 	}
+	s.OwnerSub = ownerSub(s) // the new token may not say
 	s.OIDCToken = t.Preferred()
 	if t.RefreshToken != "" {
 		s.OIDCRefreshToken = t.RefreshToken
@@ -453,6 +511,7 @@ func (a *Account) RenewSession(ctx context.Context, fort, refused string) (strin
 		}
 		return "", domain.ErrSignedOut
 	}
+	cur.OwnerSub = ownerSub(cur)
 	cur.SessionToken, cur.ExpiresAt, cur.IdentityJSON = fresh.Token, fresh.ExpiresAt, fresh.Identity
 	if err := a.store.UpsertOIDCSession(ctx, *cur); err != nil {
 		return "", err

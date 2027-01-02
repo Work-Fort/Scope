@@ -78,14 +78,15 @@ const NavBar: Component<{ hasSidebar?: boolean }> = (props) => {
         return;
       }
     }
-    clearServiceBadges();
-    clearPreferencesSession();
     if (isNativeApp()) {
+      // The user may keep messages that wait to be sent.
+      if (!(await oidcLogout(params.fort).catch(() => true))) return;
       stopAndroidNotifications();
-      await oidcLogout(params.fort).catch(() => {});
     } else {
       clearFortLocation(params.fort);
     }
+    clearServiceBadges();
+    clearPreferencesSession();
     // Force sign-in on next load.
     reloadSignedOut(confirmed);
   }

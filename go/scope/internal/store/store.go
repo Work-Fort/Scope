@@ -64,7 +64,7 @@ func Open(ctx context.Context, address string) (*DB, error) {
 		}
 		err = s.migrateSQLite(ctx)
 	}
-	for _, table := range []string{shellPreferences, appForts} {
+	for _, table := range []string{shellPreferences, appForts, outboxItems, outboxEpochs} {
 		if err == nil {
 			_, err = s.db.ExecContext(ctx, table)
 		}
@@ -155,6 +155,7 @@ func (s *DB) migrateSQLite(ctx context.Context) error {
 	}
 	for _, c := range [][3]string{
 		{"oidc_sessions", "pylon_url", "TEXT"}, {"oidc_sessions", "oidc_token", "TEXT"}, {"oidc_sessions", "oidc_refresh_token", "TEXT"},
+		{"oidc_sessions", "owner_sub", "TEXT"},
 		{"notifications", "source_id", "INTEGER"}, {"notifications", "source_channel", "TEXT"}, {"notifications", "source_channel_uuid", "TEXT"},
 		{"forts", "embedded", "BOOLEAN NOT NULL DEFAULT 0"},
 	} {
@@ -564,11 +565,11 @@ func (s *DB) OIDCSession(ctx context.Context, fort string) (*domain.OIDCSession,
 	x := domain.OIDCSession{FortName: fort}
 	err := s.db.QueryRowContext(ctx, s.sql(`SELECT server_url, issuer_url, client_id, redirect_uri,
 		COALESCE(session_token,''), COALESCE(expires_at,''), COALESCE(identity_json,''), last_notification_id,
-		COALESCE(pylon_url,''), COALESCE(oidc_token,''), COALESCE(oidc_refresh_token,'')
+		COALESCE(pylon_url,''), COALESCE(oidc_token,''), COALESCE(oidc_refresh_token,''), COALESCE(owner_sub,'')
 		FROM oidc_sessions WHERE fort_name = ?1`), fort).Scan(
 		&x.ServerURL, &x.IssuerURL, &x.ClientID, &x.RedirectURI,
 		&x.SessionToken, &x.ExpiresAt, &x.IdentityJSON, &x.LastNotificationID,
-		&x.PylonURL, &x.OIDCToken, &x.OIDCRefreshToken)
+		&x.PylonURL, &x.OIDCToken, &x.OIDCRefreshToken, &x.OwnerSub)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -603,28 +604,34 @@ func (s *DB) OIDCSessions(ctx context.Context) ([]domain.OIDCSession, error) {
 }
 
 func (s *DB) UpsertOIDCSession(ctx context.Context, x domain.OIDCSession) error {
-	_, err := s.exec(ctx, `INSERT INTO oidc_sessions (fort_name, server_url, issuer_url, client_id, redirect_uri,
-		session_token, expires_at, identity_json, last_notification_id, pylon_url, oidc_token, oidc_refresh_token)
-		VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+	return dbErr(s.upsertOIDCSession(ctx, s.db, x))
+}
+
+func (s *DB) upsertOIDCSession(ctx context.Context, db execer, x domain.OIDCSession) error {
+	_, err := db.ExecContext(ctx, s.sql(`INSERT INTO oidc_sessions (fort_name, server_url, issuer_url, client_id, redirect_uri,
+		session_token, expires_at, identity_json, last_notification_id, pylon_url, oidc_token, oidc_refresh_token, owner_sub)
+		VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
 		ON CONFLICT (fort_name) DO UPDATE SET server_url = excluded.server_url, issuer_url = excluded.issuer_url,
 		client_id = excluded.client_id, redirect_uri = excluded.redirect_uri, session_token = excluded.session_token,
 		expires_at = excluded.expires_at, identity_json = excluded.identity_json,
 		last_notification_id = excluded.last_notification_id, pylon_url = excluded.pylon_url,
-		oidc_token = excluded.oidc_token, oidc_refresh_token = excluded.oidc_refresh_token`,
+		oidc_token = excluded.oidc_token, oidc_refresh_token = excluded.oidc_refresh_token, owner_sub = excluded.owner_sub`),
 		x.FortName, x.ServerURL, x.IssuerURL, x.ClientID, x.RedirectURI,
 		null(x.SessionToken), null(x.ExpiresAt), null(x.IdentityJSON), x.LastNotificationID,
-		null(x.PylonURL), null(x.OIDCToken), null(x.OIDCRefreshToken))
+		null(x.PylonURL), null(x.OIDCToken), null(x.OIDCRefreshToken), null(x.OwnerSub))
 	return err
 }
 
 func (s *DB) DeleteOIDCSession(ctx context.Context, fort string) error {
-	return dbErr(s.inTx(ctx, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, s.sql("DELETE FROM oidc_sessions WHERE fort_name = ?1"), fort); err != nil {
-			return err
-		}
-		_, err := tx.ExecContext(ctx, s.sql("DELETE FROM notification_cursors WHERE fort_name = ?1 AND user_id = ?2"), fort, s.owner.UserID)
+	return dbErr(s.inTx(ctx, func(tx *sql.Tx) error { return s.deleteOIDCSession(ctx, tx, fort) }))
+}
+
+func (s *DB) deleteOIDCSession(ctx context.Context, tx *sql.Tx, fort string) error {
+	if _, err := tx.ExecContext(ctx, s.sql("DELETE FROM oidc_sessions WHERE fort_name = ?1"), fort); err != nil {
 		return err
-	}))
+	}
+	_, err := tx.ExecContext(ctx, s.sql("DELETE FROM notification_cursors WHERE fort_name = ?1 AND user_id = ?2"), fort, s.owner.UserID)
+	return err
 }
 
 // NotificationCursor: the zero Owner's for Sharkfin lives in the OIDC session, so it is reset with

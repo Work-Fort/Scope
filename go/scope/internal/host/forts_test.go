@@ -534,7 +534,7 @@ func TestRemovingDoesNotWaitForTheFort(t *testing.T) {
 
 	removed := make(chan error, 1)
 	go func() {
-		_, err := a.removeFort(context.Background(), "bad")
+		_, _, err := a.removeFort(context.Background(), "bad", 0)
 		removed <- err
 	}()
 	<-asked

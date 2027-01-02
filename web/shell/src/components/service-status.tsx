@@ -54,9 +54,9 @@ const ServiceStatus: Component = () => {
   }
 
   async function handleSignOut() {
+    if (!(await oidcLogout(params.fort).catch(() => true))) return;
     clearServiceBadges();
     stopAndroidNotifications();
-    await oidcLogout(params.fort).catch(() => {});
     window.location.reload();
   }
 

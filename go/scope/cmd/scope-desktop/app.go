@@ -27,6 +27,7 @@ import (
 	"github.com/Work-Fort/Scope/go/scope/internal/desktop/toast"
 	"github.com/Work-Fort/Scope/go/scope/internal/desktop/update"
 	"github.com/Work-Fort/Scope/go/scope/internal/devicebridge"
+	"github.com/Work-Fort/Scope/go/scope/internal/domain"
 	"github.com/Work-Fort/Scope/go/scope/internal/downloads"
 	"github.com/Work-Fort/Scope/go/scope/internal/hardwarekey"
 	"github.com/Work-Fort/Scope/go/scope/internal/hardwarekey/screen"
@@ -227,8 +228,11 @@ func (a *app) start(launch *update.Launch) error {
 		Web: a.web, Database: a.at.database, OpenURL: webview.Browse, Commands: names, Native: a.answer,
 		Secret: func(issuer string) string { return stack.ClientSecretForIssuer(paths, issuer) },
 		SignedIn: func(fort string, err error) {
-			detail := map[string]string{"fort": fort}
-			if err != nil {
+			detail := map[string]any{"fort": fort}
+			var other *domain.OtherAccount
+			if errors.As(err, &other) {
+				detail["waiting"] = other.Waiting
+			} else if err != nil {
 				detail["error"] = err.Error()
 			}
 			a.emit("workfort:signed-in", detail)

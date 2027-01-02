@@ -22,10 +22,12 @@ import {
 import { LOCAL_FORT } from '../lib/local-onboarding';
 import { matchesWords } from '../lib/hosted-services';
 import { oidcLogout } from '../lib/mobile';
+import { outboxWaiting } from '../lib/outbox';
 import { forgetPreferences } from '../lib/preferences';
 import { voidOn } from '../lib/void-events';
 import { fortName, isAdminSession } from '../stores/services';
 import { addToast } from '../stores/toasts';
+import { confirmUnsent } from '../stores/unsent';
 import { Button, MenuAction, MoreActions, Search } from '../access/parts';
 import { showsFortNotices } from '../lib/fort-notices';
 import FortNoticeSettings from './fort-notices';
@@ -104,19 +106,30 @@ const FortSettings: Component = () => {
   };
   const signOut = (f: FortInfo) =>
     run(async () => {
-      await oidcLogout(f.name);
+      if (!(await oidcLogout(f.name))) return;
       if (f.name === shown()) return openFort(f.name); // its page shows the sign-in
       await loadForts().then(() => checkFort({ ...f, signed_in: false }));
+    });
+  /** Asks first: about the messages that wait to be sent, if there are any. */
+  const askRemove = (f: FortInfo) =>
+    run(async () => {
+      const waiting = await outboxWaiting(f.name);
+      if (!waiting) return void setRemoving(f);
+      if (await confirmUnsent('remove', waiting, nameOf(f))) await removeNow(f, waiting);
     });
   const remove = (f: FortInfo) =>
     run(async () => {
       setRemoving(null);
-      const next = await removeFort(f.name);
-      forgetPreferences(f.name);
-      if (f.name === shown()) return openFort(next);
-      await loadForts();
-      addToast('success', `${nameOf(f)} was removed from this device`);
+      await removeNow(f, 0);
     });
+  const removeNow = async (f: FortInfo, discard: number) => {
+    const next = await removeFort(f.name, discard);
+    if (next === null) return;
+    forgetPreferences(f.name);
+    if (f.name === shown()) return openFort(next);
+    await loadForts();
+    addToast('success', `${nameOf(f)} was removed from this device`);
+  };
 
   return (
     <div class="fort-settings" ref={(el) => (root = el)}>
@@ -232,7 +245,7 @@ const FortSettings: Component = () => {
                           {/* Local WorkFort has data on this computer, and settings of its own. */}
                           <Show when={f().name !== LOCAL_FORT}>
                             <void-dropdown-menu-separator />
-                            <MenuAction value="remove" destructive disabled={busy()} onSelect={() => setRemoving(f())}>Remove</MenuAction>
+                            <MenuAction value="remove" destructive disabled={busy()} onSelect={() => void askRemove(f())}>Remove</MenuAction>
                           </Show>
                         </MoreActions>
                       </Show>
