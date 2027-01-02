@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { For, Show, createEffect, createMemo, createSignal, onCleanup, onSettled, type Component } from 'solid-js';
-import { formatHostDate } from '../lib/time-zone';
+import { formatHostDate, isSameHostDay } from '../lib/time-zone';
 import { voidOn } from '../lib/void-events';
 import {
   answerSudoRequest,
@@ -15,21 +15,23 @@ import {
   type SudoDetail,
   type SudoDevice,
   type SudoItem,
+  type SudoRun,
   type SudoState,
 } from './api';
-import { highlight, paint, type Code, type PaintedPiece, type Span } from './highlight';
+import { Block } from './block';
+import { CopyButton } from './copy-button';
+import { highlight, type Code, type Span } from './highlight';
 import JobsView from './jobs-view';
 import { Plain } from './plain';
-import { age, blocks, commandLine, countdown, revealed, size, type RevealMode } from './reveal';
+import { age, commandLine, countdown, revealed, size } from './reveal';
+import { RunState, RunView, approvedAt } from './run-view';
+import { outcome } from './runs';
 
 /**
  * Approve does nothing for this long after a request appeared: the window may
  * open by itself right where someone is about to click.
  */
 export const ARM_MS = 1_000;
-
-/** How long a Copy button says what came of a click. */
-const COPY_NOTE_MS = 2_000;
 
 /** Longest command shown in the list; Review shows all of it. */
 const LIST_COMMAND = 200;
@@ -39,75 +41,6 @@ const RESULTS: Record<string, string> = {
   denied: 'was denied',
   expired: 'has expired',
   not_run: 'was approved but not run',
-};
-
-/** `Plain` for long texts, in blocks that are only laid out when in view. `spans` add colours, never text. */
-const Block: Component<{ text: string; mode: RevealMode; label: string; spans?: Span[] | null }> = (props) => {
-  const plain = createMemo(() => blocks(props.text, props.mode));
-  const painted = createMemo(() => (props.spans ? paint(plain(), props.spans) : null));
-  return (
-    <div class="sudo-block" role="region" aria-label={props.label} tabindex="0">
-      <Show when={props.text} fallback={<span class="sudo-muted">(empty)</span>}>
-        <For each={plain()}>
-          {(block, i) => (
-            // The chunks stay when the colours come, so nothing scrolls.
-            <div class="sudo-chunk">
-              <For each={(painted()?.[i()] ?? block) as PaintedPiece[]}>
-                {(p) =>
-                  p.hidden ? (
-                    <mark class="sudo-hidden">{p.text}</mark>
-                  ) : p.kind ? (
-                    <span class={`void-tok-${p.kind}`}>{p.text}</span>
-                  ) : (
-                    <>{p.text}</>
-                  )
-                }
-              </For>
-            </div>
-          )}
-        </For>
-      </Show>
-    </div>
-  );
-};
-
-/** Copies `text` as it is, not as `Block` shows it: hidden characters stay hidden characters. */
-const CopyButton: Component<{ what: 'command' | 'script'; text: string }> = (props) => {
-  const [result, setResult] = createSignal<'Copied' | 'Copy failed' | null>(null);
-  let latest = 0;
-  let reset: ReturnType<typeof setTimeout> | undefined;
-  const copy = async () => {
-    const mine = ++latest;
-    let next: 'Copied' | 'Copy failed' = 'Copied';
-    try {
-      await navigator.clipboard.writeText(props.text);
-    } catch {
-      next = 'Copy failed';
-    }
-    // Another click came after this one, or the request is no longer shown.
-    if (mine !== latest) return;
-    clearTimeout(reset);
-    setResult(next);
-    reset = setTimeout(() => setResult(null), COPY_NOTE_MS);
-  };
-  onCleanup(() => {
-    latest += 1;
-    clearTimeout(reset);
-  });
-  return (
-    <Show when={props.text}>
-      <void-button
-        size="sm"
-        variant="ghost"
-        data-copy={props.what}
-        // Only while idle: it would hide the result from screen readers.
-        aria-label={result() ? undefined : `Copy ${props.what}`}
-        ref={voidOn('void-button', 'void-click', () => void copy())}
-      >
-        {result() ?? 'Copy'}
-      </void-button>
-    </Show>
-  );
 };
 
 /** The spans of a text once they are known: it can be read, and answered, before it has them. */
@@ -122,16 +55,20 @@ function useSpans(code: () => Code | null): () => Span[] | null {
   };
 }
 
+const Expiry: Component<{ item: SudoItem; now: number }> = (props) => (
+  <Show when={props.item.expires_at !== null}>
+    <span class="sudo-countdown" data-countdown>
+      {props.item.expires_at! > props.now ? `Expires in ${countdown(props.item.expires_at! - props.now)}` : 'Expired'}
+    </span>
+  </Show>
+);
+
 const Times: Component<{ item: SudoItem; now: number }> = (props) => (
   <>
     <Show when={props.item.created_at !== null}>
       <span title={formatHostDate(new Date(props.item.created_at!))}>Asked {age(props.now - props.item.created_at!)}</span>
     </Show>
-    <Show when={props.item.expires_at !== null}>
-      <span class="sudo-countdown" data-countdown>
-        {props.item.expires_at! > props.now ? `Expires in ${countdown(props.item.expires_at! - props.now)}` : 'Expired'}
-      </span>
-    </Show>
+    <Expiry item={props.item} now={props.now} />
   </>
 );
 
@@ -262,12 +199,18 @@ const Review: Component<{ fort?: string; detail: SudoDetail; item: SudoItem; fro
 const List: Component<{ state: SudoState; now: number }> = (props) => {
   const short = (command: string) =>
     command.length > LIST_COMMAND ? `${revealed(command.slice(0, LIST_COMMAND))}…` : revealed(command);
+  const minute = createMemo(() => Math.floor(props.now / 60_000));
+  /** What was approved today, and what still runs. */
+  const runs = createMemo((): SudoRun[] => {
+    const today = new Date(minute() * 60_000);
+    return (props.state.runs ?? []).filter((r) => r.state === 'running' || isSameHostDay(new Date(r.approved_at), today));
+  });
   return (
     <>
       <header class="sudo-header">
         <h1>Sudo requests</h1>
         <p class="sudo-meta">
-          <span>Agents want to run these as root.</span>
+          <span>{props.state.runs ? 'New requests first, then what you approved today.' : 'Agents want to run these as root.'}</span>
           <Show when={props.state.device}>
             <void-button size="sm" variant="ghost" data-show-device ref={voidOn('void-button', 'void-click', () => void showSudoDevice())}>
               This Device’s Key
@@ -303,7 +246,7 @@ const List: Component<{ state: SudoState; now: number }> = (props) => {
           )}
         </For>
         <Show
-          when={props.state.requests.length > 0}
+          when={props.state.requests.length + runs().length > 0}
           fallback={
             <p class="sudo-empty">
               {props.state.connected ? 'No requests are waiting.' : 'The approval service can’t be reached. Trying again…'}
@@ -317,15 +260,36 @@ const List: Component<{ state: SudoState; now: number }> = (props) => {
                   <button type="button" data-request={r.id} onClick={() => void showSudoRequest(r.id)}>
                     <code>{short(r.command)}</code>
                     <span class="sudo-meta">
-                      <span>{revealed(r.requester)}</span>
-                      <Show when={r.remote}><span>on {revealed(r.host)}{props.state.fort ? ` in ${revealed(props.state.fort!)}` : ''}</span></Show>
-                      <Times item={r} now={props.now} />
+                      <span>
+                        {revealed(r.requester)}
+                        {r.remote ? ` on ${revealed(r.host)}${props.state.fort ? ` in ${revealed(props.state.fort)}` : ''}` : ''}
+                        <Show when={r.created_at !== null}>
+                          , <span title={formatHostDate(new Date(r.created_at!))}>asked {age(props.now - r.created_at!)}</span>
+                        </Show>
+                      </span>
+                      <Expiry item={r} now={props.now} />
                       <Show when={r.is_script}><void-badge>Script</void-badge></Show>
                       <Show when={r.remote?.flow_refusal}><void-badge color="warning">Answer again</void-badge></Show>
                       <Show when={r.warnings > 0}>
                         <void-badge color="warning">{r.warnings === 1 ? '1 warning' : `${r.warnings} warnings`}</void-badge>
                       </Show>
                     </span>
+                  </button>
+                </li>
+              )}
+            </For>
+            <For each={runs()} keyed={(r) => r.id}>
+              {(run) => (
+                <li>
+                  <button type="button" class="sudo-list-run" data-run={run().id} onClick={() => void showSudoRequest(run().id)}>
+                    <span>
+                      <code>{short(run().command)}</code>
+                      <span class="sudo-meta">
+                        <span>{revealed(run().requester)}, approved at {approvedAt(run(), props.now)}</span>
+                        <Show when={run().is_script}><void-badge>Script</void-badge></Show>
+                      </span>
+                    </span>
+                    <RunState run={run()} now={props.now} />
                   </button>
                 </li>
               )}
@@ -391,7 +355,7 @@ const Device: Component<{ device: SudoDevice }> = (props) => {
   );
 };
 
-/** The open requests, or one of them. What it shows is decided in native code. */
+/** The open requests and the approved ones, or one of them. What it shows is decided in native code. */
 const SudoWindow: Component = () => {
   const [state, setState] = createSignal<SudoState | null>(null);
   const [detail, setDetail] = createSignal<SudoDetail | null>(null);
@@ -448,6 +412,8 @@ const SudoWindow: Component = () => {
   onCleanup(() => clearTimeout(arming));
 
   const item = () => state()?.requests.find((r) => r.id === reviewed());
+  /** What the window shows of a request once it is approved. */
+  const run = createMemo(() => (item() ? undefined : state()?.runs?.find((r) => r.id === reviewed())));
   const fromList = () => {
     const view = state()?.view;
     return view?.kind === 'review' && view.from_list;
@@ -455,6 +421,8 @@ const SudoWindow: Component = () => {
 
   return (
     <main class="sudo-window">
+      {/* Always there, so that a change is announced, and without the time, which changes every second. */}
+      <p class="sudo-announce" role="status">{run() ? outcome(run()!).word : ''}</p>
       <Show when={state()}>
         {(s) => (
           <Show
@@ -475,9 +443,17 @@ const SudoWindow: Component = () => {
             <Show
               when={item() && detail()?.id === reviewed()}
               fallback={
-                <p class="sudo-empty">
-                  {s().connected ? 'Loading…' : 'The approval service can’t be reached. Trying again…'}
-                </p>
+                <Show
+                  when={run()?.id}
+                  keyed
+                  fallback={
+                    <p class="sudo-empty">
+                      {s().connected ? 'Loading…' : 'The approval service can’t be reached. Trying again…'}
+                    </p>
+                  }
+                >
+                  <RunView run={run()!} connected={s().connected} fromList={Boolean(fromList())} now={now()} />
+                </Show>
               }
             >
               <Review fort={state()?.fort} detail={detail()!} item={item()!} fromList={Boolean(fromList())} now={now()} armed={armed()} />

@@ -329,10 +329,10 @@ func TestPageContract(t *testing.T) {
 		}
 	}
 	row := `"id":"1","requester":"bot","host":"","command":"/usr/bin/id","is_script":false,"warnings":0,"created_at":null,"expires_at":null,"answering":false,"failed":null,"remote":null`
-	expect(a.snapshot(), `{"connected":true,"view":{"kind":"review","id":"1","from_list":true},"requests":[{`+row+`}],"notices":[],"broken":[],"device":null,"jobs":null}`)
+	expect(a.snapshot(), `{"connected":true,"view":{"kind":"review","id":"1","from_list":true},"requests":[{`+row+`}],"runs":[],"notices":[],"broken":[],"device":null,"jobs":null}`)
 	expect(a.detail("1"), `{`+row+`,"cwd":"/","executable":"/usr/bin/id","argv":["/usr/bin/id"],"script":null,"details":null,"warning_texts":[]}`)
 	a.resolved("1")
-	expect(a.snapshot(), `{"connected":true,"view":null,"requests":[],"notices":[],"broken":[],"device":null,"jobs":null}`)
+	expect(a.snapshot(), `{"connected":true,"view":null,"requests":[],"runs":[],"notices":[],"broken":[],"device":null,"jobs":null}`)
 	a.show(view{kind: viewJobs})
 	expect(a.snapshot().Jobs, `{"loaded":false,"items":[],"failed":null,"sending":[],"not_sent":{}}`)
 	expect(a.summary(), `{"open":0,"notices":0}`)

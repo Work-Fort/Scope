@@ -50,6 +50,8 @@ type hub struct {
 	// signing is the one `sign` or `sign_job_off` that waits for its answer, with the
 	// ID that the answer will have. Under mu.
 	signing *signing
+	// outputs are the questions for output that wait for their answers. Under mu.
+	outputs map[outputKey][]chan *outputFrame
 
 	effects *queue[effect]
 	// flow is held while the requests are read from Flow and while one is answered, so
@@ -62,7 +64,7 @@ type hub struct {
 }
 
 func newHub() *hub {
-	return &hub{settleAfter: settleAfter, state: newApprovals(), effects: newQueue[effect](), flow: newGuarded[[]*remote](),
+	return &hub{settleAfter: settleAfter, state: newApprovals(), outputs: map[outputKey][]chan *outputFrame{}, effects: newQueue[effect](), flow: newGuarded[[]*remote](),
 		jobs: newGuarded[[]jobItem](), flowChanged: make(chan struct{}, 1)}
 }
 
@@ -263,6 +265,12 @@ func (h *hub) receive(line []byte) {
 		read(h, line, new(resolvedFrame), func(a *approvals, f *resolvedFrame) []effect {
 			return a.resolved(f.ID)
 		})
+	case "run":
+		read(h, line, new(runFrame), (*approvals).run)
+	case "run_output":
+		if f := new(outputFrame); decodeFrame(line, f) {
+			h.gotOutput(f)
+		}
 	case "finished":
 		read(h, line, new(finishedFrame), func(_ *approvals, f *finishedFrame) []effect {
 			return []effect{finished{f}}
@@ -346,12 +354,14 @@ func (h *hub) serve(ctx context.Context, conn net.Conn) error {
 
 	h.mu.Lock()
 	h.out = out
+	h.sendLocked(&runsFrame{Type: "runs"})
 	h.effects.put(h.state.connect()...)
 	h.mu.Unlock()
 	defer func() {
 		h.mu.Lock()
 		defer h.mu.Unlock()
 		h.out = nil
+		h.forgetOutputs()
 		if h.signing != nil {
 			close(h.signing.done)
 			h.signing = nil

@@ -58,9 +58,16 @@ type record struct {
 	Phase       string     `json:"phase"`
 	AnsweredBy  *string    `json:"answered_by"`
 	AnsweredUID *uint32    `json:"answered_uid"`
-	EndedAt     *time.Time `json:"ended_at"`
-	ExitCode    *int32     `json:"exit_code"`
-	Reason      *string    `json:"reason"`
+	// AnsweredAt and StartedAt are nil for a request from before they were noted.
+	AnsweredAt *time.Time `json:"answered_at,omitempty"`
+	StartedAt  *time.Time `json:"started_at,omitempty"`
+	EndedAt    *time.Time `json:"ended_at"`
+	ExitCode   *int32     `json:"exit_code"`
+	Reason     *string    `json:"reason"`
+	// TimedOut: it is the run of a job, stopped because its time was up.
+	TimedOut bool `json:"timed_out,omitempty"`
+	// ResultRead: the account that asked was given the result of what was approved.
+	ResultRead bool `json:"result_read,omitempty"`
 	// FinishedUnacked: WorkFort hasn't confirmed yet that it passed the end on to the agent.
 	FinishedUnacked bool `json:"finished_unacked"`
 	// Remote is where it stands in Flow. nil when this machine doesn't use Flow, or didn't

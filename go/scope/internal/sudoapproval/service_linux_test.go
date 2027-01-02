@@ -110,7 +110,11 @@ func (d *desktop) accept() *peer {
 	d.t.Helper()
 	c := next(d.t, d.conns)
 	d.t.Cleanup(func() { c.Close() })
-	return &peer{c, d.t, bufio.NewReader(c)}
+	p := &peer{c, d.t, bufio.NewReader(c)}
+	if m := p.read(); m["type"] != "runs" { // the first thing that it says
+		d.t.Fatal(m)
+	}
+	return p
 }
 
 func (p *peer) send(lines ...string) {

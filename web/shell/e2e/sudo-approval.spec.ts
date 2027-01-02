@@ -42,9 +42,11 @@ const request = (id: string, over: Partial<Fake> = {}): Fake => ({
 });
 
 /** What the app does, as far as the page can tell. */
-function installFakeApp({ requests, view }: { requests: any[]; view: any }): void {
+function installFakeApp({ requests, view, runs }: { requests: any[]; view: any; runs: any[] }): void {
   const w = window as any;
-  const s = (w.__sudo = { connected: true, view, requests, notices: [] as any[] });
+  const s = (w.__sudo = { connected: true, view, requests, runs, notices: [] as any[] });
+  // What each run has printed so far, by its ID.
+  w.__sudoOutput = Object.fromEntries(runs.map((r) => [r.id, r.output ?? {}]));
   const changed = () => w.__host.emit('workfort://sudo-approvals', { open: s.requests.length, notices: s.notices.length });
   w.__sudoAnswers = [];
   w.__sudoChanged = changed;
@@ -60,6 +62,11 @@ function installFakeApp({ requests, view }: { requests: any[]; view: any }): voi
       s.requests = s.requests.map((r) => (r.id === id ? { ...r, answering: true } : r));
       changed();
     },
+    sudo_approval_output: ({ id, stream, offset }: any) => {
+      const bytes = new TextEncoder().encode(w.__sudoOutput[id]?.[stream] ?? '');
+      return { size: bytes.length, data: btoa(String.fromCharCode(...bytes.slice(offset, offset + 65_536))) };
+    },
+    sudo_approval_close: () => void (w.__sudoClosed = true),
     sudo_approval_dismiss_notice: ({ id }: any) => {
       s.notices = s.notices.filter((n) => n.id !== id);
       changed();
@@ -67,11 +74,11 @@ function installFakeApp({ requests, view }: { requests: any[]; view: any }): voi
   });
 }
 
-async function open(page: Page, requests: Fake[], view: unknown, scheme = 'dark', origin = ''): Promise<void> {
+async function open(page: Page, requests: Fake[], view: unknown, scheme = 'dark', origin = '', runs: Fake[] = []): Promise<void> {
   await page.clock.install({ time: NOW });
   await page.addInitScript((t) => localStorage.setItem('wf-theme', t), scheme);
   await page.addInitScript(installHostMock);
-  await page.addInitScript(installFakeApp, { requests, view });
+  await page.addInitScript(installFakeApp, { requests, view, runs });
   await page.setViewportSize({ width: 680, height: 620 });
   await page.goto(`${origin}/sudo-approval.html`);
 }
@@ -677,8 +684,240 @@ test('on Android the page works through its bridge, on a narrow screen', async (
   expect(await answers(page)).toEqual([['flow:wi_1:abc', true]]);
 });
 
+const approved = (id: string, over: Partial<Fake> = {}): Fake => ({
+  id,
+  requester: 'scope-lead',
+  host: 'workstation',
+  command: 'pacman -S --needed go',
+  argv: [],
+  is_script: false,
+  state: 'running',
+  approved_at: NOW - 73_000,
+  started_at: NOW - 72_000,
+  ended_at: null,
+  exit_code: null,
+  timed_out: false,
+  reason: null,
+  result_read: false,
+  ...over,
+});
+const ended = (id: string, exit_code: number | null, ms: number, over: Partial<Fake> = {}) =>
+  approved(id, { state: 'completed', exit_code, approved_at: NOW - ms, started_at: NOW - ms, ended_at: NOW, ...over });
+/** Changes a run, or what it printed, as the app would. */
+const go = (page: Page, id: string, over: object, output?: object) =>
+  page.evaluate(({ id, over, output }) => {
+    const w = window as any;
+    if (output) w.__sudoOutput[id] = output;
+    w.__sudo.runs = w.__sudo.runs.map((r: any) => (r.id === id ? { ...r, ...over } : r));
+    w.__sudoChanged();
+  }, { id, over, output });
+const state = (page: Page) => page.locator('[data-run-state]');
+const note = (page: Page) => page.locator('[data-note]');
+const log = (page: Page) => page.locator('void-log-view-body');
+
+test('after Approve the window shows how the command goes on', async ({ page }) => {
+  await fakeClipboard(page);
+  await open(page, [request('a')], review('a'));
+  await expect(approve(page)).toBeVisible();
+  await page.clock.runFor(1_100);
+  // Each word that a screen reader gets.
+  await page.evaluate(() => {
+    const w = window as any;
+    const region = document.querySelector('.sudo-announce')!;
+    w.__said = [];
+    new MutationObserver(() => w.__said.push(region.textContent)).observe(region, { childList: true, characterData: true, subtree: true });
+  });
+  await approve(page).click();
+  await page.evaluate((run) => {
+    const w = window as any;
+    w.__sudo.runs = [run];
+    w.__sudo.requests = [];
+    w.__sudoChanged();
+  }, approved('a', { approved_at: NOW, started_at: NOW + 1_000 }));
+  await expect(page.locator('h1')).toHaveText('scope-lead runs a command as root');
+  await expect(page.locator('.sudo-meta')).toContainText('You approved it at');
+  await expect(state(page)).toContainText('Running');
+  await expect(page.locator('[data-no-output]')).toHaveText('No output yet.');
+  await expect(copyButton(page, 'output')).toHaveCount(0);
+  await expect(note(page)).toHaveText('It keeps running when you close this window.');
+  await expect(page.locator('[data-approve], [data-deny]')).toHaveCount(0);
+
+  await go(page, 'a', {}, { stdout: 'resolving…\n\u202e<b>x</b>\n' });
+  await page.clock.runFor(1_000);
+  await expect(log(page)).toContainText('resolving…');
+  await expect(log(page)).toContainText('⟨U+202E⟩<b>x</b>');
+  await expect(page.locator('[data-no-output]')).toHaveCount(0);
+  await page.clock.runFor(60_000);
+  await expect(page.locator('.sudo-run-time')).toHaveText(/^1:0\d$/);
+
+  await go(page, 'a', { state: 'completed', exit_code: 0, ended_at: NOW + 213_000 }, { stdout: 'resolving…\n\u202e<b>x</b>\nlast\n' });
+  await page.clock.runFor(1_000);
+  await expect(page.locator('h1')).toHaveText('scope-lead ran a command as root');
+  await expect(state(page)).toHaveText(/Done\s*Took 3:32/);
+  await expect(log(page)).toContainText('last');
+  // Nothing is said of the agent until it has the result.
+  await expect(note(page)).toHaveText('');
+  await go(page, 'a', { result_read: true });
+  await expect(note(page)).toHaveText('scope-lead got the result.');
+  await copyButton(page, 'output').click();
+  expect(await copied(page)).toEqual(['resolving…\n\u202e<b>x</b>\nlast\n']);
+  expect(await page.evaluate(() => (window as any).__said)).toEqual(['Running', 'Done']);
+  await page.locator('[data-close]').click();
+  expect(await page.evaluate(() => (window as any).__sudoClosed)).toBe(true);
+});
+
+test('a command that failed says how, and never looks done', async ({ page }) => {
+  const runs = [
+    ended('failed', 1, 48_000),
+    ended('late', null, 60_000, { timed_out: true, reason: 'it ran longer than its timeout_seconds and was stopped' }),
+    approved('refused', { state: 'not_run', started_at: null, ended_at: NOW, reason: 'the program changed after the request was made' }),
+    ended('unknown', null, 5_000, { reason: 'the service stopped while the command ran' }),
+  ];
+  await open(page, [], review('failed'), 'dark', '', runs);
+  const show = async (id: string, text: RegExp, reason: string | null) => {
+    await page.evaluate((id) => {
+      const w = window as any;
+      w.__sudo.view = { kind: 'review', id, from_list: true };
+      w.__sudoChanged();
+    }, id);
+    await expect(state(page)).toHaveText(text);
+    await expect(page.locator('[data-reason]')).toHaveCount(reason ? 1 : 0);
+    if (reason) await expect(page.locator('[data-reason]')).toHaveText(reason);
+    await expect(page.locator('[data-no-output]')).toHaveText('No output.');
+  };
+  await show('failed', /^Failed, the command ended with error 1\s*After 0:48$/, null);
+  await show('late', /^Failed, stopped at the time limit\s*After 1:00$/, null);
+  await show('refused', /^Failed, the command did not start$/, 'the program changed after the request was made');
+  await show('unknown', /^Ended, result unknown\s*After 0:05$/, 'the service stopped while the command ran');
+  // Grey: neither good nor bad.
+  await expect(state(page)).toHaveAttribute('color', 'default');
+  await expect(page.locator('.sudo-run-state')).toHaveAttribute('data-tone', 'neutral');
+});
+
+test('the list has new requests first, then what was approved today', async ({ page }) => {
+  const day = 86_400_000;
+  const runs = [
+    approved('slow', { approved_at: NOW - 2 * day, started_at: NOW - 72_000 }),
+    approved('a'),
+    ...Array.from({ length: 12 }, (_, i) => ended(`done${i}`, i % 2, 60_000)),
+    ended('yesterday', 0, 2 * day),
+  ];
+  await open(page, [request('new', { created_at: NOW - 2_000 })], { kind: 'list' }, 'dark', '', runs);
+  await expect(page.locator('.sudo-header')).toContainText('New requests first, then what you approved today.');
+  const rows = page.locator('.sudo-list button');
+  await expect(rows).toHaveCount(15);
+  await expect(rows.first()).toContainText('agent-dev, asked just now');
+  await expect(page.locator('[data-run=a]')).toContainText(/scope-lead, approved at .*Running 1:1\d/);
+  await expect(page.locator('[data-run=done0]')).toContainText('Done');
+  await expect(page.locator('[data-run=done1]')).toContainText('Failed');
+  await expect(page.locator('[data-run=yesterday]')).toHaveCount(0);
+  expect(await page.locator('.sudo-body').evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true);
+  // The focus stays while the state changes.
+  await page.locator('[data-run=a]').focus();
+  await go(page, 'a', { state: 'completed', exit_code: 0, ended_at: NOW });
+  await expect(page.locator('[data-run=a]')).toContainText('Done');
+  await expect(page.locator('[data-run=a]')).toBeFocused();
+  await page.locator('[data-run=a]').click();
+  await expect(state(page)).toContainText('Done');
+  await page.getByRole('button', { name: 'All Requests' }).click();
+  await expect(rows).toHaveCount(15);
+});
+
+test('the output follows its end until the user scrolls up', async ({ page }) => {
+  const lines = (n: number) => Array.from({ length: n }, (_, i) => `line ${i}\n`).join('');
+  await open(page, [], review('a'), 'dark', '', [approved('a')]);
+  await go(page, 'a', {}, { stdout: lines(200) });
+  await page.clock.runFor(1_000);
+  await expect(log(page)).toContainText('line 199');
+  await go(page, 'a', {}, { stdout: lines(300) });
+  await page.clock.runFor(1_000);
+  await expect(log(page)).toContainText('line 299');
+  await log(page).hover();
+  await page.mouse.wheel(0, -2_000);
+  await expect(page.locator('void-log-view')).not.toHaveAttribute('follow');
+  await go(page, 'a', {}, { stdout: lines(400) });
+  await page.clock.runFor(1_000);
+  await expect(log(page)).not.toContainText('line 399');
+});
+
+test('a long output fills the window before it scrolls, a short one is as high as its lines', async ({ page }) => {
+  const lines = (n: number) => Array.from({ length: n }, (_, i) => `line ${i}\n`).join('');
+  await open(page, [], review('a'), 'dark', '', [approved('a')]);
+  const measure = () => page.evaluate(() => {
+    const body = document.querySelector('.sudo-body')!;
+    const view = document.querySelector('void-log-view')!.getBoundingClientRect();
+    const inner = document.querySelector('void-log-view-body')!;
+    return {
+      height: view.height,
+      free: body.getBoundingClientRect().bottom - parseFloat(getComputedStyle(body).paddingBottom) - view.bottom,
+      logScrolls: inner.scrollHeight > inner.clientHeight,
+      windowScrolls: body.scrollHeight > body.clientHeight,
+    };
+  });
+  const print = async (n: number) => {
+    await go(page, 'a', {}, { stdout: lines(n) });
+    await page.clock.runFor(1_000);
+    await expect(log(page)).toContainText(`line ${n - 1}`);
+  };
+  await print(3);
+  const short = await measure();
+  expect(short.free).toBeGreaterThan(50);
+  expect(short).toMatchObject({ logScrolls: false, windowScrolls: false });
+  await print(300);
+  const long = await measure();
+  expect(Math.abs(long.free)).toBeLessThan(1);
+  expect(long).toMatchObject({ logScrolls: true, windowScrolls: false });
+  // A higher window shows more of it, a very low one scrolls as a whole.
+  await page.setViewportSize({ width: 680, height: 900 });
+  const high = await measure();
+  expect(high.height - long.height).toBeCloseTo(280, 0);
+  expect(Math.abs(high.free)).toBeLessThan(1);
+  await page.setViewportSize({ width: 680, height: 300 });
+  const low = await measure();
+  expect(low.height).toBeGreaterThan(80);
+  expect(low.windowScrolls).toBe(true);
+});
+
+test('the spinner stands still for those who want no motion', async ({ page }) => {
+  await open(page, [], review('a'), 'dark', '', [approved('a')]);
+  await expect(page.locator('.sudo-window void-spinner')).toHaveCount(1);
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await expect(page.locator('.sudo-window void-spinner')).toHaveCount(0);
+  await expect(page.locator('.sudo-window [data-still]')).toBeVisible();
+});
+
 const dir = process.env.SCREENSHOT_DIR;
 if (dir) {
+  const progress: Record<string, { view: unknown; runs: Fake[]; requests?: Fake[]; output?: object }> = {
+    running: { view: review('a'), runs: [approved('a')],
+      output: { stdout: 'resolving dependencies...\nPackages (1)  go-2:1.27.5-1\nTotal Download Size:  41.20 MiB\ngo-2:1.27.5-1-x86_64   18.6 MiB   34%' } },
+    'running-long': { view: review('a'), runs: [approved('a')],
+      output: { stdout: `resolving dependencies...\n${Array.from({ length: 40 }, (_, i) => `(${i + 1}/60) installing package-${i + 1}...\n`).join('')}` } },
+    unknown: { view: review('a'), runs: [ended('a', null, 5_000, { reason: 'the service stopped while the command ran' })],
+      output: { stdout: 'resolving dependencies...\n' } },
+    done: { view: review('a'), runs: [ended('a', 0, 212_000, { result_read: true })],
+      output: { stdout: 'checking package integrity...\nloading package files...\nupgrading go...\nRunning post-transaction hooks...\n' } },
+    failed: { view: review('a'), runs: [ended('a', 1, 48_000, { result_read: true })],
+      output: { stdout: 'resolving dependencies...\n', stderr: 'error: failed retrieving file\n  go-2:1.27.5-1-x86_64.pkg.tar.zst\nerror: failed to commit transaction\n' } },
+    list: { view: { kind: 'list' }, requests: [request('n', { requester: 'hive-lead', created_at: NOW - 2_000 })], runs: [
+      approved('a'),
+      ended('b', 0, 1_260_000, { requester: 'flow-lead', command: 'pacman -S --needed postgresql' }),
+      ended('c', 1, 2_580_000, { requester: 'infrastructure', command: 'systemctl start backup' }),
+    ] },
+  };
+  for (const [name, { view, runs, requests, output }] of Object.entries(progress)) {
+    for (const scheme of ['dark', 'light']) {
+      test(`screenshot progress ${name} ${scheme}`, async ({ page }) => {
+        await open(page, requests ?? [], view, scheme, '', runs.map((r) => (r.id === 'a' ? { ...r, output } : r)));
+        await expect(page.locator('h1')).toBeVisible();
+        if (output) {
+          await page.clock.runFor(600);
+          await expect(log(page)).toContainText('...');
+        }
+        await page.screenshot({ path: `${dir}/progress-${name}-${scheme}.png` });
+      });
+    }
+  }
   const script = `#!/bin/bash\nset -euo pipefail\n\n# Move the logs to the new disk\nsystemctl stop nginx\nrsync -a /var/log/nginx/ /srv/logs/nginx/\nrm -rf /var/log/nginx\nln -s /srv/logs/nginx /var/log/nginx\nsystemctl start nginx\n`;
   const long = `for f in /etc/nginx/sites-enabled/*; do\n  echo "$f"; grep -Hn "listen" "$f" | sed -e "s/:80/:8080/" >> /srv/reports/listening-ports-before-the-change.txt\ndone`;
   const shots: Record<string, [Fake[], unknown]> = {
