@@ -222,6 +222,9 @@ func (s *Service) adminMessage(uid uint32, session uint64, line []byte) (string,
 	}
 	var kind string
 	_ = json.Unmarshal(f.in["type"], &kind)
+	if done, no := s.runMessages(uid, session, kind, line); done {
+		return "", no
+	}
 	switch kind {
 	case "answer":
 		a := &wire.SudoAnswer{}
@@ -272,7 +275,8 @@ func (s *Service) requester(uid uint32, c net.Conn) {
 			return
 		}
 		var reply any
-		if r, err := parseRequest(line); err != nil {
+		r, err := parseRequest(line)
+		if err != nil {
 			reply = refused("", refuse("invalid", "the message can't be read: "+err.Error()))
 		} else {
 			reply = s.requested(uid, r)
@@ -280,6 +284,9 @@ func (s *Service) requester(uid uint32, c net.Conn) {
 		b, err := encode(reply)
 		if err != nil || writeLine(c, b) != nil {
 			return
+		}
+		if status, ok := reply.(statusReply); ok && r.Type == "status" && status.ended() {
+			s.resultRead(uid, r.ID)
 		}
 	}
 }

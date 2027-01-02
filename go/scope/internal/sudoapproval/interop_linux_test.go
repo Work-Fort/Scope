@@ -81,6 +81,24 @@ func TestDesktopWithTheApprover(t *testing.T) {
 	d.must("answer", fmt.Sprintf(`{"id":%q,"approve":false}`, second))
 	ended(second, "denied")
 	until(t, "nothing is open", func() bool { return d.Summary().Open == 0 })
+
+	// Approved in the window, which then shows how it goes on.
+	third := submit("3")
+	until(t, "it is open", func() bool { return d.Summary().Open == 1 })
+	d.must("show", fmt.Sprintf(`{"id":%q}`, third))
+	d.must("answer", fmt.Sprintf(`{"id":%q,"approve":true}`, third))
+	ended(third, "completed")
+	until(t, "the agent has the result", func() bool {
+		state := d.must("state", "").(snapshot)
+		if state.View.id != third || len(state.Runs) != 2 || state.Runs[0].ID != third {
+			return false
+		}
+		r := state.Runs[0]
+		return r.State == "completed" && r.ExitCode != nil && *r.ExitCode == 0 && r.ResultRead && r.EndedAt != nil
+	})
+	if got := d.must("output", fmt.Sprintf(`{"id":%q,"stream":"stdout","offset":0}`, third)).(*outputPart); len(got.Data) != 0 || got.Size != 0 {
+		t.Fatalf("%+v", got)
+	}
 }
 
 // madeUp are accounts by user ID. ann is an admin.
