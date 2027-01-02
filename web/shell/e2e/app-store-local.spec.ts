@@ -8,6 +8,7 @@
  */
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { installHostMock } from './harness';
+import { saveSettings } from './settings';
 
 const FORT = 'local';
 const CATALOG = 'https://docs.workfort.dev/catalog.json';
@@ -103,7 +104,7 @@ interface Fort {
 }
 
 async function stub(page: Page, fort: Fort, theme: 'dark' | 'light') {
-  await page.addInitScript((t) => localStorage.setItem('wf-theme', t), theme);
+  await saveSettings(page, { 'wf-theme': theme });
   await page.addInitScript(installHostMock);
   await page.addInitScript(mockLocalApps);
   await page.routeWebSocket(/\/ws\/shell$/, () => {});

@@ -8,16 +8,17 @@
  */
 import { expect, test, type Page } from '@playwright/test';
 import { CHAT_PATH, ShellHarness, type Mode } from './harness';
+import { saveSettings, savedJson } from './settings';
 
 const alerts = (page: Page) => page.locator('[data-critical-alert]');
 const repeatInput = (page: Page) => page.locator('[data-critical-settings] void-number-input');
 const prefs = (page: Page) =>
-  page.evaluate(() => JSON.parse(localStorage.getItem('wf-notification-prefs') ?? '{}'));
+  savedJson(page, 'wf-notification-prefs');
 const calls = (page: Page, cmd: string) =>
   page.evaluate((c) => (window as any).__host.calls.filter((x: any) => x.cmd === c).map((x: any) => x.args), cmd);
 
 async function openShell(page: Page, mode: Mode, scheme: 'light' | 'dark' = 'dark'): Promise<ShellHarness> {
-  await page.addInitScript((t) => localStorage.setItem('wf-theme', t), scheme);
+  await saveSettings(page, { 'wf-theme': scheme });
   const h = new ShellHarness(page, mode);
   await h.install();
   await page.goto(CHAT_PATH);

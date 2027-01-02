@@ -2,6 +2,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FakeHost } from './host.fixture';
 
+vi.unmock('./shell-storage');
+
 const nativeOpen = XMLHttpRequest.prototype.open;
 // Every launch loads the modules again: the listeners of the ones before must go.
 const listeners: Array<[string, EventListenerOrEventListenerObject]> = [];
@@ -23,7 +25,6 @@ afterEach(() => {
   dropListeners();
   FakeHost.leave();
   XMLHttpRequest.prototype.open = nativeOpen;
-  localStorage.clear();
   delete window.__WORKFORT_HOUR_CYCLE__;
   delete document.documentElement.dataset.hourCycle;
   vi.useRealTimers();
@@ -71,7 +72,6 @@ describe('on a loopback host', () => {
       'wf-clock', 'wf-handedness', 'wf-last-location-v1', 'wf-notification-prefs', 'wf-notification-sounds',
       'wf-notification-sounds-unmuted', 'wf-text-scale', 'wf-theme', 'wf-void-theme', 'workfort:prefs::scope',
     ]));
-    expect(localStorage.length).toBe(0);
 
     await launch({ hourCycle: 'h12' });
     s = await shell();
@@ -93,21 +93,6 @@ describe('on a loopback host', () => {
     expect(window.__WORKFORT_HOUR_CYCLE__).toBe(shown);
     expect(document.documentElement.dataset.hourCycle).toBe(shown);
     await saved('wf-clock', choice === 'system' ? undefined : choice);
-  });
-
-  it('keeps the look for the first paint of the next load in this window', async () => {
-    sessionStorage.clear();
-    const storage = await launch();
-    storage.setItem('wf-theme', 'light');
-    storage.setItem('wf-void-theme', '{"theme":"paper"}');
-    storage.setItem('wf-clock', 'h23');
-    expect({ ...sessionStorage }).toEqual({ 'wf-theme': 'light', 'wf-void-theme': '{"theme":"paper"}' });
-    storage.removeItem('wf-void-theme');
-    expect({ ...sessionStorage }).toEqual({ 'wf-theme': 'light' });
-    await saved('wf-theme', 'light');
-    sessionStorage.clear();
-    await launch();
-    expect(sessionStorage.getItem('wf-theme')).toBe('light');
   });
 
   it('sends changes in order, one request at a time, and removals', async () => {
@@ -172,28 +157,121 @@ describe('on a loopback host', () => {
   });
 });
 
-describe('elsewhere', () => {
-  it('uses localStorage in the browser', async () => {
+/** scope-server as the page sees it: the settings of whoever is signed in. */
+class FakeServer {
+  readonly users = new Map<string, Map<string, string>>();
+  user: string | null = 'alice';
+  down = false;
+  readonly patches: Array<Record<string, string | null>> = [];
+  readonly fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    expect(String(input)).toBe('/api/shell-preferences');
+    if (this.down) return new Response('', { status: 503 });
+    if (!this.user) return new Response('', { status: 401 });
+    const mine = this.of(this.user);
+    if (init?.method !== 'PATCH') return Response.json({ preferences: Object.fromEntries(mine) });
+    const { changes } = JSON.parse(String(init.body)) as { changes: Record<string, string | null> };
+    this.patches.push(changes);
+    for (const [k, v] of Object.entries(changes)) {
+      if (v === null) mine.delete(k);
+      else mine.set(k, v);
+    }
+    return new Response('');
+  });
+  of(user: string): Map<string, string> {
+    let mine = this.users.get(user);
+    if (!mine) this.users.set(user, (mine = new Map()));
+    return mine;
+  }
+}
+
+describe('in a browser', () => {
+  let server: FakeServer;
+  const open = async () => {
+    dropListeners();
     vi.resetModules();
-    localStorage.setItem('wf-theme', 'light');
-    const { loadShellStorage, shellStorage } = await import('./shell-storage');
-    await loadShellStorage();
-    expect(shellStorage.getItem('wf-theme')).toBe('light');
-    shellStorage.setItem('wf-clock', 'h12');
-    shellStorage.removeItem('wf-theme');
-    expect([localStorage.getItem('wf-clock'), localStorage.getItem('wf-theme')]).toEqual(['h12', null]);
+    const storage = await import('./shell-storage');
+    const load = vi.fn<() => void>();
+    storage.again.load = load;
+    await storage.loadShellStorage();
+    return { ...storage, load };
+  };
+  beforeEach(() => {
+    server = new FakeServer();
+    vi.stubGlobal('fetch', server.fetch);
   });
 
-  it('starts with defaults where localStorage is null, as in the Android window of sudo requests', async () => {
-    vi.resetModules();
-    vi.stubGlobal('localStorage', null);
-    try {
-      const { applyTheme, theme } = await import('../stores/theme');
-      expect(theme()).toBe('dark');
-      applyTheme('light');
-      expect(theme()).toBe('light');
-    } finally {
-      vi.unstubAllGlobals();
-    }
+  it('keeps the settings of the signed-in user at the server, for every browser', async () => {
+    server.of('alice').set('wf-theme', 'light');
+    let page = await open();
+    expect(page.shellStorage.getItem('wf-theme')).toBe('light');
+    page.shellStorage.setItem('wf-clock', 'h12');
+    page.shellStorage.removeItem('wf-theme');
+    await vi.waitFor(() => expect([...server.of('alice')]).toEqual([['wf-clock', 'h12']]));
+    page = await open();
+    expect([page.shellStorage.getItem('wf-clock'), page.shellStorage.getItem('wf-theme')]).toEqual(['h12', null]);
+    expect(page.shellStorage.keys('wf-')).toEqual(['wf-clock']);
   });
+
+  it('tries again when the server is down, and sends what is left when the page goes away', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    server.down = true;
+    const { shellStorage } = await open();
+    expect(error).toHaveBeenCalledWith('Your settings could not be loaded');
+    shellStorage.setItem('a', '1');
+    await new Promise((r) => setTimeout(r, 10));
+    server.down = false;
+    window.dispatchEvent(new Event('pagehide'));
+    await vi.waitFor(() => expect([...server.of('alice')]).toEqual([['a', '1']]));
+  });
+
+  it('sends nothing before the sign-in, and then starts again with what the user has', async () => {
+    server.user = null;
+    server.of('alice').set('wf-theme', 'light');
+    const { shellStorage, shellStorageSignedIn, load } = await open();
+    shellStorage.setItem('wf-clock', 'h23');
+    expect(server.fetch).toHaveBeenCalledTimes(1);
+    server.user = 'alice';
+    expect(await shellStorageSignedIn(true)).toBe(false);
+    expect(load).toHaveBeenCalledTimes(1);
+    window.dispatchEvent(new Event('pagehide'));
+    expect(server.patches).toEqual([]);
+  });
+
+  it('goes on without a new page for a user who has no settings yet', async () => {
+    server.user = null;
+    const { shellStorage, shellStorageSignedIn, load } = await open();
+    shellStorage.setItem('wf-clock', 'h23');
+    server.user = 'bob';
+    expect(await shellStorageSignedIn(true)).toBe(true);
+    await vi.waitFor(() => expect([...server.of('bob')]).toEqual([['wf-clock', 'h23']]));
+    const asked = server.fetch.mock.calls.length;
+    expect(await shellStorageSignedIn()).toBe(true); // each time the session is checked
+    expect(server.fetch).toHaveBeenCalledTimes(asked);
+    expect(load).not.toHaveBeenCalled();
+  });
+
+  it('gives the next user nothing of the one before', async () => {
+    const { shellStorage, shellStorageSignedIn, load } = await open();
+    server.user = null;
+    shellStorage.setItem('wf-clock', 'h23');
+    await vi.waitFor(() => expect(server.fetch).toHaveBeenCalledTimes(2));
+    await new Promise((r) => setTimeout(r, 0));
+    shellStorage.setItem('mine', 'x');
+    server.user = 'bob';
+    expect(await shellStorageSignedIn(true)).toBe(false);
+    expect(load).toHaveBeenCalledTimes(1);
+    window.dispatchEvent(new Event('pagehide'));
+    expect(server.patches).toEqual([]);
+  });
+});
+
+it('keeps settings as long as the page in a window without any, such as that of sudo requests', async () => {
+  vi.resetModules();
+  const fetch = vi.fn();
+  vi.stubGlobal('fetch', fetch);
+  const { applyTheme, theme } = await import('../stores/theme');
+  expect(theme()).toBe('dark');
+  applyTheme('light');
+  expect(theme()).toBe('light');
+  expect(fetch).not.toHaveBeenCalled();
 });

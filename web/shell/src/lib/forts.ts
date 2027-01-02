@@ -52,18 +52,30 @@ export function routeInFort(route: string, fort: string): string {
 
 // ---- Opening a fort ----
 
-const CARRIED_ROUTE_KEY = 'wf-open-in-fort';
+/** The query parameter that carries a route into the new document. */
+const CARRIED_ROUTE_PARAM = 'open';
+
+/** Reads the route that {@link openFort} left for this document, and takes it out of the address. */
+function readCarriedRoute(): string {
+  if (typeof window === 'undefined') return '';
+  const url = new URL(window.location.href);
+  const fort = /^\/forts\/([^/]+)\/?$/.exec(url.pathname)?.[1];
+  const route = url.searchParams.get(CARRIED_ROUTE_PARAM);
+  if (!fort || route === null) return '';
+  url.searchParams.delete(CARRIED_ROUTE_PARAM);
+  window.history.replaceState(window.history.state, '', url.pathname + url.search + url.hash);
+  // Only in the fort that it is for.
+  return fortInRoute(route) === fort ? route : '';
+}
+
+// Read when the page loads, before the router knows the address.
+let carried = readCarriedRoute();
 
 /** Takes the route that {@link openFort} left for this document, once. */
 export function takeCarriedRoute(): string {
-  try {
-    const route = sessionStorage.getItem(CARRIED_ROUTE_KEY) ?? '';
-    sessionStorage.removeItem(CARRIED_ROUTE_KEY);
-    // Only in the fort that it is for.
-    return route && fortInRoute(route) === fortInRoute(window.location.pathname) ? route : '';
-  } catch {
-    return '';
-  }
+  const route = carried;
+  carried = '';
+  return route;
 }
 
 /** The one place that leaves the document; tests replace it. */
@@ -74,13 +86,8 @@ export const leave = { to: (href: string): void => window.location.assign(href) 
  * that is down opens as well.
  */
 export function openFort(fort: string, route?: string): void {
-  try {
-    if (route) sessionStorage.setItem(CARRIED_ROUTE_KEY, routeInFort(route, fort));
-    else sessionStorage.removeItem(CARRIED_ROUTE_KEY);
-  } catch {
-    // Then it opens where the user left it.
-  }
-  leave.to(`/forts/${fort}`);
+  const carry = route ? `?${new URLSearchParams({ [CARRIED_ROUTE_PARAM]: routeInFort(route, fort) })}` : '';
+  leave.to(`/forts/${fort}${carry}`);
 }
 
 /** A change of forts that waits for the user, as unsent text would be lost. */

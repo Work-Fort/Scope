@@ -73,7 +73,7 @@ func launchWith(t *testing.T, db string, change func(*Options)) *app {
 	a.Host, a.boot = h, h.Bootstrap()
 	t.Cleanup(func() { h.Close() })
 	status, header, body := a.send("GET", "/", "", http.Header{loopback.BootHeader: {a.boot.Boot}, "Sec-Fetch-Site": {"none"}, "Sec-Fetch-Dest": {"document"}})
-	if status != 200 || body != "shell" {
+	if status != 200 || body != "shell" && !strings.Contains(body, `data-theme="light"`) {
 		t.Fatalf("the page: %d %q", status, body)
 	}
 	a.cookie, _, _ = strings.Cut(header.Get("Set-Cookie"), ";")
@@ -414,7 +414,7 @@ func TestShellPreferences(t *testing.T) {
 	want(map[string]any{})
 	set(200, `{"wf-theme":"light","wf-clock":"h23","wf-handedness":"left"}`)
 	set(200, `{"wf-clock":"h12","wf-handedness":null}`)
-	set(422, `{"wf-theme":"dark","big":"`+strings.Repeat("x", maxPreferenceValue+1)+`"}`)
+	set(422, `{"wf-theme":"dark","big":"`+strings.Repeat("x", 256<<10+1)+`"}`)
 	set(422, `{"":"x"}`)
 	set(422, `{"wf-theme":1}`)
 
@@ -425,6 +425,19 @@ func TestShellPreferences(t *testing.T) {
 		t.Fatal("the same origin again")
 	}
 	want(map[string]any{"wf-theme": "light", "wf-clock": "h12"})
+
+	// The first page of a launch and every later one come in the saved look.
+	a.Close()
+	a = launchWith(t, db, func(o *Options) {
+		o.Web = fstest.MapFS{"index.html": {Data: []byte(`<html data-theme="dark" data-void-theme="aurora">`)}}
+	})
+	const look = `<html data-theme="light" data-void-theme="paper">`
+	set(200, `{"wf-void-theme":"{\"theme\":\"paper\"}"}`)
+	for _, path := range []string{"/", "/forts/default/chat"} {
+		if got := a.want(200, path); got != look {
+			t.Errorf("%s: %s", path, got)
+		}
+	}
 
 	h := a.header()
 	h.Del(loopback.TokenHeader)

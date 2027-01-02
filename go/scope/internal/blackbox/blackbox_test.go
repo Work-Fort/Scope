@@ -515,7 +515,7 @@ func (i *instance) open(path string, h http.Header) int {
 }
 
 var userRoutes = [][2]string{{"GET", "/api/notifications"}, {"POST", "/api/notifications/read"}, {"POST", "/api/notifications/1/read"},
-	{"GET", "/api/preferences/sharkfin"}, {"PUT", "/api/preferences/sharkfin"}}
+	{"GET", "/api/preferences/sharkfin"}, {"PUT", "/api/preferences/sharkfin"}, {"GET", "/api/shell-preferences"}, {"PATCH", "/api/shell-preferences"}}
 
 func TestStrangersAndOtherOrigins(t *testing.T) {
 	t.Parallel()
@@ -673,6 +673,7 @@ func TestDatabaseAcrossRestarts(t *testing.T) {
 	f.Notify(`{"title":"Two","id":"8","sent_at":"2026-01-02T03:04:06Z"}`)
 	i.eventually("both", func() bool { return object(t, i.page("GET", "/api/notifications", "", good).body)["unread"] == 2.0 })
 	same(t, i.page("PUT", "/api/preferences/sharkfin", `{"level":"passive_only"}`, good).status, 200, "set the level")
+	same(t, i.page("PATCH", "/api/shell-preferences", `{"changes":{"wf-theme":"light"}}`, good).status, 200, "set the colour scheme")
 	same(t, i.page("POST", "/api/notifications/2/read", "", good).status, 200, "read 2")
 	bell, pref, forts := i.page("GET", "/api/notifications", "", good).body, i.page("GET", "/api/preferences/sharkfin", "", good).body, i.do("GET", "/api/forts", "").body
 	i.down()
@@ -690,6 +691,7 @@ func TestDatabaseAcrossRestarts(t *testing.T) {
 	i.up()
 	same(t, object(t, i.page("GET", "/api/notifications", "", good).body), object(t, bell), "the bell")
 	same(t, i.page("GET", "/api/preferences/sharkfin", "", good).body, pref, "preference")
+	same(t, i.page("GET", "/api/shell-preferences", "", good).body, `{"preferences":{"wf-theme":"light"}}`, "the shell's settings")
 	same(t, i.do("GET", "/api/forts", "").body, forts, "forts")
 	same(t, i.page("POST", "/api/notifications/1/read", "", good).status, 200, "read 1")
 	i.down()

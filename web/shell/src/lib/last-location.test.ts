@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { savedSettings } from './saved-settings.fixture';
 
 const invoke = vi.fn();
 
@@ -20,7 +21,7 @@ import { enterNative, leaveNative } from './native.fixture';
 vi.mock('./host', async (original) => (await import('./native.fixture')).hostWithNative(original));
 
 beforeEach(() => {
-  window.localStorage.clear();
+  savedSettings.clear();
   resetLastLocationForTests();
   invoke.mockReset();
 });
@@ -74,10 +75,10 @@ describe('parseLastLocation', () => {
 });
 
 describe('recordLocation', () => {
-  it('stores per-fort shallow locations in localStorage', () => {
+  it('stores per-fort shallow locations in the settings', () => {
     expect(recordLocation('/forts/home/chat', '?channel=ops&seq=1')).toBe(true);
     expect(recordLocation('/forts/work/hive')).toBe(true);
-    const stored = JSON.parse(window.localStorage.getItem(LAST_LOCATION_STORAGE_KEY)!);
+    const stored = JSON.parse(savedSettings.getItem(LAST_LOCATION_STORAGE_KEY)!);
     expect(stored).toMatchObject({ version: 1, lastFort: 'work', perFort: { home: '/chat?channel=ops', work: '/hive' } });
     expect(savedSubRoute('home')).toBe('/chat?channel=ops');
   });
@@ -115,8 +116,8 @@ describe('clearFortLocation', () => {
 });
 
 describe('hydrateLastLocation', () => {
-  it('uses localStorage on the web', async () => {
-    window.localStorage.setItem(
+  it('uses the settings on the web', async () => {
+    savedSettings.setItem(
       LAST_LOCATION_STORAGE_KEY,
       JSON.stringify({ version: 1, lastFort: 'home', perFort: { home: '/hive' } }),
     );
@@ -125,9 +126,9 @@ describe('hydrateLastLocation', () => {
     expect(savedSubRoute('home')).toBe('/hive');
   });
 
-  it('prefers the newer of the file and localStorage in the desktop app', async () => {
+  it('prefers the newer of the file and the settings in the desktop app', async () => {
     enterNative(invoke);
-    window.localStorage.setItem(
+    savedSettings.setItem(
       LAST_LOCATION_STORAGE_KEY,
       JSON.stringify({ version: 1, lastFort: 'home', perFort: { home: '/hive' }, updatedAt: 1 }),
     );
@@ -137,7 +138,7 @@ describe('hydrateLastLocation', () => {
     expect(savedSubRoute('home')).toBe('/chat?channel=ops');
   });
 
-  it('survives a lost localStorage write (crash) through the file', async () => {
+  it('survives a lost write of the settings (crash) through the file', async () => {
     enterNative(invoke);
     invoke.mockResolvedValue({ version: 1, lastFort: 'home', perFort: { home: '/nexus#/vms' }, updatedAt: 5 });
     await hydrateLastLocation();
@@ -145,9 +146,9 @@ describe('hydrateLastLocation', () => {
     expect(savedSubRoute('home')).toBe('/nexus#/vms');
   });
 
-  it('falls back to localStorage when the file read hangs', async () => {
+  it('falls back to the settings when the file read hangs', async () => {
     enterNative(invoke);
-    window.localStorage.setItem(
+    savedSettings.setItem(
       LAST_LOCATION_STORAGE_KEY,
       JSON.stringify({ version: 1, lastFort: 'home', perFort: { home: '/hive' } }),
     );

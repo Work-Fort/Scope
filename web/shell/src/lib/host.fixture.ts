@@ -2,7 +2,7 @@
 import { vi } from 'vitest';
 import type { WorkFortHost, WorkFortHostBoot } from './host';
 
-/** The Go host as the page sees it: its settings outlive a launch, the page's storage doesn't. */
+/** The Go host as the page sees it: its settings outlive a launch. */
 export class FakeHost {
   readonly settings = new Map<string, string>();
   readonly requests: Array<{ url: string; method: string; headers: Headers; body: unknown }> = [];
@@ -36,10 +36,8 @@ export class FakeHost {
     return Response.json(null);
   });
 
-  /** A new launch: new origin, so empty storage, and fresh modules. */
+  /** A new launch: fresh modules. */
   launch(boot: Partial<WorkFortHostBoot> = {}): void {
-    localStorage.clear();
-    sessionStorage.clear();
     vi.resetModules();
     const { sockets } = this;
     vi.stubGlobal('fetch', this.fetch);

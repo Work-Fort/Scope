@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { savedSettings } from './saved-settings.fixture';
 import { enterNative, leaveNative } from './native.fixture';
 
 vi.mock('./host', async (original) => (await import('./native.fixture')).hostWithNative(original));
@@ -37,7 +38,7 @@ function nativeChange(hourCycle: 'h12' | 'h23') {
 
 beforeEach(() => {
   seen = [];
-  localStorage.clear();
+  savedSettings.clear();
   const add = window.addEventListener.bind(window);
   vi.spyOn(window, 'addEventListener').mockImplementation(
     (type: string, fn: EventListenerOrEventListenerObject, opts?: boolean | AddEventListenerOptions) => {
@@ -81,7 +82,7 @@ describe('system hour cycle', () => {
 
 describe('clock override', () => {
   it('wins over the system value', async () => {
-    localStorage.setItem('wf-clock', 'h23');
+    savedSettings.setItem('wf-clock', 'h23');
     systemClock('h12');
     const hc = await load();
     hc.installHourCycle();
@@ -103,10 +104,10 @@ describe('clock override', () => {
     expect(seen).toEqual([]);
     hc.setClockPreference('h12');
     expect(published()).toEqual(['h12', 'h12']);
-    expect(localStorage.getItem('wf-clock')).toBe('h12');
+    expect(savedSettings.getItem('wf-clock')).toBe('h12');
     hc.setClockPreference('system');
     expect(published()).toEqual(['h23', 'h23']);
-    expect(localStorage.getItem('wf-clock')).toBeNull();
+    expect(savedSettings.getItem('wf-clock')).toBeNull();
     expect(seen).toEqual([
       { hourCycle: 'h12', is24Hour: false },
       { hourCycle: 'h23', is24Hour: true },
@@ -114,7 +115,7 @@ describe('clock override', () => {
   });
 
   it('ignores an invalid stored value', async () => {
-    localStorage.setItem('wf-clock', '24');
+    savedSettings.setItem('wf-clock', '24');
     const hc = await load();
     expect(hc.clockPreference()).toBe('system');
   });
@@ -133,7 +134,7 @@ describe('native (Android) change events', () => {
   });
 
   it('are hidden from remotes while an override is set', async () => {
-    localStorage.setItem('wf-clock', 'h12');
+    savedSettings.setItem('wf-clock', 'h12');
     systemClock('h12');
     const hc = await load();
     hc.installHourCycle();

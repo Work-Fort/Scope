@@ -12,6 +12,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { CHAT_PATH, ShellHarness } from './harness';
 import { stackUpdates, upToDate } from '../src/lib/local-stack.fixture';
+import { saveSettings, savedSettings } from './settings';
 
 const STALE = stackUpdates();
 const CURRENT = upToDate();
@@ -49,7 +50,7 @@ function mockStackUpdates(data: { stale: unknown; current: unknown; workers: unk
 const card = (page: Page) => page.locator('.shell-banners void-toast', { hasText: 'Local WorkFort' });
 
 async function openShell(page: Page, scheme: 'light' | 'dark' = 'dark', setup?: () => Promise<void>): Promise<ShellHarness> {
-  await page.addInitScript((t) => localStorage.setItem('wf-theme', t), scheme);
+  await saveSettings(page, { 'wf-theme': scheme });
   await page.clock.install();
   const h = new ShellHarness(page, 'desktop');
   await h.install();
@@ -122,7 +123,7 @@ test('closing the card keeps it away for that set of updates', async ({ page }) 
   await expect(card(page)).toBeVisible();
   await card(page).getByRole('button', { name: 'Dismiss' }).click();
   await expect(card(page)).toHaveCount(0);
-  expect(await page.evaluate(() => localStorage.getItem('wf-local-stack-update-dismissed'))).toBe('f00d');
+  expect(savedSettings(page).get('wf-local-stack-update-dismissed')).toBe('f00d');
 });
 
 for (const scheme of ['light', 'dark'] as const) {

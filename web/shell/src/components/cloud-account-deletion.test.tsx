@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { savedSettings } from '../lib/saved-settings.fixture';
 import { flush, type Component } from 'solid-js';
 import { render } from '@solidjs/web';
 import App from '../app';
@@ -76,7 +77,7 @@ describe('Delete WorkFort Cloud account', () => {
     dispose?.();
     dispose = undefined;
     document.body.innerHTML = '';
-    window.localStorage.clear();
+    savedSettings.clear();
     resetLastLocationForTests();
     resetFortsForTests();
     leaveNative();

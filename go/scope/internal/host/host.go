@@ -75,13 +75,6 @@ type Host struct {
 var commands = []string{"get_oidc_session", "start_fort_login", "complete_oidc_callback", "check_oidc_session",
 	"oidc_logout", "cancel_oidc_loopback", "open_external_url", "get_shell_preferences", "set_shell_preferences"}
 
-// Limits of one shell preference, in bytes. The shell keeps its values under a
-// third of the second.
-const (
-	maxPreferenceKey   = 512
-	maxPreferenceValue = 256 << 10
-)
-
 func Start(ctx context.Context, o Options) (*Host, error) {
 	db := o.Store
 	var err error
@@ -289,10 +282,8 @@ func (h *Host) invoke(ctx context.Context, command string, raw json.RawMessage) 
 		p, err := h.db.ShellPreferences(ctx)
 		return map[string]any{"preferences": p}, err
 	case "set_shell_preferences":
-		for k, v := range a.Changes {
-			if k == "" || len(k) > maxPreferenceKey || v != nil && len(*v) > maxPreferenceValue {
-				return nil, errors.New("this setting is too large")
-			}
+		if err := domain.CheckShellPreferences(a.Changes); err != nil {
+			return nil, err
 		}
 		return nil, h.db.UpdateShellPreferences(ctx, a.Changes)
 	case "open_external_url":

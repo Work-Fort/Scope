@@ -7,6 +7,7 @@
  */
 import { expect, test, type Page } from '@playwright/test';
 import { CHAT_PATH, FORT, ShellHarness } from './harness';
+import { saveSettings } from './settings';
 
 const SHOTS = process.env.PANEL_SHOTS;
 const app = (name: string, label: string, icon: string, extra = {}) =>
@@ -56,7 +57,7 @@ async function shoot(page: Page, name: string): Promise<void> {
 }
 
 async function start(page: Page, theme: string, critical = false): Promise<void> {
-  await page.addInitScript((t) => localStorage.setItem('wf-theme', t), theme);
+  await saveSettings(page, { 'wf-theme': theme });
   const h = new FullFort(page, 'web');
   h.fort = { name: FORT, label: 'Home', local: false };
   h.otherForts = [

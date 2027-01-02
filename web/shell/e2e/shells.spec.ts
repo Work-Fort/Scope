@@ -12,6 +12,7 @@ import type { AddressInfo } from 'node:net';
 import { extname, join } from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
 import { CHAT_PATH, installHostMock, ShellHarness } from './harness';
+import { saveSettings } from './settings';
 
 const POLICY = /const approvalCSP = ([^\n]*\n[^\n]*\n[^\n]*)/
   .exec(readFileSync(join(import.meta.dirname, '../../../go/scope/internal/loopback/loopback.go'), 'utf8'))![1]
@@ -106,7 +107,7 @@ const calls = (page: Page, of: RegExp): Promise<object[]> =>
 
 async function open(page: Page, s: Status, scheme: 'light' | 'dark' = 'dark'): Promise<void> {
   await page.emulateMedia({ reducedMotion: 'reduce' });
-  await page.addInitScript((t) => localStorage.setItem('wf-theme', t), scheme);
+  await saveSettings(page, { 'wf-theme': scheme });
   const h = new ShellHarness(page, 'desktop');
   await h.install();
   await page.route((url) => /\/me\/devices\/[^/]+\/[^/]+\/grants$/.test(url.pathname), (route) => {

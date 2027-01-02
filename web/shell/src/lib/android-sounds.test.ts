@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { savedSettings } from './saved-settings.fixture';
 import { installAndroidSoundModeSync, soundSource, syncAndroidNotificationSounds } from './android-sounds';
 import { clearSoundCache, registerSoundSources, setAppSoundMode, type SoundService } from './notification-sounds';
 import { makeWav } from './wav.fixture';
@@ -19,7 +20,7 @@ describe('syncAndroidNotificationSounds', () => {
       { name: 'alpha', label: 'Alpha', ui_hash: 'h1', notification_sounds: { default: '/ui/d.wav', urgent: '/ui/u.wav' } },
       { name: 'beta', label: 'Beta' },
     ];
-    localStorage.clear();
+    savedSettings.clear();
     setAppSoundMode('alpha', 'app');
     setAppSoundMode('beta', 'app');
     clearSoundCache();

@@ -362,6 +362,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			s.markRead(w, r)
 		}
 		return
+	case "/api/shell-preferences":
+		if allow(w, r, "GET", "PATCH") {
+			s.shellPreferences(w, r)
+		}
+		return
 	}
 	if p == callbackPath && s.Browser != nil {
 		s.signInCallback(w, r)
@@ -430,31 +435,18 @@ func (s *Server) web(w http.ResponseWriter, r *http.Request) {
 		s.framePolicy(w, r)
 	}
 	if name == "" || name == "index.html" {
-		// ServeFileFS redirects /index.html to ./
-		r = r.Clone(r.Context())
-		r.URL.Path = "/"
-		http.ServeFileFS(w, r, s.Web, "index.html")
+		s.index(w, r, http.StatusOK)
 		return
 	}
 	if info, err := fs.Stat(s.Web, name); err == nil && !info.IsDir() {
 		http.ServeFileFS(w, r, s.Web, name)
 		return
 	}
-	index, err := fs.ReadFile(s.Web, "index.html")
-	if err != nil {
-		http.NotFound(w, r)
-		return
-	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("Content-Length", strconv.Itoa(len(index)))
+	status := http.StatusNotFound
 	if s.App {
-		w.WriteHeader(http.StatusOK)
-	} else {
-		w.WriteHeader(http.StatusNotFound)
+		status = http.StatusOK
 	}
-	if r.Method != http.MethodHead {
-		w.Write(index)
-	}
+	s.index(w, r, status)
 }
 
 // writeSession: a session that can't be checked is none.

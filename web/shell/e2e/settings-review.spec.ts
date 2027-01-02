@@ -10,6 +10,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { CHAT_PATH, FORT, ShellHarness } from './harness';
 import { stackUpdates } from '../src/lib/local-stack.fixture';
+import { saveSettings } from './settings';
 
 const SHOTS = process.env.SETTINGS_REVIEW_SHOTS;
 const TABS = ['general', 'sharing', 'forts', 'notifications', 'theme', 'access', 'local', 'about'];
@@ -76,7 +77,7 @@ const dialog = (page: Page) => page.locator('void-dialog.settings');
 
 async function openSettings(page: Page, scheme: 'dark' | 'light', down = ''): Promise<void> {
   await page.emulateMedia({ reducedMotion: 'reduce' });
-  await page.addInitScript((theme) => localStorage.setItem('wf-theme', theme), scheme);
+  await saveSettings(page, { 'wf-theme': scheme });
   const h = new ShellHarness(page, 'desktop');
   h.fort = { name: FORT, label: 'Home', local: false, pylon: 'https://home.example', signed_in: true };
   h.otherForts = OTHERS;

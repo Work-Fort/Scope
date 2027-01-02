@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { savedSettings } from '../lib/saved-settings.fixture';
 import { flush } from 'solid-js';
 import { render } from '@solidjs/web';
 import { crowdedLines, plainWordButtons } from '../lib/settings-rules.fixture';
@@ -49,7 +50,7 @@ describe('NotificationSoundSettings', () => {
   let dispose: (() => void) | undefined;
 
   beforeEach(() => {
-    localStorage.clear();
+    savedSettings.clear();
     setAppSoundMode('alpha', 'app');
     setAppSoundMode('gamma', 'app');
     clearSoundCache();
@@ -105,7 +106,7 @@ describe('NotificationSoundSettings', () => {
     alpha.dispatchEvent(new CustomEvent('void-change', { bubbles: true, detail: { value: 'muted' } }));
     flush();
     expect(appSoundMode('alpha')).toBe('muted');
-    expect(JSON.parse(localStorage.getItem('wf-notification-sounds')!)).toEqual({ alpha: 'muted' });
+    expect(JSON.parse(savedSettings.getItem('wf-notification-sounds')!)).toEqual({ alpha: 'muted' });
     expect(previewButton('Alpha').disabled).toBe(true);
   });
 

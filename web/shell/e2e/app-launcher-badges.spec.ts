@@ -10,6 +10,7 @@
  */
 import { expect, test, type Page } from '@playwright/test';
 import { CHAT_PATH, ShellHarness } from './harness';
+import { saveSettings } from './settings';
 
 const SERVICES = [
   { name: 'chat', label: 'Chat', route: '/chat', connected: true, ui: true, version: '1.0.0', display: 'nav' },
@@ -23,7 +24,7 @@ const flowTile = (page: Page) => page.locator('.app-launcher__tile[data-service=
 
 for (const scheme of ['light', 'dark'] as const) {
   test(`web: launcher shows Flow's open actions (${scheme})`, async ({ page }) => {
-    await page.addInitScript((t) => localStorage.setItem('wf-theme', t), scheme);
+    await saveSettings(page, { 'wf-theme': scheme });
     const h = new ShellHarness(page, 'web');
     await h.install();
     h.serviceEntries = () => SERVICES;

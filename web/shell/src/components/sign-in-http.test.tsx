@@ -4,6 +4,7 @@
  * decides; it never blocks them, and an app never goes over HTTP unasked.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { savedSettings } from '../lib/saved-settings.fixture';
 import { render } from '@solidjs/web';
 import SignInForm from './sign-in-form';
 import { leave, loadForts } from '../lib/forts';
@@ -48,8 +49,7 @@ afterEach(() => {
   unmount();
   leaveNative();
   jsdom.reconfigure({ url: PAGE });
-  window.localStorage.clear();
-  window.sessionStorage.clear();
+  savedSettings.clear();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });

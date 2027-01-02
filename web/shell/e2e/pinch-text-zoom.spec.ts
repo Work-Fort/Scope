@@ -6,6 +6,7 @@
  */
 import { devices, expect, test, type Page } from '@playwright/test';
 import { CHAT_PATH, ShellHarness } from './harness';
+import { savedSettings } from './settings';
 
 test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: false });
 test.skip(({ browserName }) => browserName !== 'chromium', 'touches go through CDP, which only Chromium has');
@@ -42,7 +43,7 @@ async function pinch(page: Page, first: typeof LEFT, second: typeof LEFT, spread
   await send('touchEnd', []);
 }
 
-const savedScale = (page: Page) => page.evaluate(() => localStorage.getItem('wf-text-scale'));
+const savedScale = (page: Page) => savedSettings(page).get('wf-text-scale') ?? null;
 
 for (const { action, steps } of [
   { action: 'auto', steps: true },

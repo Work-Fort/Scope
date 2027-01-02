@@ -10,6 +10,7 @@
 import { readFileSync } from 'node:fs';
 import { expect, test, type Page } from '@playwright/test';
 import { CHAT_PATH, FORT, ShellHarness } from './harness';
+import { savedJson } from './settings';
 
 const CHIME = readFileSync(new URL('./fixtures/chime.wav', import.meta.url));
 
@@ -82,11 +83,11 @@ test('Settings → Notifications sets a per-app sound and live notifications use
 
   await chat.locator('void-segmented-control-item[value="muted"]').click();
   await expect
-    .poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('wf-notification-sounds') ?? '{}')))
+    .poll(() => savedJson(page, 'wf-notification-sounds'))
     .toEqual({ chat: 'muted' });
   await chat.locator('void-segmented-control-item[value="app"]').click();
   await expect
-    .poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('wf-notification-sounds') ?? '{}')))
+    .poll(() => savedJson(page, 'wf-notification-sounds'))
     .toEqual({});
 });
 

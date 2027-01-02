@@ -18,6 +18,7 @@ import { addBanner, removeBanner } from './stores/banners';
 import { UNENCRYPTED_TEXT, UNENCRYPTED_TITLE, fortUnencrypted } from './lib/unencrypted-fort';
 import { consumePendingRoute, peekPendingRoute } from './lib/mobile';
 import { savedSubRoute, setLocationPersistenceEnabled } from './lib/last-location';
+import { shellStorageSignedIn } from './lib/shell-storage';
 import { listenOpenRoute, navigateDeepLink } from './lib/deep-link';
 import './stores/theme';
 import ShellLayout from './components/shell-layout';
@@ -52,6 +53,9 @@ const FortShellContext = createContext<{
 const App: Component = () => {
   const Router = createRouter({
     explicitLinks: true,
+    // The router would keep scroll positions in the browser's storage. Without it, the browser
+    // restores the scroll position of the page by itself.
+    scrollRestoration: false,
     routes: [
       { path: '/', component: FortPicker },
       {
@@ -176,7 +180,10 @@ const FortShell: Component<{ children?: JSX.Element }> = (props) => {
           <Show when={!isSetupMode()} fallback={
             <>
               <FortBar fort={params.fort} onRetry={() => void pollFort(params.fort)} />
-              <SetupForm fort={params.fort} onComplete={() => {
+              <SetupForm fort={params.fort} onComplete={async () => {
+                // Not as another user's sign-in: the fort's first user has no settings yet, and a
+                // new page would leave out the questions that come next.
+                if (!(await shellStorageSignedIn())) return;
                 if (showsFortNotices()) setJustSetUp(params.fort);
                 clearSetupMode(); clearAuthRequired(); void pollFort(params.fort);
               }} />
@@ -186,7 +193,10 @@ const FortShell: Component<{ children?: JSX.Element }> = (props) => {
               <Show when={!isAuthRequired()} fallback={
                 <>
                   <FortBar fort={params.fort} onRetry={() => void pollFort(params.fort)} />
-                  <SignInForm fort={params.fort} onComplete={() => { clearAuthRequired(); void pollFort(params.fort); }} />
+                  <SignInForm fort={params.fort} onComplete={async () => {
+                    if (!(await shellStorageSignedIn(true))) return;
+                    clearAuthRequired(); void pollFort(params.fort);
+                  }} />
                 </>
               }>
                 <ShellLayout sidebar={sidebarMount()}>{props.children}</ShellLayout>

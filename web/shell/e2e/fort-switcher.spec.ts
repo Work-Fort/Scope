@@ -2,6 +2,7 @@
 /** Several forts in the apps: the list in the 9-dot menu, Settings > Forts, and pages in front of a fort. */
 import { expect, test, type Page } from '@playwright/test';
 import { CHAT_PATH, FORT, ShellHarness } from './harness';
+import { saveSettings } from './settings';
 
 const OTHERS = [
   { name: 'acme', label: 'Acme', local: false, pylon: 'https://acme.example', signed_in: true, direct: true },
@@ -211,7 +212,7 @@ for (const theme of ['dark', 'light'] as const) {
         await page.screenshot({ path: info.outputPath(`${view}-${size}-${theme}.png`), animations: 'disabled' });
       };
       await page.setViewportSize(viewport);
-      await page.addInitScript((t) => localStorage.setItem('wf-theme', t), theme);
+      await saveSettings(page, { 'wf-theme': theme });
       const shell = await start(page);
       await page.goto(CHAT_PATH);
       await shell.waitForShell();

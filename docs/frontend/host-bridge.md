@@ -165,15 +165,23 @@ if (!event.defaultPrevented) showNote(); // a browser, a phone, or another compu
 
 ## Settings
 
-A loopback host has a new origin at every launch, so `localStorage` starts empty each time. The shell therefore keeps its own settings in the host:
+Nothing of the shell is kept in the browser or the WebView: no `localStorage`, `sessionStorage`, IndexedDB, Cache Storage or cookie that a script sets. Its settings are in a database. In the apps that is the host's (`shell_preferences`), and on the web it is `scope-server`'s (`user_shell_preferences`, SQLite or Postgres), where each signed-in user has their own, the same ones in every browser.
 
-- It reads them once with `get_shell_preferences`, before it loads any module that uses one, so there is no flash of the defaults. After 3 seconds without an answer it starts with the defaults.
-- It sends every change at once with `set_shell_preferences`. One request runs at a time. A failed one is tried again, and what is left is sent when the page goes away.
-- Keys and values are opaque text to the host. It takes keys up to 512 bytes and values up to 256 KiB, and stores all changes of a request or none. The Go core keeps them in its database (`shell_preferences`).
+| | Apps | Web |
+| --- | --- | --- |
+| Read | `get_shell_preferences` | `GET /api/shell-preferences` answers `{ preferences: { [key]: string } }` |
+| Change | `set_shell_preferences` | `PATCH /api/shell-preferences` with `{ changes: { [key]: string \| null } }`, from the shell's own page only |
+| Signed out | the same settings | `401`; the shell starts with its defaults, and changes last as long as the page |
 
-This covers the colour scheme, theme, menu side, text zoom, clock format, sounds, notification schedule, last location, catalog address, an open ceremony's ID, and the local copy of `__WORKFORT_PREFERENCES__`. In the browser the same settings stay in `localStorage`.
+- The shell reads them once, before it loads any module that uses one, so there is no flash of the defaults. After 3 seconds without an answer it starts with the defaults.
+- It sends every change at once. One request runs at a time. A failed one is tried again, and what is left is sent when the page goes away.
+- Keys and values are opaque text. Keys have up to 512 bytes and values up to 256 KiB, and all changes of a request are stored or none.
+- After a sign-in with a password the shell loads the page again when the user has settings. Signing in with OpenID Connect does that anyway.
+- The colour scheme and the preset theme are in the page as the Go server sends it (`data-theme` and `data-void-theme` of `<html>`), so the first frame has them. A page waits up to a second for them.
 
-In the shell's code, use `shellStorage` (`web/shell/src/lib/shell-storage.ts`), not `localStorage`. Service UIs should keep settings with [`__WORKFORT_PREFERENCES__`](./service-contract.md): on a loopback host, what they put in `localStorage` is gone after a restart.
+This covers the colour scheme, theme, menu side, text zoom, clock format, sounds, notification schedule, last location, catalog address, an open ceremony's ID, and the local copy of `__WORKFORT_PREFERENCES__`.
+
+In the shell's code, use `shellStorage` (`web/shell/src/lib/shell-storage.ts`). What belongs to one visit goes elsewhere: a route for another fort is in the address (`/forts/<fort>?open=…`, taken out at once), and the UI builds that the page was reloaded for are in `history.state`. `web/shell/src/browser-storage.test.ts` fails when the shell, the Chrome extension or the Android app names browser storage, `src/test-setup.ts` fails a unit test that reaches it, and `e2e/browser-storage.spec.ts` checks a real browser. Service UIs should keep settings with [`__WORKFORT_PREFERENCES__`](./service-contract.md).
 
 **Clock format** (Settings > General) is `System`, `12-hour` or `24-hour`. `System` uses `hourCycle`. The other two override it everywhere, so no locale variable has to be set on Linux.
 

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { savedSettings } from './saved-settings.fixture';
 import {
   applyMergePatch,
   clearPreferencesSession,
@@ -74,7 +75,7 @@ async function settle(): Promise<void> {
 
 beforeEach(() => {
   vi.useFakeTimers();
-  localStorage.clear();
+  savedSettings.clear();
   resetPreferencesForTests();
   state.fort = 'home';
   state.services = [];
@@ -130,9 +131,9 @@ describe('installPreferencesBridge', () => {
 });
 
 describe('local cache', () => {
-  it('reads synchronously from localStorage keyed by fort and namespace', () => {
-    localStorage.setItem('workfort:prefs:home:sharkfin', JSON.stringify({ sidebar: 240 }));
-    localStorage.setItem('workfort:prefs:work:sharkfin', JSON.stringify({ sidebar: 300 }));
+  it('reads synchronously from the settings keyed by fort and namespace', () => {
+    savedSettings.setItem('workfort:prefs:home:sharkfin', JSON.stringify({ sidebar: 240 }));
+    savedSettings.setItem('workfort:prefs:work:sharkfin', JSON.stringify({ sidebar: 300 }));
     register();
     expect(getPreference('sharkfin')).toEqual({ sidebar: 240 });
     expect(getPreference('flow')).toEqual({});
@@ -146,7 +147,7 @@ describe('local cache', () => {
     expect(getPreference('sharkfin')).toEqual({ sidebar: 240, theme: { density: 'compact' } });
     void patchPreference('sharkfin', { theme: null });
     expect(getPreference('sharkfin')).toEqual({ sidebar: 240 });
-    expect(JSON.parse(localStorage.getItem('workfort:prefs:home:sharkfin')!)).toEqual({ sidebar: 240 });
+    expect(JSON.parse(savedSettings.getItem('workfort:prefs:home:sharkfin')!)).toEqual({ sidebar: 240 });
     expect(seen).toEqual([{ sidebar: 240, theme: { density: 'compact' } }, { sidebar: 240 }]);
     off();
     void patchPreference('sharkfin', { sidebar: 1 });
@@ -169,7 +170,7 @@ describe('local cache', () => {
     await expect(patchPreference('a'.repeat(64), { a: 1 })).rejects.toBeInstanceOf(TypeError);
     await expect(patchPreference('ok', [] as never)).rejects.toBeInstanceOf(TypeError);
     await expect(resetPreference('-x')).rejects.toBeInstanceOf(TypeError);
-    expect(localStorage.length).toBe(0);
+    expect(savedSettings.length).toBe(0);
   });
 
   it('refuses a value over 16 KiB without changing anything', async () => {
@@ -182,7 +183,7 @@ describe('local cache', () => {
 });
 
 describe('local mode / offline / pre-preferences Hive', () => {
-  it('stays on localStorage without Hive', async () => {
+  it('stays in the settings without Hive', async () => {
     register();
     const done = patchPreference('sharkfin', { a: 1 }, { immediate: true });
     await vi.advanceTimersByTimeAsync(PREFERENCES_DEBOUNCE_MS);
@@ -411,7 +412,7 @@ describe('Hive sync', () => {
     void patchPreference('sharkfin', { b: 1 }); // pending, dropped by the reset
     await resetPreference('sharkfin');
     expect(getPreference('sharkfin')).toEqual({});
-    expect(localStorage.getItem('workfort:prefs:home:sharkfin')).toBeNull();
+    expect(savedSettings.getItem('workfort:prefs:home:sharkfin')).toBeNull();
     expect(seen.at(-1)).toEqual({});
     await vi.advanceTimersByTimeAsync(PREFERENCES_DEBOUNCE_MS * 2);
     expect(calls.slice(1).map((c) => `${c.method} ${c.url}`)).toEqual([`DELETE ${NS}`]);
@@ -450,8 +451,8 @@ describe('Hive sync', () => {
   });
 
   it('re-keys on fort switch and notifies subscribers', async () => {
-    localStorage.setItem('workfort:prefs:home:sharkfin', JSON.stringify({ a: 'home' }));
-    localStorage.setItem('workfort:prefs:work:sharkfin', JSON.stringify({ a: 'work' }));
+    savedSettings.setItem('workfort:prefs:home:sharkfin', JSON.stringify({ a: 'home' }));
+    savedSettings.setItem('workfort:prefs:work:sharkfin', JSON.stringify({ a: 'work' }));
     route('GET', LIST, () => json({ preferences: {} }, 200, '"l"'));
     route('GET', '/forts/work/api/hive/v1/me/preferences', () =>
       json({ preferences: { sharkfin: { value: { a: 'work2' }, revision: 3 } } }, 200, '"w"'),
@@ -471,7 +472,7 @@ describe('Hive sync', () => {
     expect(calls.at(-1)!.url).toBe('/forts/work/api/hive/v1/me/preferences');
 
     void patchPreference('sharkfin', { b: 1 });
-    expect(JSON.parse(localStorage.getItem('workfort:prefs:home:sharkfin')!)).toEqual({ a: 'home' });
+    expect(JSON.parse(savedSettings.getItem('workfort:prefs:home:sharkfin')!)).toEqual({ a: 'home' });
   });
 
   it('sends edits pending at a fort switch to the old fort', async () => {

@@ -6,6 +6,7 @@
  */
 import { expect, test } from '@playwright/test';
 import { CHAT_PATH, ShellHarness } from './harness';
+import { saveSettings } from './settings';
 
 const KEYS = ['gauge', 'git-branch', 'hexagon', 'mail', 'message-circle', 'network', 'package', 'rocket', 'server', 'shield', 'workflow'];
 const app = (name: string, label: string, icon?: string) => ({
@@ -20,7 +21,7 @@ const SERVICES = [
 
 for (const scheme of ['light', 'dark'] as const) {
   test(`launcher shows the icons services name (${scheme})`, async ({ page }, info) => {
-    await page.addInitScript((t) => localStorage.setItem('wf-theme', t), scheme);
+    await saveSettings(page, { 'wf-theme': scheme });
     const h = new ShellHarness(page, 'web');
     await h.install();
     h.serviceEntries = () => SERVICES;

@@ -9,6 +9,7 @@ import { expect, test, type Page } from '@playwright/test';
 import { answerRead, bundlesBody, serviceEntry } from '../src/access/fixture';
 import { sharedUIManifest } from '../src/lib/shared-ui.fixture';
 import { buildSharedUI } from './fixtures/shared-ui-bundle';
+import { saveSettings } from './settings';
 
 const versionOf = (name: string): string =>
   JSON.parse(readFileSync(new URL(`../node_modules/@voidable/${name}/package.json`, import.meta.url), 'utf8')).version;
@@ -33,8 +34,8 @@ interface Fort { embedded?: boolean; lost?: boolean; pylon?: null; build?: Build
 /** The backend. `forts` can be changed at any time, as when Pylon is upgraded. Returns the shared UI's requests. */
 async function serve(page: Page, forts: Record<string, Fort>, theme = 'dark'): Promise<string[]> {
   const asked: string[] = [];
-  await page.addInitScript((t) => {
-    localStorage.setItem('wf-theme', t);
+  await saveSettings(page, { 'wf-theme': theme });
+  await page.addInitScript(() => {
     const w = window as any;
     w.__twice = [];
     const define = customElements.define.bind(customElements);

@@ -6,6 +6,7 @@
  */
 import { expect, test, type Page } from '@playwright/test';
 import { CHAT_PATH, FORT, ShellHarness } from './harness';
+import { saveSettings } from './settings';
 
 const PROVIDER = 'https://id.example.com/authorize';
 
@@ -69,7 +70,7 @@ test('signs in at the provider, comes back to the same page, and signs out', asy
   await page.getByRole('link', { name: 'Use a passkey' }).click();
   await shell.waitForShell();
   await shell.waitForRemote('B');
-  expect(await page.evaluate(() => JSON.stringify([{ ...localStorage }, { ...sessionStorage }, document.cookie]))).not.toMatch(/token|state=s/i);
+  expect(await page.evaluate(() => [Object.keys(localStorage), Object.keys(sessionStorage), document.cookie])).toEqual([[], [], '']);
 
   await page.getByRole('button', { name: 'Menu', exact: true }).click();
   await page.locator('void-dropdown-menu-item[value="logout"]').click();
@@ -160,7 +161,7 @@ for (const [device, viewport] of [['desktop', { width: 1280, height: 800 }], ['p
 for (const colorScheme of ['dark', 'light'] as const) {
   for (const [device, viewport] of [['desktop', { width: 1280, height: 800 }], ['phone', { width: 390, height: 844 }]] as const) {
     test(`fits: ${device}, ${colorScheme}`, async ({ page }, info) => {
-      await page.addInitScript((t) => localStorage.setItem('wf-theme', t), colorScheme);
+      await saveSettings(page, { 'wf-theme': colorScheme });
       await page.setViewportSize(viewport);
       await open(page, { oidc: true, password: true }, `${CHAT_PATH}?sign_in_error=expired`);
       await expect(signIn(page)).toBeVisible();

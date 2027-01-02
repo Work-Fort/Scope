@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { savedSettings } from '../lib/saved-settings.fixture';
 import { flush } from 'solid-js';
 import { render } from '@solidjs/web';
 import knobsJson from '@voidable/theme/knobs.json';
@@ -10,7 +11,7 @@ describe('ThemeSettings', () => {
   let store: typeof import('../stores/theme-knobs');
 
   beforeEach(async () => {
-    localStorage.clear();
+    savedSettings.clear();
     document.documentElement.removeAttribute('style');
     vi.resetModules();
     store = await import('../stores/theme-knobs');

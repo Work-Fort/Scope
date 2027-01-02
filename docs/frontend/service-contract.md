@@ -478,8 +478,9 @@ function onDragEnd(width: number) {
 ```
 
 When the bridge is missing (your UI running standalone, or an older Scope),
-fall back to your own `localStorage` key. In an app on a
-[loopback host](./host-bridge.md#settings), `localStorage` is empty after every restart.
+use your defaults and keep changes in memory. Don't fall back to `localStorage` or other
+browser storage: WorkFort keeps nothing there, and in an app on a
+[loopback host](./host-bridge.md#settings) it is empty after every restart.
 
 ## Notification stream (`notification_path`)
 

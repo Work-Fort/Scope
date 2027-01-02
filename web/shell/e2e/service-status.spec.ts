@@ -6,6 +6,7 @@
  */
 import { expect, test, type Page } from '@playwright/test';
 import { FORT, ShellHarness } from './harness';
+import { saveSettings } from './settings';
 
 const SERVICES = [
   { name: 'flow', label: 'Flow', route: '/flow', connected: true, ui: true, display: 'nav' },
@@ -24,7 +25,7 @@ async function open(page: Page, services: unknown[] = SERVICES) {
 
 for (const scheme of ['light', 'dark'] as const) {
   test(`only a connected service's UI is Available, in green (${scheme})`, async ({ page }) => {
-    await page.addInitScript((t) => localStorage.setItem('wf-theme', t), scheme);
+    await saveSettings(page, { 'wf-theme': scheme });
     await open(page);
     const state = (label: string) => page.locator('.service-status__table tbody tr', { hasText: label }).locator('td').nth(2).locator('void-state');
     for (const [label, text, color] of [['Flow', 'Available', 'success'], ['Hive', 'Unavailable', 'default'], ['Nexus', 'No UI', 'default']]) {
@@ -58,7 +59,7 @@ test("routes use the theme's typeface for code, which the shell brings along", a
 
 test('the unencrypted connection alert has a yellow warning triangle left of its text', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
-  await page.addInitScript(() => localStorage.setItem('wf-theme', 'dark'));
+  await saveSettings(page, { 'wf-theme': 'dark' });
   await open(page, SERVICES.map((s) => ({ ...s, base_url: `http://${s.name}.example` })));
   const alert = page.locator('[data-unencrypted-services]');
   const icon = alert.locator('svg');

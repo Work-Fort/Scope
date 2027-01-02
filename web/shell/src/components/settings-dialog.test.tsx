@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { savedSettings } from '../lib/saved-settings.fixture';
 import { flush } from 'solid-js';
 import { render } from '@solidjs/web';
 import SettingsDialog from './settings-dialog';
@@ -61,19 +62,19 @@ describe('SettingsDialog', () => {
     change(segmented('Color scheme'), 'light');
     expect(theme()).toBe('light');
     expect(document.documentElement.dataset.theme).toBe('light');
-    expect(localStorage.getItem('wf-theme')).toBe('light');
+    expect(savedSettings.getItem('wf-theme')).toBe('light');
 
     expect(segments('Clock format')).toEqual([['system', 'System'], ['h12', '12-hour'], ['h23', '24-hour']]);
     change(segmented('Clock format'), 'h23');
     expect(clockPreference()).toBe('h23');
-    expect(localStorage.getItem('wf-clock')).toBe('h23');
+    expect(savedSettings.getItem('wf-clock')).toBe('h23');
     change(segmented('Clock format'), 'system');
-    expect(localStorage.getItem('wf-clock')).toBeNull();
+    expect(savedSettings.getItem('wf-clock')).toBeNull();
 
     expect(segments('Menu side')).toEqual([['left', 'Left'], ['right', 'Right']]);
     change(segmented('Menu side'), 'left');
     expect(handedness()).toBe('left');
-    expect(localStorage.getItem('wf-handedness')).toBe('left');
+    expect(savedSettings.getItem('wf-handedness')).toBe('left');
   });
 
   it('sets the text size in 5% steps from 80 to 180', () => {
@@ -81,10 +82,10 @@ describe('SettingsDialog', () => {
     expect(textSize()).toMatchObject({ min: 80, max: 180, step: 5 });
     change(textSize(), 150);
     expect(textScale()).toBe(1.5);
-    expect(localStorage.getItem('wf-text-scale')).toBe('1.50');
+    expect(savedSettings.getItem('wf-text-scale')).toBe('1.50');
     change(textSize(), 100);
     expect(textScale()).toBe(1);
-    expect(localStorage.getItem('wf-text-scale')).toBeNull();
+    expect(savedSettings.getItem('wf-text-scale')).toBeNull();
   });
 
   it('shows the live text size after an off-step or cleared entry', () => {

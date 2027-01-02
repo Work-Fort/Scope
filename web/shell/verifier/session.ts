@@ -111,14 +111,10 @@ export class Session {
       acceptDownloads: false,
     });
     context.setDefaultTimeout(STEP_MS);
-    await context.addInitScript((scheme) => {
-      // Only the first page: later ones keep what the shell saved.
-      if (localStorage.getItem('wf-theme') === null) localStorage.setItem('wf-theme', scheme);
-    }, profile.scheme);
     const page = await context.newPage();
     const cdp = await context.newCDPSession(page);
     const session = new Session(input, profile, context, page, cdp);
-    await serveFort(context, input.shell, input.subject, session.traffic);
+    await serveFort(context, input.shell, input.subject, session.traffic, { 'wf-theme': profile.scheme });
     await session.watch(cdp);
     return session;
   }

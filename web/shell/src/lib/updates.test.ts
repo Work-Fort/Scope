@@ -18,7 +18,7 @@ describe('update handler', () => {
 
   beforeEach(() => {
     vi.useFakeTimers();
-    sessionStorage.clear();
+    history.replaceState(null, '');
     document.body.innerHTML = '';
     reload = vi.fn<() => void>();
     uninstall = installUpdateHandler({ reload });
@@ -35,6 +35,24 @@ describe('update handler', () => {
     expect(reload).not.toHaveBeenCalled();
     vi.advanceTimersByTime(300);
     expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not reload again for the same build on the page that the reload brought', () => {
+    history.replaceState({ router: 1 }, '');
+    announce('sharkfin', 'h1');
+    vi.advanceTimersByTime(300);
+    expect(reload).toHaveBeenCalledTimes(1);
+    expect(history.state).toMatchObject({ router: 1 });
+
+    uninstall(); // the browser keeps `history.state` over the reload
+    uninstall = installUpdateHandler({ reload });
+    announce('sharkfin', 'h1');
+    vi.advanceTimersByTime(10_000);
+    expect(reload).toHaveBeenCalledTimes(1);
+    expect(bannerFor('sharkfin')?.details).toContain('Reload when ready');
+    announce('sharkfin', 'h2');
+    vi.advanceTimersByTime(10_000);
+    expect(reload).toHaveBeenCalledTimes(2);
   });
 
   it('defers while busy, then reloads exactly once when settled', () => {

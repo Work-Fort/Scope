@@ -78,7 +78,8 @@ export class Traffic {
   readonly answered = new Set<string>();
 }
 
-export async function serveFort(context: BrowserContext, shell: FileSet, subject: Subject, traffic: Traffic): Promise<void> {
+/** `settings`: what the user has saved at the start. The shell reads and changes them. */
+export async function serveFort(context: BrowserContext, shell: FileSet, subject: Subject, traffic: Traffic, settings: Record<string, string> = {}): Promise<void> {
   const { app } = subject;
   const api = `/forts/${FORT}/api`;
   const entry = ({ name, label, route }: AppInfo) => ({
@@ -90,6 +91,15 @@ export async function serveFort(context: BrowserContext, shell: FileSet, subject
     [`${api}/services`]: { fort: FORT, services: [entry(HOME), entry(app)], conflicts: [] },
     [`${api}/session`]: { authenticated: true, role: 'user' },
     [`${api}/config`]: { fort: FORT },
+  };
+  const saved = new Map(Object.entries(settings));
+  const preferences = (route: Route) => {
+    if (route.request().method() !== 'PATCH') return route.fulfill({ json: { preferences: Object.fromEntries(saved) } });
+    for (const [key, value] of Object.entries(route.request().postDataJSON().changes as Record<string, string | null>)) {
+      if (value === null) saved.delete(key);
+      else saved.set(key, value);
+    }
+    return route.fulfill({ status: 200 });
   };
   const file = (route: Route, body: Buffer | string, contentType: string) =>
     route.fulfill({ body, contentType, headers: { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' } });
@@ -112,6 +122,7 @@ export async function serveFort(context: BrowserContext, shell: FileSet, subject
     }
     if (url.origin === ORIGIN && !own) {
       if (url.pathname === `${api}/${HOME.name}/ui/remoteEntry.js`) return file(route, HOME_ENTRY, TYPES.js!);
+      if (url.pathname === '/api/shell-preferences') return preferences(route);
       if (url.pathname in backend && request.method() === 'GET') return route.fulfill({ json: backend[url.pathname] });
       if (url.pathname === `${api}/theme`) return route.fulfill({ status: 204 });
       const path = decodeURIComponent(url.pathname.slice(1));

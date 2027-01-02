@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   addFort, cancelWaitingFort, checkForts, confirmWaitingFort, fortInRoute, fortLabel, fortState, leave, loadForts,
-  removeFort, requestFort, resetFortsForTests, routeInFort, showFort, takeCarriedRoute, waitingFort, withFort,
+  removeFort, requestFort, resetFortsForTests, routeInFort, showFort, waitingFort, withFort,
 } from './forts';
 import { enterNative, leaveNative } from './native.fixture';
 
@@ -17,7 +17,6 @@ const { to } = leave;
 beforeEach(() => {
   went.length = 0;
   leave.to = (href) => void went.push(href);
-  sessionStorage.clear();
 });
 afterEach(() => {
   leave.to = to;
@@ -45,16 +44,34 @@ describe('Routes', () => {
 });
 
 describe('Opening another fort', () => {
-  it('is a new document that takes the route with it, once and only there', () => {
-    requestFort('b', '/chat?channel=1', false);
-    expect(went).toEqual(['/forts/b']);
-    history.replaceState(null, '', '/forts/b');
-    expect(takeCarriedRoute()).toBe('/forts/b/chat?channel=1');
-    expect(takeCarriedRoute()).toBe('');
+  /** Loads the page at `address`, and returns what it carries the first and the second time. */
+  const arrive = async (address: string): Promise<[string, string]> => {
+    vi.resetModules();
+    history.replaceState({ kept: 1 }, '', address);
+    const page = await import('./forts');
+    return [page.takeCarriedRoute(), page.takeCarriedRoute()];
+  };
 
-    requestFort('b', '/chat', false);
-    history.replaceState(null, '', '/forts/c');
-    expect(takeCarriedRoute()).toBe('');
+  it('is a new document that takes the route with it, once and only there', async () => {
+    requestFort('b', '/chat?channel=1&seq=2#x', false);
+    expect(went).toHaveLength(1);
+    expect(new URL(went[0], 'http://x').pathname).toBe('/forts/b');
+    expect(await arrive(went[0])).toEqual(['/forts/b/chat?channel=1&seq=2#x', '']);
+    // A reload doesn't open it again.
+    expect([location.pathname + location.search + location.hash, history.state]).toEqual(['/forts/b', { kept: 1 }]);
+
+    requestFort('b', undefined, false);
+    expect(went[1]).toBe('/forts/b');
+    expect(await arrive(went[1])).toEqual(['', '']);
+  });
+
+  it('takes no route of another fort, and leaves the addresses of services alone', async () => {
+    for (const bad of ['/forts/c/chat', 'https://elsewhere.example/forts/b', '//elsewhere.example', '']) {
+      expect(await arrive(`/forts/b?open=${encodeURIComponent(bad)}`)).toEqual(['', '']);
+      expect(location.search).toBe('');
+    }
+    expect(await arrive('/forts/b/chat?open=%2Fforts%2Fb%2Fx')).toEqual(['', '']);
+    expect(location.search).toBe('?open=%2Fforts%2Fb%2Fx');
   });
 
   it('asks first when text would be lost', () => {

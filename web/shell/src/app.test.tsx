@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { savedSettings } from './lib/saved-settings.fixture';
 import { render } from '@solidjs/web';
 import App, { isRestorableSubRoute } from './app';
 import { LAST_LOCATION_STORAGE_KEY, resetLastLocationForTests } from './lib/last-location';
@@ -34,7 +35,7 @@ describe('App routing', () => {
   };
 
   afterEach(() => {
-    window.localStorage.clear();
+    savedSettings.clear();
     resetLastLocationForTests();
     dispose?.();
     dispose = undefined;
@@ -87,7 +88,7 @@ describe('App routing', () => {
   });
 
   const save = (value: object) => {
-    window.localStorage.setItem(LAST_LOCATION_STORAGE_KEY, JSON.stringify(value));
+    savedSettings.setItem(LAST_LOCATION_STORAGE_KEY, JSON.stringify(value));
     resetLastLocationForTests();
   };
 
@@ -125,7 +126,7 @@ describe('App routing', () => {
 
 describe('startup restore helpers', () => {
   afterEach(() => {
-    window.localStorage.clear();
+    savedSettings.clear();
     resetLastLocationForTests();
     delete window.WorkFortAndroid;
   });
@@ -147,7 +148,7 @@ describe('startup restore helpers', () => {
   });
 
   it('lets a pending notification route win over the saved sub-route', () => {
-    window.localStorage.setItem(
+    savedSettings.setItem(
       LAST_LOCATION_STORAGE_KEY,
       JSON.stringify({ version: 1, lastFort: 'home', perFort: { home: '/hive' } }),
     );

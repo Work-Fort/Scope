@@ -1,4 +1,5 @@
 import { createSyncSignal } from '../lib/sync-signal';
+import { shellStorageSignedIn } from '../lib/shell-storage';
 import { fetchServices, fetchFortTheme, checkSession, isAdminRole, toServiceInfos, type ServiceInfo, type Conflict, type ServicesResponse, type FortInfo } from '../lib/api';
 import { isRemoteLoaded, registerNewRemotes } from '../lib/remotes';
 import { decodeServiceEntries } from '../lib/wire';
@@ -425,6 +426,8 @@ export function startPolling(fort: string, info?: FortInfo): void {
             setSessionRole(null);
           }
         } else if (session.authenticated) {
+          // Also for a session that began in another tab.
+          if (!(await shellStorageSignedIn())) return;
           const role = session.role ?? null;
           setSessionRole(role);
           setNeedsAuth(false);

@@ -9,6 +9,7 @@
  */
 import { expect, test, type Page } from '@playwright/test';
 import { CHAT_PATH, ShellHarness } from './harness';
+import { saveSettings } from './settings';
 
 const VIEWPORTS = {
   desktop: { width: 1280, height: 800 },
@@ -18,7 +19,7 @@ const VIEWPORTS = {
 const banner = (page: Page) => page.locator('.shell-banners void-toast');
 
 async function openShell(page: Page, scheme: 'light' | 'dark' = 'dark', path = CHAT_PATH): Promise<ShellHarness> {
-  await page.addInitScript((t) => localStorage.setItem('wf-theme', t), scheme);
+  await saveSettings(page, { 'wf-theme': scheme });
   const h = new ShellHarness(page, 'web');
   await h.install();
   await page.goto(path);

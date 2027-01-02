@@ -8,6 +8,7 @@
 import { readFileSync } from 'node:fs';
 import { expect, test, type Page } from '@playwright/test';
 import { expectSecretNotInMarkup } from './secret-markup';
+import { saveSettings } from './settings';
 
 const FORT = 'home';
 const CATALOG = 'https://docs.workfort.dev/catalog.json';
@@ -98,7 +99,7 @@ interface Fort {
 }
 
 async function stub(page: Page, fort: Fort, theme: 'dark' | 'light') {
-  await page.addInitScript((t) => localStorage.setItem('wf-theme', t), theme);
+  await saveSettings(page, { 'wf-theme': theme });
   await page.routeWebSocket(/\/ws\/shell$/, () => {});
   await page.route((u) => u.pathname === '/api/forts', (r) => r.fulfill({ json: [{ name: FORT, local: true }] }));
   await page.route((u) => u.pathname === '/api/notifications', (r) => r.fulfill({ json: { notifications: [], unread: 0 } }));
@@ -590,7 +591,7 @@ for (const theme of ['dark', 'light'] as const) {
       const uplink = WORKFORT_APPS.find((a) => a.name === 'uplink')!;
       const plain = app({ id: 'plain', name: 'plain', label: 'Plain', container: { ...app().container, env: [] } });
       await stub(page, { operator: false, apps: [uplink, plain], records: [], posts: [] }, theme);
-      await page.addInitScript(() => localStorage.setItem('workfort:app-store:oidc:home', '{"audience":"workfort"}'));
+      await saveSettings(page, { 'workfort:app-store:oidc:home': '{"audience":"workfort"}' });
       await page.setViewportSize({ width: 1280, height: 900 });
       const setup = page.locator('.app-store-dialog');
       for (const name of ['uplink', 'plain']) {

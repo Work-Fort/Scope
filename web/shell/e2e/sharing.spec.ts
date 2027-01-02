@@ -8,6 +8,7 @@
  */
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { CHAT_PATH, ShellHarness } from './harness';
+import { saveSettings } from './settings';
 
 type Device = Record<string, unknown> & { local_id: string; serial: string; enabled: boolean; device_id: string | null };
 type Grant = { kind: string; id: string };
@@ -143,7 +144,7 @@ const kindLink = (page: Page, kind: string) => dialog(page).locator(`[data-shari
 
 async function start(page: Page, scheme: 'light' | 'dark' = 'dark', status: Partial<Status> = {}): Promise<void> {
   await page.emulateMedia({ reducedMotion: 'reduce' });
-  await page.addInitScript((t) => localStorage.setItem('wf-theme', t), scheme);
+  await saveSettings(page, { 'wf-theme': scheme });
   const h = new ShellHarness(page, 'desktop');
   await h.install();
   const json: Record<string, unknown> = { '/hive/v1/agents': AGENTS, '/hive/v1/directory/teams': DIRECTORY };

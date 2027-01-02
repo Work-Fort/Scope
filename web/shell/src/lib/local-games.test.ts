@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { savedSettings } from './saved-settings.fixture';
 import { launchService } from './app-launch';
 import { BrowserUnfitError } from './local-games';
 import { enterNative, leaveNative } from './native.fixture';
@@ -33,7 +34,7 @@ const run = async () => {
 
 beforeEach(() => {
   vi.useFakeTimers();
-  localStorage.clear();
+  savedSettings.clear();
   log = [];
   games = { ready: true, port: PORT, listen_port: 17000, browsers: [CHROME, FIREFOX], default_browser: 'chrome' };
   verdict = () => ({ state: 'BROWSER_CHECK_STATE_PASSED' });
@@ -100,7 +101,7 @@ describe('services on Local WorkFort', () => {
   });
 
   it('keeps to a browser picked in an earlier version, until that one is gone', async () => {
-    localStorage.setItem('wf-local-games-browsers', JSON.stringify({ passed: ['firefox'], chosen: 'firefox' }));
+    savedSettings.setItem('wf-local-games-browsers', JSON.stringify({ passed: ['firefox'], chosen: 'firefox' }));
     await run();
     expect(log).toEqual(['ticket', 'open service in firefox']);
     games.browsers = [CHROME];

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { savedSettings } from './saved-settings.fixture';
 import { flush } from 'solid-js';
 
 const EVENT = 'workfort:notifications-muted';
@@ -20,7 +21,7 @@ function published() {
 
 beforeEach(() => {
   seen = [];
-  localStorage.clear();
+  savedSettings.clear();
   window.addEventListener(EVENT, record);
 });
 
@@ -40,7 +41,7 @@ describe('notifications muted flag', () => {
   });
 
   it('is published before remotes mount when muted at startup', async () => {
-    localStorage.setItem('wf-notification-prefs', JSON.stringify({ muted: true }));
+    savedSettings.setItem('wf-notification-prefs', JSON.stringify({ muted: true }));
     await load();
     expect(published()).toEqual([true, 'true']);
     expect(seen).toEqual([]);

@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { savedSettings } from '../lib/saved-settings.fixture';
 
 type Store = typeof import('./theme-knobs');
 
@@ -15,7 +16,7 @@ async function load(): Promise<Store> {
 
 describe('theme knobs store', () => {
   beforeEach(() => {
-    localStorage.clear();
+    savedSettings.clear();
     html().removeAttribute('style');
     html().removeAttribute('data-void-skin');
     html().setAttribute('data-void-theme', 'aurora');
@@ -105,12 +106,12 @@ describe('theme knobs store', () => {
     expect(s.canUndo()).toBe(false);
   });
 
-  it('saves to localStorage and loads it on the next start', async () => {
+  it('saves to the settings and loads it on the next start', async () => {
     let s = await load();
     s.setPreset('dune');
     s.setSkin('none');
     s.setKnob('--void-radius', '3px');
-    expect(JSON.parse(localStorage.getItem(KEY)!)).toEqual({
+    expect(JSON.parse(savedSettings.getItem(KEY)!)).toEqual({
       theme: 'dune',
       skin: 'none',
       knobs: { '--void-radius': '3px' },
@@ -123,10 +124,10 @@ describe('theme knobs store', () => {
   });
 
   it('sanitises what it loads', async () => {
-    localStorage.setItem(KEY, JSON.stringify({ theme: 'dune', knobs: { 'accent-hue': '999', evil: 'x' } }));
+    savedSettings.setItem(KEY, JSON.stringify({ theme: 'dune', knobs: { 'accent-hue': '999', evil: 'x' } }));
     let s = await load();
     expect(s.userOverride()).toEqual({ theme: 'dune', knobs: { '--void-accent-hue': '360' } });
-    localStorage.setItem(KEY, '{not json');
+    savedSettings.setItem(KEY, '{not json');
     s = await load();
     expect(s.userOverride()).toBeNull();
     expect(html().getAttribute('data-void-theme')).toBe('aurora');
@@ -145,7 +146,7 @@ describe('theme knobs store', () => {
       expect(s.userOverride()).toEqual({ theme: 'dune', knobs: {} });
       s.undo();
       expect(s.userOverride()).toBeNull();
-      expect(localStorage.getItem(KEY)).toBeNull();
+      expect(savedSettings.getItem(KEY)).toBeNull();
       expect(s.canUndo()).toBe(false);
       s.undo(); // nothing left: no-op
       expect(s.userOverride()).toBeNull();
@@ -156,9 +157,9 @@ describe('theme knobs store', () => {
       s.setKnob('--void-accent-hue', 100, true);
       s.setKnob('--void-accent-hue', 110, true);
       expect(html().style.getPropertyValue('--void-accent-hue')).toBe('110');
-      expect(localStorage.getItem(KEY)).toBeNull(); // not saved while dragging
+      expect(savedSettings.getItem(KEY)).toBeNull(); // not saved while dragging
       s.setKnob('--void-accent-hue', 120);
-      expect(JSON.parse(localStorage.getItem(KEY)!).knobs).toEqual({ '--void-accent-hue': '120' });
+      expect(JSON.parse(savedSettings.getItem(KEY)!).knobs).toEqual({ '--void-accent-hue': '120' });
       s.undo();
       expect(s.userOverride()).toBeNull();
       expect(s.canUndo()).toBe(false);
@@ -184,7 +185,7 @@ describe('theme knobs store', () => {
       expect(s.canReset()).toBe(true);
       s.resetToFortDefault();
       expect(s.userOverride()).toBeNull();
-      expect(localStorage.getItem(KEY)).toBeNull();
+      expect(savedSettings.getItem(KEY)).toBeNull();
       expect(html().getAttribute('data-void-theme')).toBe('aurora');
       expect(s.canReset()).toBe(false);
       s.undo();

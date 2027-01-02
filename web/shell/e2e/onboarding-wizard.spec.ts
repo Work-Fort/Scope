@@ -9,6 +9,7 @@
 import { readFileSync } from 'node:fs';
 import { expect, test, type Page } from '@playwright/test';
 import { installHostMock } from './harness';
+import { savedSettings, saveSettings } from './settings';
 
 const SHOTS = process.env.ONBOARDING_SCREENSHOTS;
 const KEY = 'sk-e2e-SECRET-9f3a1c';
@@ -268,7 +269,7 @@ interface Flow {
 
 async function setup(page: Page, flow: Flow, opts: Options = {}) {
   const mode = opts.mode ?? 'desktop';
-  await page.addInitScript((t) => localStorage.setItem('wf-theme', t), opts.theme ?? 'dark');
+  await saveSettings(page, { 'wf-theme': opts.theme ?? 'dark' });
   if (mode === 'desktop') {
     await page.addInitScript(installHostMock);
     await page.addInitScript(mockLocalWorkFort, {
@@ -389,6 +390,7 @@ async function noSecretLeft(page: Page) {
     JSON.stringify({ ...localStorage }) + JSON.stringify({ ...sessionStorage }) + location.href + JSON.stringify((window as any).__wz.state),
   );
   expect(stored).not.toContain(KEY);
+  expect(JSON.stringify([...savedSettings(page)])).not.toContain(KEY);
   const local = JSON.stringify(await calls(page));
   expect(local).not.toContain(KEY);
 }
@@ -1075,7 +1077,7 @@ test.describe('onboarding wizard, subscription or API key', () => {
     expect(hive.saved).toEqual({ account: 'copilot', model: 'copilot-listed-one' });
     expect(hive.sealed).toEqual([]);
     const kept = await page.evaluate(() => JSON.stringify({ ...localStorage, ...sessionStorage, s: (window as any).__wz.state }));
-    expect(kept).not.toContain(DEVICE_CODE);
+    expect(kept + JSON.stringify([...savedSettings(page)])).not.toContain(DEVICE_CODE);
   });
 
   test('GitHub Copilot is not listed when the login keeper does not serve it', async ({ page }) => {

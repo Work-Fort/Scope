@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { savedSettings } from '../lib/saved-settings.fixture';
 import {
   isUrgencySuppressed,
   normalizeCriticalRepeat,
@@ -56,6 +57,6 @@ describe('critical alert preferences', () => {
     const want = { criticalFlash: true, criticalWhileMuted: true, criticalRepeatSeconds: 60 };
     expect(notificationPrefs()).toMatchObject(want);
     expect(JSON.parse(setNotificationPreferences.mock.lastCall![0])).toMatchObject(want);
-    expect(JSON.parse(localStorage.getItem('wf-notification-prefs')!)).toMatchObject(want);
+    expect(JSON.parse(savedSettings.getItem('wf-notification-prefs')!)).toMatchObject(want);
   });
 });
