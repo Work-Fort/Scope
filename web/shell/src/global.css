@@ -1830,12 +1830,6 @@ void-nav-bar {
   width: 36px;
   height: 36px;
 }
-@media (max-width: 40rem) {
-  /* Here the label and the notice take four lines, or the button a line of its own. */
-  .loading-view__head {
-    min-height: 7.5rem;
-  }
-}
 .loading-view__spinner {
   display: inline-flex;
 }
@@ -1989,10 +1983,10 @@ void-nav-bar {
   display: flex;
   align-items: center;
   gap: var(--void-space-sm);
-  height: 1.21875rem;
+  height: calc(var(--void-text-sm) * var(--void-leading-normal));
 }
 .chat-shapes__text {
-  height: 1.3125rem;
+  height: calc(var(--void-text-base) * var(--void-leading-normal));
   margin-top: 2px;
 }
 .chat-shapes__composer {
